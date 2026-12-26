@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -40,6 +41,7 @@ import androidx.test.filters.SdkSuppress
 import com.leyu.melora.playback.ComponentBlurMode
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -139,19 +141,8 @@ class BasicSettingsInstrumentedTest {
             scrollTo(hasText("启动时恢复上次页面"))
             compose.onNode(hasText("启动页面")).assertDoesNotExist()
             val restore = compose.onNodeWithContentDescription("启动时恢复上次页面")
-            fun toggleRestore() {
-                // 懒列表的可见区域包含悬浮标题栏，先把开关移到视口中部再实际触摸。
-                val list = compose.onNode(hasScrollAction())
-                val distance = restore.fetchSemanticsNode().boundsInRoot.center.y -
-                    list.fetchSemanticsNode().boundsInRoot.center.y
-                if (distance != 0f) {
-                    list.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> check(scrollBy(0f, distance)) }
-                }
-                compose.awaitStable(restore)
-                restore.performTouchInput { click() }
-            }
             restore.assertIsOn()
-            toggleRestore()
+            toggle(restore)
             restore.assertIsOff()
             scrollTo(hasText("启动页面"))
             compose.onNode(hasText("启动页面")).assertIsDisplayed()
@@ -161,7 +152,7 @@ class BasicSettingsInstrumentedTest {
             compose.onNodeWithContentDescription("下拉刷新").assertIsDisplayed()
             scrollTo(hasText("启动时恢复上次页面"))
             restore.assertIsOff()
-            toggleRestore()
+            toggle(restore)
             restore.assertIsOn()
             compose.onNode(hasText("启动页面")).assertDoesNotExist()
         } finally {
@@ -182,18 +173,11 @@ class BasicSettingsInstrumentedTest {
             val exitLabel = "显示退出按钮"
             val preference = compose.onNodeWithContentDescription(navigationLabel)
             val exit = compose.onNodeWithContentDescription(exitLabel)
-            fun toggleNavigation() {
-                // 从下方回滚时，避免开关正好停在悬浮标题栏的触摸区域。
-                scrollTo(hasText("用户界面"))
-                scrollTo(hasText(navigationLabel))
-                preference.performScrollTo()
-                compose.awaitStable(preference)
-                preference.assertIsDisplayed().performTouchInput { click() }
-            }
             scrollTo(hasText(exitLabel))
             exit.performScrollTo().assertIsDisplayed().assertIsEnabled().assertIsOn()
 
-            toggleNavigation()
+            scrollTo(hasText(navigationLabel))
+            toggle(preference)
             preference.assertIsOn()
             assertTrue(MeloraSettings.useBottomNavigation.value)
 
@@ -212,7 +196,8 @@ class BasicSettingsInstrumentedTest {
             compose.runOnIdle { viewport.value = IntSize(720, 1440) }
             exit.performScrollTo().assertIsNotEnabled().assertIsOff()
 
-            toggleNavigation()
+            scrollTo(hasText(navigationLabel))
+            toggle(preference)
             preference.assertIsOff()
             assertFalse(MeloraSettings.useBottomNavigation.value)
             scrollTo(hasText(exitLabel))
@@ -234,16 +219,29 @@ class BasicSettingsInstrumentedTest {
             val guard = compose.onNodeWithContentDescription("长亮护屏")
             val keepAwake = compose.onNodeWithContentDescription("保持屏幕唤醒")
             guard.performScrollTo().assertIsDisplayed().assertIsNotEnabled().assertIsOn()
-            keepAwake.performScrollTo().performClick()
-            guard.performScrollTo().assertIsEnabled().assertIsOn().performClick()
-            keepAwake.performScrollTo().performClick()
+            toggle(keepAwake)
+            toggle(guard.assertIsEnabled().assertIsOn())
+            guard.assertIsOff()
+            toggle(keepAwake)
             guard.assertIsNotEnabled().assertIsOff()
-            keepAwake.performClick()
+            toggle(keepAwake)
             guard.assertIsEnabled().assertIsOff()
         } finally {
             MeloraSettings.updateScreenProtection(protection)
             MeloraSettings.updateKeepScreenAwake(awake)
         }
+    }
+
+    private fun toggle(control: SemanticsNodeInteraction) {
+        // 懒列表包含悬浮标题栏。滚动后将开关移向视口中部，再实际触摸。
+        val list = compose.onNode(hasScrollAction())
+        val (target, viewport) = compose.boundsInSameFrame(control.performScrollTo(), list)
+        val distance = target.center.y - viewport.center.y
+        if (distance != 0f) {
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> check(scrollBy(0f, distance)) }
+        }
+        compose.awaitStable(control.assertIsEnabled())
+        control.performTouchInput { click() }
     }
 
     private fun scrollTo(matcher: SemanticsMatcher) {
