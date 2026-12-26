@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.rememberUpdatedState
 import com.leyu.melora.ui.awaitStable
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
@@ -23,6 +24,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -36,6 +38,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -45,6 +48,7 @@ import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.json.JSONObject
 import org.junit.After
@@ -256,12 +260,71 @@ class PlayerCollectionGestureTest {
             context.getString(R.string.audio_signal_open),
             action.fetchSemanticsNode().config[SemanticsActions.OnClick].label,
         )
-        action.performClick()
+        action.performTouchInput { click() }
         compose.onNode(isDialog()).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.audio_signal_title)).assertIsDisplayed()
         Espresso.pressBack()
         compose.onNode(isDialog()).assertDoesNotExist()
         action.assertIsDisplayed()
+    }
+
+    @Test fun audioQualityPressMatchesCreditRowsAcrossAppearances() {
+        cacheArtist()
+        val previousTheme = MeloraSettings.themeMode.value
+        val previousInk = MeloraSettings.eInkMode.value
+        var opened = 0
+        try {
+            compose.setContent {
+                MeloraTheme {
+                    PlayerAppearanceProvider(dark = MeloraAppearance.isDark) {
+                        Box(Modifier.fillMaxSize().background(LocalPlayerColors.current.background)) {
+                            AudioInfoPage(
+                                artwork = testPlayerArtwork(), immersive = false,
+                                track = UiTrack("press-fixture", "测试曲目", artist, album, source = "kw"),
+                                audioSpec = null, source = PlaybackSourceInfo("本地媒体"), lyricSource = null,
+                                onOpenAudioSignal = { opened++ }, onOpenAlbum = { opened++ },
+                                onOpenArtist = { opened++ }, compact = false, twoPanes = false,
+                            )
+                        }
+                    }
+                }
+            }
+            for ((theme, ink) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = theme
+                    MeloraSettings.eInkMode.value = ink
+                }
+                compose.waitUntil(3_000) {
+                    MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark)
+                }
+                for (label in listOf("收录专辑", "主创艺术家", "播放音质")) {
+                    val row = compose.onNode(hasText(label) and hasClickAction()).performScrollTo().assertIsDisplayed()
+                    val bounds = compose.awaitStable(row)
+                    val idle = row.captureToImage().toPixelMap()
+                    val y = idle.height / 2
+                    val x = (idle.width / 2 until idle.width).first { idle[it, y] == idle[1, 1] }
+                    row.performTouchInput { down(center) }
+                    try {
+                        compose.mainClock.advanceTimeBy(640)
+                        val held = row.captureToImage().toPixelMap()
+                        assertEquals(bounds, compose.boundsInSameFrame(row).single())
+                        assertEquals("按压不覆盖圆角外的背景，$label", idle[1, 1], held[1, 1])
+                        assertEquals("只有墨水屏会填充留白区域，$label", ink, idle[x, y] != held[x, y])
+                        assertTrue("按住时有可见反馈，$label", (0 until idle.height).any { line ->
+                            (0 until idle.width / 2).any { column -> idle[column, line] != held[column, line] }
+                        })
+                    } finally {
+                        row.performTouchInput { cancel() }
+                    }
+                    val released = row.captureToImage().toPixelMap()
+                    assertEquals(idle[x, y], released[x, y])
+                }
+                compose.runOnIdle { assertEquals(0, opened) }
+            }
+        } finally {
+            MeloraSettings.themeMode.value = previousTheme
+            MeloraSettings.eInkMode.value = previousInk
+        }
     }
 
     @Test fun creditsPrecedeMetadataAndSourceFollowsTheReadingPane() {

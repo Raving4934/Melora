@@ -1189,7 +1189,7 @@ internal fun ImmersiveTrackNotes(
                 fontWeight = FontWeight.Bold,
                 color = FullPlayerTextPrimary)
             Row(Modifier.fillMaxWidth().testTag("immersive-artist")
-                .pageLink(enabled = canOpenArtist, onClickLabel = "查看歌手歌曲") {
+                .clip(PlayerInfoLinkShape).pageLink(enabled = canOpenArtist, onClickLabel = "查看歌手歌曲") {
                     if (artist != null) onOpenArtist?.invoke(artist)
                 }.padding(vertical = if (twoColumn) 10.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(artist ?: "未知艺术家", fontSize = 18.sp, lineHeight = 26.sp,
@@ -1204,7 +1204,7 @@ internal fun ImmersiveTrackNotes(
         }
         val metadataBlock: @Composable () -> Unit = {
             Column(Modifier.fillMaxWidth().testTag("immersive-album")
-                .pageLink(enabled = album != null, onClickLabel = "查看专辑歌曲") {
+                .clip(PlayerInfoLinkShape).pageLink(enabled = album != null, onClickLabel = "查看专辑歌曲") {
                     album?.let(onOpenAlbum)
                 }.padding(vertical = 8.dp)) {
                 Text("收录专辑", fontSize = 11.sp, color = FullPlayerTextMuted.copy(alpha = 0.65f))
@@ -1219,9 +1219,8 @@ internal fun ImmersiveTrackNotes(
             Spacer(Modifier.height(if (twoColumn) 20.dp else 32.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 Column(
-                    Modifier.weight(1f).heightIn(min = 48.dp).clickable(
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(PlayerInfoLinkShape).pageLink(
                         onClickLabel = stringResource(R.string.audio_signal_open),
-                        role = Role.Button,
                         onClick = onOpenAudioSignal,
                     ),
                 ) {

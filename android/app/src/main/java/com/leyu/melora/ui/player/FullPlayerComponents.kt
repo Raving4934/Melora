@@ -16,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,7 +36,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -189,6 +187,8 @@ internal fun AudioSpecificationLine(specification: AudioSpecification?, modifier
     )
 }
 
+internal val PlayerInfoLinkShape = RoundedCornerShape(11.dp)
+
 @Composable
 internal fun TrackCredits(
     track: UiTrack?,
@@ -252,7 +252,7 @@ private fun CreditRow(
         rememberTextMeasurer().measure("国Ag\n国Ag", nameStyle).size.height.toDp()
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp))
+        Modifier.fillMaxWidth().clip(PlayerInfoLinkShape)
             .pageLink(enabled = enabled) { if (name != null) onOpen?.invoke(name) },
         horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
     ) {
@@ -293,9 +293,8 @@ internal fun AudioInfoSection(
         AudioInfoRow("歌曲来源") { InfoValue(platformName) }
         AudioInfoRow(
             "播放音质",
-            modifier = Modifier.clickable(
+            modifier = Modifier.clip(PlayerInfoLinkShape).pageLink(
                 onClickLabel = stringResource(R.string.audio_signal_open),
-                role = Role.Button,
                 onClick = onOpenAudioSignal,
             ),
         ) {
