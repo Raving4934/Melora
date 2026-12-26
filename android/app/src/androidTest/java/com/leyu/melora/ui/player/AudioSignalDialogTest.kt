@@ -34,6 +34,8 @@ import com.leyu.melora.R
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.OutputSignal
+import com.leyu.melora.playback.PlaybackSignalKey
+import com.leyu.melora.playback.PlaybackSlotKey
 import com.leyu.melora.playback.formatAndroidEndpointDetail
 import com.leyu.melora.playback.formatUsbExclusiveEndpointDetail
 import com.leyu.melora.playback.UsbPcmMixer
@@ -56,7 +58,7 @@ import org.junit.runner.RunWith
 class AudioSignalDialogTest {
     @get:Rule val compose = createComposeRule()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val current = "signal-fixture"
+    private val current = PlaybackSignalKey(PlaybackSlotKey("signal-fixture", "window"), "new-file")
     private val source = AudioSpecification("audio/flac", 96_000, 1_056_000, bitDepth = 24)
     private val output = OutputSignal(
         decoded = "24 bit · 96 kHz · Stereo",
@@ -64,13 +66,13 @@ class AudioSignalDialogTest {
         output = "32 bit · 96 kHz · Stereo",
         device = "USB DAC · Desktop Audio Interface With Extended Device Name",
         status = "USB fallback fixture",
-        trackUid = current,
+        key = current,
         notice = "Fallback to system output fixture",
     )
 
     @Test
     fun ignoresAPreviousTrackAndUpdatesWithCurrentOutput() {
-        val signals = MutableStateFlow<OutputSignal?>(output.copy(trackUid = "previous-window"))
+        val signals = MutableStateFlow<OutputSignal?>(output.copy(key = current.copy(resource = "previous-file")))
         compose.setContent {
             PlayerAppearanceProvider(dark = true) {
                 AudioSignalDialog(current, source, onDismiss = {}, signals = signals, sourceName = "Local file")
@@ -502,7 +504,7 @@ class AudioSignalDialogTest {
                 output = context.getString(R.string.audio_dsd_output_native, "DSD128", "5.6448", "U32 BE", "Stereo"),
                 device = "USB · XMOS DAC",
                 status = nativeStatus,
-                trackUid = current,
+                key = current,
                 routed = true,
                 notice = context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, "-3.0"),
                 routeType = AudioDeviceInfo.TYPE_USB_DEVICE,

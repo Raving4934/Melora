@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioOutputProvider
@@ -33,7 +34,7 @@ internal data class OutputSignal(
     val output: String,
     val device: String,
     val status: String,
-    val trackUid: String = "",
+    val key: PlaybackSignalKey?,
     val routed: Boolean = false,
     val notice: String = "",
     val routeType: Int? = null,
@@ -63,13 +64,30 @@ internal object AudioOutputSignal {
     }
 }
 
+/** 同一播放槽可以重新选文件。临时签名变化不改变实际缓存文件的身份。 */
+@ConsistentCopyVisibility
+data class PlaybackSignalKey internal constructor(internal val slot: PlaybackSlotKey, internal val resource: String?)
+
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun AudioSink.AudioSinkConfig.trackUid(): String {
-    val period = mediaPeriodId ?: return ""
-    val index = timeline.getIndexOfPeriod(period.periodUid)
-    if (index == C.INDEX_UNSET) return ""
-    val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
-    return timeline.getWindow(window, Timeline.Window()).mediaItem.mediaId
+internal fun MediaItem.signalKey(
+    resolution: TrackRegistry.Resolution? = TrackRegistry.resolved(mediaId, localConfiguration?.uri),
+): PlaybackSignalKey? {
+    if (resolution == null && localConfiguration?.uri?.scheme == "melora") return null
+    return PlaybackSignalKey(playbackSlotKey(), resolution?.cacheResource?.key ?: resolution?.localUri ?: resolution?.resourceId)
+}
+
+/** 在 Media3 配置输入时固定文件身份，后续排空、换设备及 DSD 交接都沿用该输入。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
+    val format = config.format
+    val outputChannelMapping = config.outputChannelMapping
+    val key = config.mediaPeriodId?.let { period ->
+        val timeline = config.timeline
+        val index = timeline.getIndexOfPeriod(period.periodUid)
+        if (index == C.INDEX_UNSET) return@let null
+        val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
+        timeline.getWindow(window, Timeline.Window()).mediaItem.signalKey()
+    }
 }
 
 private fun khz(rate: Int) = (rate / 1000f).toString().removeSuffix(".0")
@@ -267,7 +285,7 @@ private fun Context.pcmProcessing(
 private fun AudioTrack.outputSignal(
     context: Context,
     decoded: Format,
-    uid: String,
+    key: PlaybackSignalKey?,
     routes: List<AudioDeviceInfo>,
     activeUsb: UsbPcmMixer.Selection?,
     preset: AudioEffects.Preset?,
@@ -300,7 +318,7 @@ private fun AudioTrack.outputSignal(
         output = context.pcmDescription(audioFormat, sampleRate, channelCount),
         device = labels.joinToString(" + ").ifEmpty { context.getString(R.string.audio_pcm_waiting) },
         status = status,
-        trackUid = uid,
+        key = key,
         bluetoothDeviceKey = BluetoothPlaybackCodecs.keyForRoute(device),
         routed = routed,
         routeType = device?.type,
@@ -397,7 +415,7 @@ internal class PcmOutputRoute(
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
     private var appliedEffects: AudioEffects.Preset? = bypassedEffects
     private var decodedFormat: Format? = null
-    private var uid = ""
+    private var key: PlaybackSignalKey? = null
     private var canBypass = false
     private var sourceEncoding = C.ENCODING_INVALID
     private var dsdBitRate = 0
@@ -431,7 +449,7 @@ internal class PcmOutputRoute(
             (handle is AudioTrackHandle && mixer.needsReopen(canBypass, encoding))
 
     fun configure(
-        config: AudioSink.AudioSinkConfig,
+        config: PlaybackInput,
         speed: Float,
         canBypass: Boolean,
         sourceEncoding: Int,
@@ -447,7 +465,7 @@ internal class PcmOutputRoute(
         androidRoute.configure()
         usbExclusiveGeneration = usbGeneration
         decodedFormat = config.format
-        uid = config.trackUid()
+        key = config.key
         appliedEffects = if (direct || dsdDecision is DsdCarrier) bypassedEffects else null
         refresh()
     }
@@ -505,7 +523,7 @@ internal class PcmOutputRoute(
         val activeUsb = selection?.takeIf { it.deviceId == liveUsb?.id && mixer.isActive(value, it) }
         publish(
             value.outputSignal(
-                context, decoded, uid, displayDevices, activeUsb,
+                context, decoded, key, displayDevices, activeUsb,
                 appliedEffects, speed, volume, dsdBitRate,
                 routed = liveDevices.isNotEmpty(),
             ),
@@ -567,7 +585,7 @@ internal class PcmOutputRoute(
             output = format,
             device = "USB · ${bridge.deviceName}",
             status = status,
-            trackUid = uid,
+            key = key,
             routed = playing,
             notice = notice,
             routeType = AudioDeviceInfo.TYPE_USB_DEVICE,

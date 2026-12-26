@@ -9,6 +9,7 @@ import org.junit.Assume.assumeTrue
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
 import java.nio.ByteBuffer
@@ -18,6 +19,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
+import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -46,6 +49,36 @@ class PcmOutputInstrumentedTest {
         }
     }
     private fun <T> main(block: () -> T) = runBlocking(Dispatchers.Main) { block() }
+
+    @Test
+    fun inputSignalFollowsTheFileAndOccurrenceAcrossReopens() {
+        val uid = "tx_signal_" + System.nanoTime()
+        fun item() = MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid)).build()
+        fun open(item: MediaItem, resource: AudioCacheResource, rate: Int): PlaybackInput {
+            val period = TrackRegistry.createPeriodId()
+            val slot = requireNotNull(TrackRegistry.slot(item.playbackSlotKey()))
+            slot.beginPeriod(period)
+            slot.publish(period, TrackRegistry.Resolution("flac", "lx:test", cacheResource = resource))
+            val timeline = SinglePeriodTimeline(1_000_000L, true, false, false, null, item)
+            val format = Format.Builder().setSampleRate(rate).setChannelCount(2).build()
+            return PlaybackInput(AudioSink.AudioSinkConfig.Builder(format).setTimeline(timeline)
+                .setMediaPeriodId(MediaPeriodId(timeline.getUidOfPeriod(0), period)).build())
+        }
+        try {
+            val current = item()
+            val file = AudioCacheResource("first", "https://example.invalid/1", "test", "flac")
+            assertNull(current.signalKey())
+            val original = open(current, file, 96_000)
+            assertNotNull(original.key)
+            assertNotEquals(original.key, open(item(), file, 96_000).key)
+            assertEquals(original.key, open(current, file.copy(sourceUrl = "https://example.invalid/2"), 96_000).key)
+            val changed = open(current, file.copy(key = "second"), 44_100)
+            assertEquals(current.signalKey(), changed.key)
+            assertNotEquals(original.key, changed.key)
+        } finally {
+            TrackRegistry.forget(setOf(uid))
+        }
+    }
 
     @Test
     fun everySigned24BitValueSurvivesFloatTransport() {
@@ -105,7 +138,7 @@ class PcmOutputInstrumentedTest {
                     while (SystemClock.elapsedRealtime() < until) {
                         val state = signal.get()
                         main { player.playerError?.let { throw it } }
-                        if (state?.trackUid == "dac-$rate-$bytes" && state.device.startsWith("USB") &&
+                        if (state?.key?.slot?.uid == "dac-$rate-$bytes" && state.device.startsWith("USB") &&
                             (if (tuned) context.getString(R.string.audio_pcm_eq) in state.processing
                             else state.processing == context.getString(R.string.audio_pcm_bypass))) break
                         SystemClock.sleep(25)
@@ -115,7 +148,7 @@ class PcmOutputInstrumentedTest {
                     Log.i("MeloraPcmTest", "dac=$rate/${bytes * 8} tuned=$tuned output=${state.output} " +
                         "status=${state.status} preferred=${applied?.mixerBehavior}")
                     assertTrue(state.decoded, state.decoded.startsWith("${bytes * 8} bit"))
-                    assertEquals("dac-$rate-$bytes", state.trackUid)
+                    assertEquals("dac-$rate-$bytes", state.key?.slot?.uid)
                     assertTrue(state.device, state.device.startsWith("USB"))
                     assertTrue(state.output, state.output.contains(" · ${(rate / 1000f).toString().removeSuffix(".0")} kHz · "))
                     if (state.status == context.getString(R.string.audio_pcm_strict)) {
@@ -200,7 +233,7 @@ class PcmOutputInstrumentedTest {
                     assertEquals(khz != "384", state.processing.contains("384 → $khz kHz"))
                 }
             }
-            assertEquals(seen.toString(), listOf("part-0", "part-1", "part-2"), applied.map { it.trackUid }.distinct())
+            assertEquals(seen.toString(), listOf("part-0", "part-1", "part-2"), applied.map { it.key?.slot?.uid }.distinct())
             Log.i("MeloraPcmTest", "queue=3 tracks=${tracks.get()} ${applied.last()}")
         } finally {
             main { player.release() }
@@ -235,7 +268,7 @@ class PcmOutputInstrumentedTest {
                     player.playerError?.let { throw it }
                     player.isPlaying && player.currentMediaItemIndex == id && player.currentPosition > 100
                 }
-                if (playing && state?.trackUid == "pcm-$id" && predicate(state)) {
+                if (playing && state?.key?.slot?.uid == "pcm-$id" && predicate(state)) {
                     Log.i("MeloraPcmTest", state.toString())
                     return state
                 }

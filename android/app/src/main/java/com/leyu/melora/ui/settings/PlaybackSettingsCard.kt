@@ -46,7 +46,7 @@ internal enum class PlaybackArtwork { Wave, BluetoothHeadset, BluetoothSpeaker, 
 internal fun playbackArtwork(player: PlayerUiState, signal: OutputSignal?): PlaybackArtwork {
     // EQ 绑定会保留上一个设备，插画只跟随当前曲目正在使用的单一路由。
     if (!player.positionAdvancing || signal?.routed != true ||
-        signal.trackUid.isBlank() || signal.trackUid != player.current?.audioUid
+        player.current == null || player.signalKey == null || signal.key != player.signalKey
     ) return PlaybackArtwork.Wave
     return when (val type = signal.routeType) {
         null -> PlaybackArtwork.Wave

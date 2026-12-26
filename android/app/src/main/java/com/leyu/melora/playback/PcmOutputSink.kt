@@ -43,7 +43,7 @@ internal class PcmOutputSink(
     var flacBits = 0
     private val processors = PlaybackAudioProcessorChain(effects)
     private var clock = Clock.DEFAULT
-    private var config: AudioSink.AudioSinkConfig? = null
+    private var config: PlaybackInput? = null
     private var stream: Stream? = null
     private var releasing: Stream? = null
     private var pipeline: AudioPipeline? = null
@@ -72,7 +72,7 @@ internal class PcmOutputSink(
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offsetUs = outputStreamOffsetUs }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
-        config = audioSinkConfig
+        config = PlaybackInput(audioSinkConfig)
         newTrack = true
         failedDsd = null
     }
@@ -151,7 +151,7 @@ internal class PcmOutputSink(
         )
     }
 
-    private fun prepare(request: AudioSink.AudioSinkConfig, presentationTimeUs: Long): Boolean {
+    private fun prepare(request: PlaybackInput, presentationTimeUs: Long): Boolean {
         val format = request.format
         val isDsd = format.sampleMimeType == MELORA_DSD_MIME_TYPE
         val speed = parameters
@@ -460,7 +460,7 @@ internal class PcmOutputSink(
     override fun disableTunneling() = Unit
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = Unit
 
-    private data class DsdTail(val request: AudioSink.AudioSinkConfig, val timeUs: Long, val bytes: ByteBuffer)
+    private data class DsdTail(val request: PlaybackInput, val timeUs: Long, val bytes: ByteBuffer)
     private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float, val jump: Boolean)
 
     private inner class Stream(
@@ -505,7 +505,7 @@ internal class PcmOutputSink(
         private val points = ArrayDeque<Point>()
         private var playingPoint: Point? = null
         private var written = 0L
-        var dsdRequest: AudioSink.AudioSinkConfig? = null
+        var dsdRequest: PlaybackInput? = null
         var stopped = false
             private set
         var timeUs = 0L

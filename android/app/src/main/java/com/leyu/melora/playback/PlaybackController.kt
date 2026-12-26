@@ -500,8 +500,8 @@ object PlaybackController {
         val index = player.currentMediaItemIndex
         val hasItems = player.mediaItemCount > 0
         val currentTrack = queue.getOrNull(index)
-        val itemUri = player.currentMediaItem?.localConfiguration?.uri
-        val resolution = currentTrack?.let { TrackRegistry.resolved(it.audioUid, itemUri) }
+        val currentItem = player.currentMediaItem?.takeIf { it.mediaId == currentTrack?.audioUid }
+        val resolution = currentTrack?.let { TrackRegistry.resolved(it.audioUid, currentItem?.localConfiguration?.uri) }
         val localPlaybackFile = currentTrack?.let { track ->
             val uri = resolution?.localUri ?: track.explicitLocalResourceUri()
             uri?.let {
@@ -571,6 +571,7 @@ object PlaybackController {
             resolvedBy = resolution?.resourceId,
             fromCompleteCache = resolution?.fromCompleteCache == true,
             audioSpec = audioSpec,
+            signalKey = currentItem?.signalKey(resolution),
             queueId = currentQueueId.takeIf { hasItems },
             localPlaybackFile = localPlaybackFile,
         )

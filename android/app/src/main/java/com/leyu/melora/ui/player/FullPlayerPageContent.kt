@@ -1047,7 +1047,7 @@ internal fun FullPlayerPageContent(
     }
 
     if (showAudioSignal && isVisible && !isCollapsed) {
-        AudioSignalDialog(track?.audioUid, state.audioSpec, onDismiss = { showAudioSignal = false },
+        AudioSignalDialog(state.signalKey, state.audioSpec, onDismiss = { showAudioSignal = false },
             sourceName = track?.let { sourceAliasDisplay(it.source.orEmpty(), platformLabel(it.source)) })
     }
 

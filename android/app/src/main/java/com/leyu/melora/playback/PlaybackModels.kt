@@ -162,6 +162,7 @@ data class PlayerUiState(
     /** 连续采样校正时的显示下界；实际positionMs和保存断点始终保留播放器原值。 */
     val lyricPositionFloorMs: Long = 0,
     val localPlaybackFile: LocalPlaybackFile? = null,
+    internal val signalKey: PlaybackSignalKey? = null,
 ) {
     val message: String? get() = notice?.visibleText
 }

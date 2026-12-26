@@ -18,6 +18,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.leyu.melora.playback.AudioOutputSignal
+import com.leyu.melora.playback.PlaybackSignalKey
+import com.leyu.melora.playback.signalKey
 import java.io.Closeable
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -311,9 +313,9 @@ internal object UsbExclusiveAudio {
         }
     }
 
-    fun selectDsd(session: UsbAudioDeviceSession, uid: String, bitRate: Int, mode: DsdOutputMode) {
+    fun selectDsd(session: UsbAudioDeviceSession, key: PlaybackSignalKey, bitRate: Int, mode: DsdOutputMode) {
         val player = player ?: return
-        if (state.value.activeSession !== session || player.currentMediaItem?.mediaId != uid) return
+        if (state.value.activeSession !== session || player.currentMediaItem?.signalKey() != key) return
         session.confirmDsd(bitRate, mode)
     }
 

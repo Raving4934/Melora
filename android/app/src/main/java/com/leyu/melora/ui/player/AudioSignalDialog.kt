@@ -60,6 +60,7 @@ import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.BluetoothPlaybackCodecs
 import com.leyu.melora.playback.OutputSignal
+import com.leyu.melora.playback.PlaybackSignalKey
 import com.leyu.melora.playback.isBluetoothAudioOutputDevice
 import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
@@ -82,7 +83,7 @@ private val SignalIconShape = RoundedCornerShape(9.dp)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AudioSignalDialog(
-    trackUid: String?,
+    key: PlaybackSignalKey?,
     specification: AudioSpecification?,
     onDismiss: () -> Unit,
     signals: StateFlow<OutputSignal?> = AudioOutputSignal.state,
@@ -94,7 +95,7 @@ internal fun AudioSignalDialog(
     val codecByDevice by codecs.collectAsStateWithLifecycle()
     val usbSnapshot by usbExclusive.collectAsStateWithLifecycle()
     val signal = snapshot?.takeIf {
-        trackUid != null && it.trackUid == trackUid && !usbSnapshot.switching &&
+        key != null && it.key == key && !usbSnapshot.switching &&
             it.usbExclusive == usbSnapshot.enabled && (!it.usbExclusive || it.usbGeneration == usbSnapshot.generation)
     }
     val colors = LocalPlayerColors.current
@@ -289,17 +290,18 @@ private fun UsbExclusiveLine(
             )
             val session = usbSnapshot.activeSession
             val bitRate = signal.dsdBitRate
-            if (session != null && bitRate > 0) {
+            val key = signal.key
+            if (session != null && bitRate > 0 && key != null) {
                 val modes = remember(session, bitRate) { session.dsdCandidates(bitRate).map { it.mode } }
                 if (modes.isNotEmpty()) {
                     val confirmed by session.confirmedDsd.collectAsStateWithLifecycle()
                     val selected = confirmed?.takeIf { it.bitRate == bitRate }?.mode ?: DsdOutputMode.PCM_FALLBACK
-                    var choosing by remember(session, bitRate, signal.trackUid) { mutableStateOf(false) }
+                    var choosing by remember(session, bitRate, key) { mutableStateOf(false) }
                     val label = dsdRateLabel(bitRate)
                     UsbAction(stringResource(R.string.audio_dsd_output_choice, label, selected.layout)) { choosing = true }
                     if (choosing) DsdOutputDialog(label, modes, selected, onDismiss = { choosing = false }) { mode ->
                         choosing = false
-                        UsbExclusiveAudio.selectDsd(session, signal.trackUid, bitRate, mode)
+                        UsbExclusiveAudio.selectDsd(session, key, bitRate, mode)
                     }
                 }
             }
