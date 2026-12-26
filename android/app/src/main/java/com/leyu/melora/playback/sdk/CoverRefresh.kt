@@ -29,6 +29,8 @@ enum class CoverKind(internal val ttlMs: Long) {
 internal val OnlinePlaylist.coverKind: CoverKind
     get() = if (isBookAlbum) CoverKind.Book else CoverKind.Playlist
 
+internal fun supportsCoverRefresh(url: String): Boolean = url.startsWith("https://") || url.startsWith("http://")
+
 /** 命中缓存先绘制，按图片的写入时间复查。访问不会延长有效期，重启后直接沿用磁盘时间。 */
 internal class CoverRefresh(private val nowMs: () -> Long = System::currentTimeMillis) {
     private val lock = Any()
@@ -46,7 +48,7 @@ internal class CoverRefresh(private val nowMs: () -> Long = System::currentTimeM
 
     suspend fun refreshIfStale(loader: ImageLoader, result: SuccessResult, kind: CoverKind): Boolean {
         val url = result.request.data as? String ?: return false
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return false
+        if (!supportsCoverRefresh(url)) return false
         val key = result.diskCacheKey ?: url
         val generation = flights.currentGeneration()
         if (result.dataSource == DataSource.NETWORK) {
@@ -58,6 +60,8 @@ internal class CoverRefresh(private val nowMs: () -> Long = System::currentTimeM
         val disk = loader.diskCache ?: return false
         return try {
             val stamp = cached ?: withContext(Dispatchers.IO) {
+                // 冷启动首屏避免与正在解码的封面争抢磁盘缓存锁。
+                kotlinx.coroutines.delay(400L)
                 val written = disk.openSnapshot(key)?.use { disk.fileSystem.metadataOrNull(it.data)?.lastModifiedAtMillis }
                     ?: return@withContext null
                 synchronized(lock) {

@@ -175,6 +175,28 @@ class CoverLoaderTest {
     }
 
     @Test
+    fun diskStoreRoundTripsExpiresAndBoundsEntries() {
+        var now = 1_000L
+        val store = CoverUrlDiskStore(maxEntries = 2, ttlMs = 10_000L, nowMs = { now })
+        store.put("a", "https://example.com/a.jpg")
+        now = 2_000L
+        store.put("b", "https://example.com/b.jpg")
+        now = 3_000L
+        store.put("c", "https://example.com/c.jpg")
+        val saved = store.snapshot()
+        assertEquals(2, saved.size)
+        assertNull(saved["a"])
+
+        val reloaded = CoverUrlDiskStore(maxEntries = 2, ttlMs = 10_000L, nowMs = { 12_500L })
+        val loaded = reloaded.loadFrom(saved + mapOf("bad" to "no-pipe", "ftp" to "100|ftp://x"))
+        // "b" written at 2000 expired at 12500 (age 10500 >= 10000); "c" written at 3000 still valid.
+        assertEquals(mapOf("c" to "https://example.com/c.jpg"), loaded)
+
+        reloaded.clear()
+        assertTrue(reloaded.snapshot().isEmpty())
+    }
+
+    @Test
     fun activeSubscriptionSurvivesEvictionAndContinuesReceivingUpdates() = runBlocking {
         val cache = CoverAddressCache(maxEntries = 2, valueTtlMs = 1_000, nowMs = { 0L })
         cache.put("active", "https://example.com/old")

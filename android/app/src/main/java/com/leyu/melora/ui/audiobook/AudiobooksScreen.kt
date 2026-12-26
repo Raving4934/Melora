@@ -270,9 +270,7 @@ internal fun BookCatalogContent(
     }
     LaunchedEffect(Unit) {
         if (snapshot.page == 0) {
-            val since = SystemClock.uptimeMillis()
             OnlineCache.hydrateBookPage(context, cacheKey)?.let {
-                finishSkeleton(since)
                 snapshot = it
             }
         }

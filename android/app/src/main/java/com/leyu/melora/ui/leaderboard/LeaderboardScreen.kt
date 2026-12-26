@@ -144,7 +144,7 @@ import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.PlaybackBars
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.pageInput
-import com.leyu.melora.ui.common.COVER_SKELETON_DELAY_MS
+import com.leyu.melora.ui.common.rememberCoverSkeleton
 import com.leyu.melora.ui.common.CoverSkeleton
 import com.leyu.melora.ui.common.finishSkeleton
 import com.leyu.melora.ui.common.ShimmerBox
@@ -496,7 +496,15 @@ fun LeaderboardScreen(
             )
             val genreColumns = leaderboardGenreColumnCount(contentWidth.value)
             val coverSize = (contentWidth - GENRE_BOARD_SPACING_DP.dp * (genreColumns - 1)) / genreColumns
-            val visible = visibleLeaderboard(page)
+            // 首屏先画等高卡片，切平台时先保留旧榜。仅慢请求显示骨架，连切不重置计时。
+            val skeleton = rememberCoverSkeleton(null, page.loading)
+            var previous by remember { mutableStateOf<LeaderboardPage?>(null) }
+            val visible = when {
+                skeleton -> null
+                page.loading -> previous
+                else -> page
+            }
+            SideEffect { previous = visible }
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 expectedTopBarHeight = chromeTitleHeight(),
@@ -518,6 +526,7 @@ fun LeaderboardScreen(
                     ) { shown ->
                         if (shown == null) {
                             SkeletonLeaderboard(
+                                showDetails = skeleton,
                                 modifier = Modifier.fillMaxSize().testTag("leaderboard-loading")
                                     .padding(top = LocalChromeTopInset.current + FeaturedTopGap),
                                 genreColumns = genreColumns,
@@ -541,21 +550,6 @@ fun LeaderboardScreen(
             }
         }
     }
-}
-
-/** 快速命中磁盘时从旧榜直接过渡到新榜。慢请求进入等高占位，连切平台不重置等待时间。 */
-@Composable
-private fun visibleLeaderboard(page: LeaderboardPage): LeaderboardPage? {
-    val ready = page.takeUnless { it.loading }
-    var visible by remember { mutableStateOf(ready) }
-    val since = remember(visible) { SystemClock.uptimeMillis() }
-    LaunchedEffect(ready) {
-        if (ready === visible) return@LaunchedEffect
-        if (ready == null) delay(COVER_SKELETON_DELAY_MS)
-        else if (visible == null) finishSkeleton(since)
-        visible = ready
-    }
-    return visible
 }
 
 @Composable
@@ -1069,6 +1063,7 @@ internal fun SkeletonLeaderboard(
     featuredLayout: FeaturedBoardLayout,
     genreColumns: Int,
     modifier: Modifier = Modifier,
+    showDetails: Boolean = true,
 ) = WithSkeletonPulse {
     Column(
         modifier = modifier.fillMaxWidth().clearAndSetSemantics {},
@@ -1080,6 +1075,7 @@ internal fun SkeletonLeaderboard(
                     layout = featuredLayout,
                     modifier = cell,
                     header = {
+                        if (!showDetails) return@FeaturedBoardFrame
                         if (featuredLayout.isGrid) {
                             Row(
                                 modifier = Modifier.fillMaxSize(),
@@ -1101,10 +1097,11 @@ internal fun SkeletonLeaderboard(
                             ShimmerBox(Modifier.fillMaxWidth().aspectRatio(1f).align(Alignment.CenterStart), cornerRadius = 12.dp)
                         }
                     },
-                    previews = { BoardPreviewSkeleton(featuredLayout) },
+                    previews = { if (showDetails) BoardPreviewSkeleton(featuredLayout) },
                 )
             }
         }
+        if (!showDetails) return@Column
         GenreHeading(featuredLayout, loading = true)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp)) {
             repeat(genreColumns) {
@@ -1186,7 +1183,7 @@ private fun BoardPeekCard(
             } else {
                 CompactBoardHeader(
                     title = board.name,
-                    cover = previewCover ?: board.img?.takeIf { loaded || failed },
+                    cover = previewCover ?: board.img,
                     coverKind = if (previewCover == null) CoverKind.Board else previewCoverKind,
                     accent = accent,
                     onOpen = onOpen,

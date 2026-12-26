@@ -81,6 +81,8 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.CoverRefresh
+import com.leyu.melora.playback.sdk.supportsCoverRefresh
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import coil3.request.ImageRequest
@@ -170,6 +172,11 @@ fun SongArtwork(
     CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade)
 }
 
+private class CoverRevalidation(val scope: CoroutineScope) {
+    var replaced by mutableStateOf(false)
+    var previous by mutableStateOf<Painter?>(null)
+}
+
 /** 第一次命中仍直接绘制。后台已验证替换时，旧图留到新图解码后再释放。 */
 @Composable
 internal fun CoverImage(
@@ -182,31 +189,33 @@ internal fun CoverImage(
     onError: () -> Unit = {},
 ) = key(url, kind) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var replaced by remember { mutableStateOf(false) }
-    var previous by remember { mutableStateOf<Painter?>(null) }
+    // 本地缩略图无需网络复查，也不需要为列表中的每一行保留替换状态和协程。
+    val refresh = if (supportsCoverRefresh(url)) {
+        val scope = rememberCoroutineScope()
+        remember(scope) { CoverRevalidation(scope) }
+    } else null
     val model = remember(context, crossfade) {
         if (crossfade) url else ImageRequest.Builder(context).data(url).crossfade(false).build()
     }
-    key(replaced) {
+    key(refresh?.replaced) {
         AsyncImage(
             model = model,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier,
-            placeholder = previous,
-            error = previous,
+            placeholder = refresh?.previous,
+            error = refresh?.previous,
             onSuccess = { state ->
                 onSuccess()
-                previous = null
-                if (!replaced) scope.launch {
+                refresh?.previous = null
+                if (refresh != null && !refresh.replaced) refresh.scope.launch {
                     if (CoverRefresh.shared.refreshIfStale(SingletonImageLoader.get(context), state.result, kind)) {
-                        previous = state.painter
-                        replaced = true
+                        refresh.previous = state.painter
+                        refresh.replaced = true
                     }
                 }
             },
-            onError = { if (previous == null) onError() },
+            onError = { if (refresh?.previous == null) onError() },
         )
     }
 }
@@ -227,9 +236,9 @@ internal fun rememberLocalSongArtwork(song: LocalSong?, playbackCover: String?):
     val context = LocalContext.current
     // 同一首歌复查期间保留已读到的封面；换文件后从新曲目的索引开始。
     val cover = key(song.id, song.uri) {
-        val initial = song.coverUri?.takeUnless { it.startsWith("file:") }
+        val initial = song.coverUri?.takeUnless { it.isBlank() || it.startsWith("file:") }
         produceState(initial, song.coverUri, song.modifiedAt, song.sizeBytes, song.tagEditId) {
-            value = withContext(Dispatchers.IO) { LocalTagReader.listCoverUri(context, song) }
+            value = initial ?: withContext(Dispatchers.IO) { LocalTagReader.listCoverUri(context, song) }
         }.value
     }
     return preferredLocalArtwork(cover, playbackCover)

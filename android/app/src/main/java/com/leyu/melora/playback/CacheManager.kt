@@ -83,7 +83,7 @@ object CacheManager {
     /** 封面/图片缓存：Coil 内存 + 磁盘。 */
     suspend fun clearImages(context: Context) = withContext(Dispatchers.IO) {
         invalidateCachedStats()
-        CoverLoader.clear()
+        CoverLoader.clear(context)
         CoverRefresh.shared.clear()
         val loader = SingletonImageLoader.get(context)
         clearCacheGroups(

@@ -156,12 +156,17 @@ fun DiscoverScreen(
         openedSongsPage = null
         millionDetail = null
     }
-    var refreshTick by remember { mutableIntStateOf(0) }
+    var refreshTick by remember { mutableIntStateOf(1) }
     var refreshing by remember { mutableStateOf(false) }
+    var resumedOnce by remember { mutableStateOf(false) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         localDate = LocalDate.now()
-        if (!refreshing) refreshTick++
+        if (!resumedOnce) {
+            resumedOnce = true
+        } else if (!refreshing) {
+            refreshTick++
+        }
     }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -224,7 +229,6 @@ fun DiscoverScreen(
     // 每块独立启动/显示；猜你喜欢的每日池去重依赖由推荐域处理，不在页面串行等待。
     LaunchedEffect(refreshTick) {
         val round = refreshTick
-        if (round == 0) return@LaunchedEffect
         val force = refreshing
         if (force) Recommender.beginDiscoveryRefresh()
         try {

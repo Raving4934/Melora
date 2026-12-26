@@ -69,11 +69,12 @@ internal object CacheBudget {
     @Volatile var audioBytes = Long.MAX_VALUE
         private set
 
-    fun start(context: Context): Job {
+    fun start(context: Context, initialDelayMs: Long = 0L): Job {
         val app = context.applicationContext
         limits = cacheLimits(MeloraSettings.maxCacheMb.value)
         audioBytes = limits.totalBytes
         return scope.launch {
+            if (initialDelayMs > 0L) delay(initialDelayMs)
             reconcile(app)
             for (event in changes) {
                 delay(800)

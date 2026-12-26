@@ -50,8 +50,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -78,7 +84,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Column
@@ -648,6 +653,7 @@ private fun MyHubPage(
                                 Icon(MeloraIcons.ChevronRight, null, Modifier.size(15.dp), tint = TextSub)
                             }
                         }
+                        val recentInk = MeloraAppearance.isEInk
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(gap)) {
                             if (music.isNotEmpty()) {
                                 item(key = "recent-songs") {
@@ -677,7 +683,11 @@ private fun MyHubPage(
                                     }
                                 }
                                 RecentContainerCard(
-                                    modifier = Modifier.size(width, height),
+                                    modifier = Modifier.size(width, height).animateItem(
+                                        fadeInSpec = if (recentInk) null else tween(180),
+                                        placementSpec = if (recentInk) null else spring(dampingRatio = 0.9f, stiffness = 420f),
+                                        fadeOutSpec = if (recentInk) null else tween(140),
+                                    ),
                                     name = container.name,
                                     label = containerLabel(container.kind),
                                     cover = cover,
@@ -689,7 +699,11 @@ private fun MyHubPage(
                                 val progress = rememberBookResumePoint(song)
                                 val cover = rememberOnlineSongCover(progress.song, enabled = true)
                                 RecentContainerCard(
-                                    modifier = Modifier.size(width, height),
+                                    modifier = Modifier.size(width, height).animateItem(
+                                        fadeInSpec = if (recentInk) null else tween(180),
+                                        placementSpec = if (recentInk) null else spring(dampingRatio = 0.9f, stiffness = 420f),
+                                        fadeOutSpec = if (recentInk) null else tween(140),
+                                    ),
                                     name = progress.song.albumName.ifBlank { progress.song.name },
                                     label = if (progress.completed) "本集已听完" else if (progress.positionMs > 0) {
                                         "续听 · ${com.leyu.melora.playback.local.LocalSong.formatDuration(progress.positionMs / 1000)}"
@@ -914,25 +928,58 @@ private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modif
         }
     }
     val candidates = remember(songs, live, failed) { recentSongCovers(songs, live, failed) }
-    // 按地址保留已解码的图层。新图就绪再替换旧图，加载中和失败的图都不能遮挡后面的封面。
+    // 按地址保留已解码的图层。新图就绪再平滑替换旧图，异步查图期间维持原有层数避免宽度回跳。
     val loaded = remember { mutableStateListOf<String>() }
-    val stack = (candidates.filter { it in loaded } + loaded).distinct().take(candidates.size)
+    // 清除历史或过滤坏图后，不让不再属于候选集的旧图永久留在卡片中。
+    val ready = candidates.filter { it in loaded }
+    val stack = if (ready.size == candidates.size) ready
+        else (ready + loaded).distinct().take(RecentCoverCount)
     val step = side * 0.36f
+    val density = LocalDensity.current
+    val stepPx = with(density) { step.toPx() }
+    val sidePx = with(density) { side.toPx() }
     val shape = RoundedCornerShape(9.dp)
-    Box(modifier.width(side + step * stack.lastIndex.coerceAtLeast(0))) {
+    val targetWidth = side + step * stack.lastIndex.coerceAtLeast(0)
+    val animatedWidth by animateDpAsState(
+        targetValue = targetWidth,
+        animationSpec = if (ink) snap() else spring(dampingRatio = 0.9f, stiffness = 360f),
+        label = "recentStackWidth",
+    )
+    Box(modifier.width(animatedWidth)) {
         if (stack.isEmpty()) SongArtwork(null, Modifier.size(side), cornerRadius = 9)
         for (url in (stack + candidates).distinct().asReversed()) key(url) {
             val index = stack.indexOf(url)
             DisposableEffect(url) { onDispose { loaded.remove(url) } }
-            val layer = if (index < 0) Modifier.size(side).alpha(0f) else
-                Modifier.offset(x = step * index, y = side * (0.04f * index)).size(side)
-                    .rotate(if (ink) 0f else -6f + index * 8f)
-                    .background(Color(0xFF405D80), shape)
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+            val visible = index >= 0
+            val moveSpec = if (ink) snap<Float>() else spring(dampingRatio = 0.88f, stiffness = 360f)
+            val fadeSpec = if (ink) snap<Float>() else tween<Float>(220)
+            val tx by animateFloatAsState(if (visible) stepPx * index else -stepPx * 0.25f, moveSpec, label = "recentTx")
+            val ty by animateFloatAsState(if (visible) sidePx * (0.04f * index) else 0f, moveSpec, label = "recentTy")
+            val rot by animateFloatAsState(if (ink || !visible) 0f else -6f + index * 8f, moveSpec, label = "recentRot")
+            val layerAlpha by animateFloatAsState(if (visible) 1f else 0f, fadeSpec, label = "recentAlpha")
+            val layerScale by animateFloatAsState(if (visible) 1f else 0.90f, fadeSpec, label = "recentScale")
+            val layer = Modifier
+                .zIndex(if (visible) (RecentCoverCount - index).toFloat() else -1f)
+                .size(side)
+                .graphicsLayer {
+                    translationX = tx
+                    translationY = ty
+                    rotationZ = rot
+                    alpha = layerAlpha
+                    scaleX = layerScale
+                    scaleY = layerScale
+                }
+                .then(
+                    if (visible) Modifier.background(Color(0xFF405D80), shape)
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+                    else Modifier,
+                )
             CoverImage(
                 url, CoverKind.Song, layer.clip(shape),
                 onSuccess = { if (url !in loaded) loaded.add(url) },
-                onError = { failed = failed + url },
+                onError = {
+                    failed = failed + url
+                },
             )
         }
     }
@@ -987,7 +1034,7 @@ private fun RecentContainerCard(
                 else Modifier.semantics { stateDescription = label }.pageLink(onClick = onClick)
             ),
     ) {
-        SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, crossfade = false, kind = coverKind)
+        SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, crossfade = !ink, kind = coverKind)
         val shade = if (ink) Modifier.background(Color.Black) else Modifier.background(
             Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))),
         )
@@ -1781,8 +1828,14 @@ internal fun RecentsPage(
                                             RecentPlaybackDetails(entry, status, percent, splitProgressWidth, fontScale)
                                         }
                                     } else null
-                                    val rowModifier = if (panel) Modifier.fillMaxWidth()
-                                    else Modifier.libraryGroupItem(first = index == 0, last = index == group.lastIndex)
+                                    val ink = MeloraAppearance.isEInk
+                                    val rowModifier = (if (panel) Modifier.fillMaxWidth()
+                                    else Modifier.libraryGroupItem(first = index == 0, last = index == group.lastIndex))
+                                        .animateItem(
+                                            fadeInSpec = if (ink) null else tween(180),
+                                            placementSpec = if (ink) null else spring(dampingRatio = 0.9f, stiffness = 420f),
+                                            fadeOutSpec = if (ink) null else tween(140),
+                                        )
                                     Box(rowModifier) {
                                         when (entry) {
                                             is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) {
