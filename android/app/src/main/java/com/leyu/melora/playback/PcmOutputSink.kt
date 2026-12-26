@@ -129,7 +129,7 @@ internal class PcmOutputSink(
         val clean = speed == PlaybackParameters.DEFAULT && !effects.requestedPreset.enabled && route.volume == 1f
         val usb = UsbExclusiveAudio.state.value
         val session = usb.activeSession
-        if (UsbExclusiveAudio.isHandingBackToKernel) return false
+        if (usb.switching) return false
         if (session?.isClosing == true) {
             UsbExclusiveAudio.onStreamFailure(session)
             return false
@@ -184,7 +184,7 @@ internal class PcmOutputSink(
         // 海信旧音轨异步释放完成前建轨会退回系统混音，由下一轮渲染继续。
         if (releasing != null) return false
         // 排空期间若设备已经更换，下一次按新会话重新协商。
-        if (usb.generation != UsbExclusiveAudio.state.value.generation || UsbExclusiveAudio.isHandingBackToKernel) return false
+        if (usb.generation != UsbExclusiveAudio.state.value.generation) return false
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换曲目标识。
         val dsdBitRate = if (isDsd) format.sampleRate * 8 else 0
         route.configure(request, speed.speed, clean && exact, sourceEncoding, dsdBitRate, dsdDecision, usb.generation)
@@ -325,7 +325,8 @@ internal class PcmOutputSink(
     } ?: C.TIME_UNSET
     override fun hasPendingData() = stream?.pending == true
     override fun isEnded(): Boolean {
-        if (UsbExclusiveAudio.state.value.activeSession?.isClosing == true) return false
+        val usb = UsbExclusiveAudio.state.value
+        if (usb.switching || usb.activeSession?.isClosing == true) return false
         val ended = stream?.let { it.stopped && !it.pending } ?: true
         if (ended) route.clearPreference()
         return ended

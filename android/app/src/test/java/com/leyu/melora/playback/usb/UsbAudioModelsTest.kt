@@ -24,6 +24,13 @@ class UsbAudioModelsTest {
         ),
     )
 
+    @Test fun onlyClaimAndReleaseBlockRenderingAndPermissionDoesNotAllowAnotherRequest() {
+        val states = UsbExclusiveAudio.Phase.entries.map { UsbExclusiveAudio.Snapshot(phase = it) }
+        assertEquals(listOf("CLAIMING", "RELEASING"), states.filter { it.switching }.map { it.phase.name })
+        assertEquals(listOf("SYSTEM", "EXCLUSIVE"), states.filter { it.canChange }.map { it.phase.name })
+        assertEquals(UsbExclusiveAudio.Phase.EXCLUSIVE, states.single { it.enabled }.phase)
+    }
+
     @Test fun routeRebaseDoesNotRaiseUsbVolumeOrSwallowMute() {
         val speaker = SystemVolume(14, 0, 16, muted = false)
         assertNull(speaker.usbFraction(0.25f, 4, rebase = true))

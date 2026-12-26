@@ -3,7 +3,6 @@ package com.leyu.melora.playback.usb
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
-import android.util.Log
 import java.io.Closeable
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -225,24 +224,10 @@ internal class UsbAudioDeviceSession internal constructor(
         if (closed) return
         beginClose()
         closed = true
-        val fd = connection.fileDescriptor
-        for (usbIf in claimedInterfaces.asReversed()) {
-            try {
-                connection.releaseInterface(usbIf)
-            } catch (error: RuntimeException) {
-                Log.w(TAG, "释放 USB 接口失败 if=${usbIf.id}", error)
-            }
-        }
-        for (usbIf in claimedInterfaces) {
-            val rc = NativeUsbAudio.nativeRebindKernelDriver(fd, usbIf.id)
-            if (rc != 0 && rc != -EBUSY) Log.w(TAG, "重绑内核驱动失败 if=${usbIf.id} rc=$rc")
-        }
-        connection.close()
+        UsbAudioDeviceManager.releaseConnection(connection, claimedInterfaces)
     }
 
     private companion object {
-        const val TAG = "MeloraUsbAudio"
-        const val EBUSY = 16
         const val MIN_RING_BYTES = 65_536
         const val MAX_RING_BYTES = 2_097_152
     }

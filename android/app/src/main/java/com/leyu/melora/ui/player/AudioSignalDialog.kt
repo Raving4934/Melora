@@ -63,6 +63,7 @@ import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.isBluetoothAudioOutputDevice
 import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
+import com.leyu.melora.playback.usb.UsbExclusiveAudio.Phase
 import com.leyu.melora.playback.usb.dsdRateLabel
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraAlertDialog
@@ -93,8 +94,8 @@ internal fun AudioSignalDialog(
     val codecByDevice by codecs.collectAsStateWithLifecycle()
     val usbSnapshot by usbExclusive.collectAsStateWithLifecycle()
     val signal = snapshot?.takeIf {
-        trackUid != null && it.trackUid == trackUid &&
-            (!it.usbExclusive || (usbSnapshot.enabled && it.usbGeneration == usbSnapshot.generation))
+        trackUid != null && it.trackUid == trackUid && !usbSnapshot.switching &&
+            it.usbExclusive == usbSnapshot.enabled && (!it.usbExclusive || it.usbGeneration == usbSnapshot.generation)
     }
     val colors = LocalPlayerColors.current
     val sheet = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
@@ -215,7 +216,7 @@ private fun AudioSignalChain(
                     BluetoothCodecLine(route, bluetoothCodec)
                 }
                 if (label == R.string.audio_signal_device &&
-                    (usbSnapshot.connectedDevice != null || usbSnapshot.enabled)
+                    (usbSnapshot.connectedDevice != null || usbSnapshot.phase != Phase.SYSTEM)
                 ) {
                     UsbExclusiveLine(signal, usbSnapshot)
                 }
@@ -233,7 +234,13 @@ private fun UsbExclusiveLine(
     val context = LocalContext.current
     val palette = currentMeloraSheetPalette()
     val active = usbSnapshot.enabled
-    val textRes = if (active) R.string.usb_exclusive_disable else R.string.usb_exclusive_enable
+    val textRes = when (usbSnapshot.phase) {
+        Phase.SYSTEM -> R.string.usb_exclusive_enable
+        Phase.PERMISSION -> R.string.usb_exclusive_permission
+        Phase.CLAIMING -> R.string.usb_exclusive_claiming
+        Phase.EXCLUSIVE -> R.string.usb_exclusive_disable
+        Phase.RELEASING -> R.string.usb_exclusive_releasing
+    }
     Column(Modifier.fillMaxWidth()) {
         if (active && signal?.usbExclusive == true) {
             val volumeLabel = stringResource(R.string.usb_exclusive_volume_label)
@@ -297,21 +304,23 @@ private fun UsbExclusiveLine(
                 }
             }
         }
-        UsbAction(stringResource(textRes)) {
+        UsbAction(stringResource(textRes), enabled = usbSnapshot.canChange) {
             if (active) UsbExclusiveAudio.disable() else UsbExclusiveAudio.requestEnable(context)
         }
     }
 }
 
 @Composable
-private fun UsbAction(label: String, onClick: () -> Unit) {
+private fun UsbAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     TextButton(
+        enabled = enabled,
         onClick = onClick,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp),
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Text(
-            label, Modifier.fillMaxWidth(), color = currentMeloraSheetPalette().titleAction,
+            label, Modifier.fillMaxWidth(),
+            color = if (enabled) currentMeloraSheetPalette().titleAction else Color.Unspecified,
             textAlign = androidx.compose.ui.text.style.TextAlign.Start,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, lineBreak = LineBreak.Paragraph),
         )

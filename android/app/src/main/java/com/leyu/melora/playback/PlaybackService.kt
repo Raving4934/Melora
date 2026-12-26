@@ -103,10 +103,7 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, meloraExtractorsFactory()))
             .setHandleAudioBecomingNoisy(true)
             .build()
-        usbExclusiveWatch = UsbExclusiveAudio.attach(this) {
-            // 先把当前项留在原位并停止渲染，再交还 USB。下一次播放由用户发起。
-            player.pause()
-            player.stop()
+        usbExclusiveWatch = UsbExclusiveAudio.attach(this, player) {
             PlaybackController.postMessage(this, getString(R.string.usb_exclusive_interrupted))
         }
         audioOutputMonitor = AudioOutputMonitor(player, renderers.outputProbe)

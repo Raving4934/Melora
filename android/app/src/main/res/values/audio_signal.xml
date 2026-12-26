@@ -38,6 +38,9 @@
     <string name="audio_usb_software_gain">软件增益 %1$s dB</string>
     <string name="usb_exclusive_enable">启用 USB 独占直出</string>
     <string name="usb_exclusive_disable">退出 USB 独占直出</string>
+    <string name="usb_exclusive_permission">等待 USB 授权</string>
+    <string name="usb_exclusive_claiming">正在接管 USB 音频</string>
+    <string name="usb_exclusive_releasing">正在交还 USB 音频</string>
     <string name="usb_exclusive_volume_label">USB 独占音量</string>
     <string name="usb_exclusive_volume_muted">静音</string>
     <string name="audio_dsd_usb_native">USB Native DSD (%1$s · UAC%2$d)</string>

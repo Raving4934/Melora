@@ -38,6 +38,9 @@
     <string name="audio_usb_software_gain">Software gain %1$s dB</string>
     <string name="usb_exclusive_enable">Enable USB exclusive direct</string>
     <string name="usb_exclusive_disable">Exit USB exclusive direct</string>
+    <string name="usb_exclusive_permission">Waiting for USB permission</string>
+    <string name="usb_exclusive_claiming">Taking control of USB audio</string>
+    <string name="usb_exclusive_releasing">Releasing USB audio</string>
     <string name="usb_exclusive_volume_label">USB exclusive volume</string>
     <string name="usb_exclusive_volume_muted">Muted</string>
     <string name="audio_dsd_usb_native">USB Native DSD (%1$s · UAC%2$d)</string>

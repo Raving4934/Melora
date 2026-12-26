@@ -350,7 +350,7 @@ class AudioSignalDialogTest {
         )
         val usbState = MutableStateFlow(
             UsbExclusiveAudio.Snapshot(
-                enabled = true,
+                phase = UsbExclusiveAudio.Phase.EXCLUSIVE,
                 userVolumeFraction = 0.5f,
                 userMuted = false,
             ),
@@ -414,7 +414,18 @@ class AudioSignalDialogTest {
                 compose.onNodeWithText(context.getString(R.string.audio_signal_pending)).performScrollTo().assertIsDisplayed()
                 compose.runOnIdle { signals.value = signals.value?.copy(usbGeneration = 2) }
                 slider.performScrollTo().assertIsDisplayed()
+                val transitions = mapOf(
+                    UsbExclusiveAudio.Phase.RELEASING to R.string.usb_exclusive_releasing,
+                    UsbExclusiveAudio.Phase.PERMISSION to R.string.usb_exclusive_permission,
+                    UsbExclusiveAudio.Phase.CLAIMING to R.string.usb_exclusive_claiming,
+                )
+                for ((phase, label) in transitions) {
+                    compose.runOnIdle { usbState.value = UsbExclusiveAudio.Snapshot(phase = phase, generation = 3) }
+                    compose.onNodeWithText(context.getString(label)).performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+                    slider.assertDoesNotExist()
+                }
                 compose.runOnIdle { usbState.value = UsbExclusiveAudio.Snapshot(generation = 3) }
+                compose.onNodeWithText(context.getString(R.string.usb_exclusive_claiming)).assertDoesNotExist()
                 slider.assertDoesNotExist()
                 toggle.assertDoesNotExist()
             }
@@ -498,7 +509,7 @@ class AudioSignalDialogTest {
                 usbExclusive = true,
             ),
         )
-        val usbState = MutableStateFlow(UsbExclusiveAudio.Snapshot(enabled = true))
+        val usbState = MutableStateFlow(UsbExclusiveAudio.Snapshot(phase = UsbExclusiveAudio.Phase.EXCLUSIVE))
         val shown = mutableStateOf(true)
         try {
             compose.setContent {
