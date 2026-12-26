@@ -176,11 +176,13 @@ object PlaybackController {
     private var detailLocalUri: String? = null
     private var consecutiveErrors = 0
     // 队列持久化指纹：避免同一队列反复写盘
+    private data class QueueOwner(val bookId: String?, val queueId: String?, val next: Int?)
     private data class SavedQueueSelection(
-        val fingerprint: String, val uid: String, val index: Int,
-        val checkpointId: String,
-        val owner: String? = null, val published: List<UiTrack>? = null,
-    )
+        val fingerprint: String, val slot: PlaybackSlotKey, val index: Int,
+        val checkpointId: String, val owner: QueueOwner, val published: List<UiTrack>? = null,
+    ) {
+        fun matches(player: Player) = player.currentMediaItemIndex == index && player.currentMediaItem?.playbackSlotKey() == slot
+    }
     private var lastSavedQueue: SavedQueueSelection? = null
     private var pinnedNext: NextTrackPin? = null
     private val pendingNextTracks = mutableMapOf<Any, String>()
@@ -480,15 +482,17 @@ object PlaybackController {
         }
     }
 
+    private fun Player.matchesQueue(queue: List<UiTrack>, checkTracks: Boolean = true): Boolean =
+        queue.size == mediaItemCount && (!checkTracks || queue.indices.all { index ->
+            val current = TrackRegistry.get(getMediaItemAt(index))
+            current === queue[index] || (current?.downloadUri != null && current == queue[index])
+        })
+
     internal fun publish(resetPosition: Boolean = false, refreshQueue: Boolean = true, refreshOrder: Boolean = true) {
         if (editingQueue) return
         val player = controller?.takeIf { it.isConnected } ?: return
         val previous = _state.value
-        val reuseQueue = previous.ready && previous.queue.size == player.mediaItemCount && (!refreshQueue ||
-            previous.queue.indices.all { index ->
-                val track = TrackRegistry.get(player.getMediaItemAt(index))
-                track === previous.queue[index] || (track?.downloadUri != null && track == previous.queue[index])
-            })
+        val reuseQueue = previous.ready && player.matchesQueue(previous.queue, refreshQueue)
         val queue = if (reuseQueue) previous.queue else (0 until player.mediaItemCount).map { index ->
             val item = player.getMediaItemAt(index)
             TrackRegistry.get(item) ?: UiTrack(
@@ -1332,12 +1336,8 @@ object PlaybackController {
         }
         player.prepareAndPlay()
         val sourceChanged = update.source !== source || update.insertions.isNotEmpty()
-        val saved = lastSavedQueue
-        if (!sourceChanged && saved?.index == update.targetIndex && saved.uid == selected.audioUid) {
-            checkpointQueuePosition(player)
-        } else {
-            saveQueue(force = sourceChanged)
-        }
+        if (!sourceChanged && lastSavedQueue?.matches(player) == true) checkpointQueuePosition(player)
+        else saveQueue(force = sourceChanged, player = player)
         publish()
         if (update.insertions.isNotEmpty()) appContext?.let(::checkLocalQueue)
     }
@@ -2001,38 +2001,27 @@ object PlaybackController {
             if (force) clearSavedQueue()
             return
         }
-        val index = player.currentMediaItemIndex.coerceAtLeast(0)
+        val index = player.currentMediaItemIndex
         val queueId = currentQueueId
         val bookId = (bookQueue?.album ?: player.bookAlbumRef(queueId, TrackRegistry::get))?.id
         val next = pinnedNext?.indexIn(player)
         if (next == null) pinnedNext = null
-        val owner = "$bookId:$queueId:$next:"
-        val saved = lastSavedQueue
-        if (!force && publishedQueue != null && saved != null && saved.published === publishedQueue && saved.index == index && saved.owner == owner) {
-            checkpointQueuePosition(player)
-            return
+        val owner = QueueOwner(bookId, queueId, next)
+        val saved = lastSavedQueue?.takeIf { !force && it.owner == owner && it.matches(player) }
+        if (publishedQueue != null && saved?.published === publishedQueue) return checkpointQueuePosition(player)
+        val published = publishedQueue?.takeIf { player.matchesQueue(it) }
+        val all = published ?: List(count) { TrackRegistry.get(player.getMediaItemAt(it)) ?: return }
+        val fingerprint = playbackQueueFingerprint(all, index)
+        if (saved?.fingerprint == fingerprint) {
+            lastSavedQueue = saved.copy(published = published)
+            return checkpointQueuePosition(player)
         }
-        val all = publishedQueue?.takeIf { it.size == count && it.indices.all { index ->
-            val track = it[index]
-            val current = TrackRegistry.get(player.getMediaItemAt(index))
-            current === track || (current?.downloadUri != null && current == track)
-        } } ?: (0 until count).mapNotNull { i -> TrackRegistry.get(player.getMediaItemAt(i)) }
-        if (all.size != count) return
-        val fingerprint = owner + playbackQueueFingerprint(all, index)
+        val slot = player.currentMediaItem?.playbackSlotKey() ?: return
         val position = player.currentPosition.coerceAtLeast(0L)
-        if (!force && saved != null && fingerprint == saved.fingerprint) {
-            lastSavedQueue = saved.copy(owner = owner, published = publishedQueue?.takeIf { it === all })
-            checkpointQueuePosition(player)
-            return
-        }
-        val window = if (count <= MAX_SAVED_QUEUE) {
-            0 to count
-        } else {
-            val start = (index - 50).coerceIn(0, count - MAX_SAVED_QUEUE)
-            start to (start + MAX_SAVED_QUEUE)
-        }
+        val start = (index - 50).coerceIn(0, (count - MAX_SAVED_QUEUE).coerceAtLeast(0))
+        val window = start until minOf(count, start + MAX_SAVED_QUEUE)
         val array = JSONArray()
-        all.subList(window.first, window.second).forEach { array.put(trackToJson(it)) }
+        for (i in window) array.put(trackToJson(all[i]))
         // 只保存用户从来源曲目中移除的部分。冷恢复后，200 首落盘窗口以外的曲目仍可从页面补回。
         val known = collectionSource?.knownUids.orEmpty()
         val removed = if (known.size == all.size && all.indices.all { known[it] == all[it].audioUid }) {
@@ -2048,22 +2037,21 @@ object PlaybackController {
             else putString(KEY_REMOVED_SOURCE_UIDS, JSONArray(removed).toString())
             putString(KEY_RECOMMENDATION_SOURCE_UIDS, recommendationSource?.let { JSONArray(it).toString() })
             putString(KEY_QUEUE, array.toString())
-            putInt(KEY_QUEUE_INDEX, (index - window.first).coerceAtLeast(0))
-            if (next != null && next in window.first until window.second) putInt(KEY_QUEUE_NEXT, next - window.first)
+            putInt(KEY_QUEUE_INDEX, index - start)
+            if (next != null && next in window) putInt(KEY_QUEUE_NEXT, next - start)
             else remove(KEY_QUEUE_NEXT)
             putLong(KEY_QUEUE_POSITION, position)
             putString(KEY_QUEUE_CHECKPOINT, checkpointId)
             putString("bookId", bookId)
             putString("queueId", queueId)
         }
-        lastSavedQueue = SavedQueueSelection(fingerprint, all[index].audioUid, index, checkpointId, owner, publishedQueue?.takeIf { it === all })
+        lastSavedQueue = SavedQueueSelection(fingerprint, slot, index, checkpointId, owner, published)
     }
 
     /** 服务定时只更新现有快照的位置；曲目/索引不一致时等待结构保存，绝不把B的断点写给A。 */
     internal fun checkpointQueuePosition(player: Player) {
         if (editingQueue) return
-        val saved = lastSavedQueue ?: return
-        if (player.currentMediaItemIndex != saved.index || player.currentMediaItem?.mediaId != saved.uid) return
+        val saved = lastSavedQueue?.takeIf { it.matches(player) } ?: return
         val prefs = queuePositionPrefs() ?: return
         val position = player.currentPosition.coerceAtLeast(0L)
         val values = prefs.all
@@ -2155,7 +2143,8 @@ object PlaybackController {
             }
         }
         lastSavedQueue = SavedQueueSelection(
-            "${bookQueue?.album?.id}:$currentQueueId:$next:" + playbackQueueFingerprint(tracks, index), tracks[index].audioUid, index, checkpointId,
+            playbackQueueFingerprint(tracks, index), items[index].playbackSlotKey(), index, checkpointId,
+            QueueOwner(bookQueue?.album?.id, currentQueueId, next),
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
         if (kept.size != array.length() || !cursor.sameSelection || target != null || position != queuePosition || values[KEY_QUEUE_NEXT] != next) {

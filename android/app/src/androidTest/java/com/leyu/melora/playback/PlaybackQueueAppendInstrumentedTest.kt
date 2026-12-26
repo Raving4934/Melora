@@ -1191,6 +1191,27 @@ class PlaybackQueueAppendInstrumentedTest {
         assertEquals(41_000L, readSavedPosition())
     }
 
+    @Test fun periodicPositionRequiresTheSamePlaybackSlotEvenAtTheSameIndex() = withPlayer { player, _ ->
+        main {
+            PlaybackController.saveQueue(force = true, player = player)
+            val before = readSavedPosition()
+            val previous = checkNotNull(player.currentMediaItem)
+            val replacement = previous.buildUpon().setUri(checkNotNull(previous.localConfiguration).uri
+                .buildUpon().appendQueryParameter("play", "second").build()).build()
+            player.stop()
+            player.replaceMediaItem(0, replacement)
+            player.seekTo(0, 37_000L)
+            assertEquals(previous.mediaId, player.currentMediaItem?.mediaId)
+            assertEquals(37_000L, player.currentPosition)
+            PlaybackController.checkpointQueuePosition(player)
+            assertEquals("同曲替换后不能写入旧快照", before, readSavedPosition())
+            PlaybackController.saveQueue(player = player)
+            player.seekTo(41_000L)
+            PlaybackController.checkpointQueuePosition(player)
+            assertEquals(41_000L, readSavedPosition())
+        }
+    }
+
     @Test fun periodicCheckpointDoesNotEnumerateQueueAndDoesNotRewriteUnchangedPosition() = withPlayer { player, _ ->
         main { PlaybackController.saveQueue(force = true, player = player); player.seekTo(37_000) }
         await { player.currentPosition == 37_000L }
