@@ -457,8 +457,8 @@ class AudioSignalDialogTest {
                     }
                 }
             }
-            val title = context.getString(R.string.audio_dsd_output_title, "DSD128")
-            val ok = compose.onNodeWithText(context.getString(android.R.string.ok))
+            fun reveal(text: String) = compose.onNodeWithText(text).performScrollTo().also { compose.awaitStable(it) }
+
             for (appearance in 0..2) {
                 compose.runOnIdle {
                     dark.value = appearance == 1
@@ -466,19 +466,18 @@ class AudioSignalDialogTest {
                     shown.value = true
                 }
                 compose.waitUntil(5_000) { MeloraAppearance.isEInk == (appearance == 2) }
-                compose.awaitStable(compose.onNodeWithText(title))
+                compose.awaitStable(compose.onNodeWithText(context.getString(R.string.audio_dsd_output_title, "DSD128")))
                 compose.withDialogViewport(300, 220) {
-                    compose.onNodeWithText(context.getString(R.string.audio_dsd_output_warning)).performScrollTo().assertIsDisplayed()
-                    compose.onNodeWithText("PCM").performScrollTo().assertIsSelected()
-                    ok.performScrollTo().assertIsNotEnabled()
+                    reveal(context.getString(R.string.audio_dsd_output_warning))
+                    reveal("PCM").assertIsSelected()
+                    reveal(context.getString(android.R.string.ok)).assertIsNotEnabled()
                     for (mode in modes) {
-                        compose.onNodeWithText(mode.layout).performScrollTo().assertIsDisplayed()
-                            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+                        reveal(mode.layout).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
                             .performClick().assertIsSelected()
                     }
                     assertTrue(confirmed == null)
-                    if (appearance < 2) compose.onNodeWithText(context.getString(android.R.string.cancel)).performScrollTo().performClick()
-                    else ok.performScrollTo().assertIsDisplayed().performClick()
+                    val action = if (appearance < 2) android.R.string.cancel else android.R.string.ok
+                    reveal(context.getString(action)).performClick()
                 }
                 compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
                 assertTrue(confirmed == if (appearance < 2) null else modes.last())
