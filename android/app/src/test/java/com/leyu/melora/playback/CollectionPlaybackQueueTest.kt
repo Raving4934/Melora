@@ -1,11 +1,36 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.playback.sdk.OnlineSong
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CollectionPlaybackQueueTest {
+    @Test fun libraryOrderIsComputedOffCallerOnceAndKeepsDuplicateAndChapterIds() = runBlocking {
+        val caller = Thread.currentThread()
+        var reads = 0
+        val source = LibraryPlaybackSource(object : AbstractList<OnlineSong>() {
+            override val size = 3
+            override fun get(index: Int): OnlineSong {
+                check(Thread.currentThread() !== caller)
+                reads++
+                return OnlineSong(JSONObject().put("source", "kw").put("songmid", "a")
+                    .put("isBookChapter", index == 1))
+            }
+        })
+        assertEquals(0, reads)
+        val order = source.orderedUids()
+        assertEquals(listOf("kw_a", "book:kw_a", "kw_a"), order)
+        assertSame(order, source.orderedUids())
+        assertEquals(3, reads)
+        assertEquals(listOf("kw_b"), LibraryPlaybackSource(listOf(
+            OnlineSong(JSONObject().put("source", "kw").put("songmid", "b")),
+        )).orderedUids())
+    }
+
     @Test
     fun pageExtensionPreservesManualNextAndRemovedSongs() {
         val previous = CollectionQueueSource(listOf("a", "b", "removed"))

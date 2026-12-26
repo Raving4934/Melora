@@ -176,6 +176,7 @@ import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.Downloader
 import com.leyu.melora.playback.PlatformSource
+import com.leyu.melora.playback.LibraryPlaybackSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
@@ -291,11 +292,13 @@ fun MyLibraryScreen(
     val favoriteArtists by UserLibrary.favoriteArtists.collectAsStateWithLifecycle()
     val recentContainers by UserLibrary.recentContainers.collectAsStateWithLifecycle()
     // 收藏集按类型分流：有声专辑进"听书"，其余歌单进"歌单"；音乐专辑单独存储。
-    val favoriteBooks = favoritePlaylists.filter { it.isBookAlbum }
-    val favoriteCollections = favoritePlaylists.filterNot { it.isBookAlbum }
+    val (favoriteBooks, favoriteCollections) = remember(favoritePlaylists) {
+        favoritePlaylists.partition { it.isBookAlbum }
+    }
     // 收藏的歌曲按类型分流：普通单曲 / 听书节目（章节）
-    val singleSongs = favoriteSongs.filterNot { it.isBookChapter }
-    val favoriteChapters = favoriteSongs.filter { it.isBookChapter }
+    val (favoriteChapters, singleSongs) = remember(favoriteSongs) {
+        favoriteSongs.partition { it.isBookChapter }
+    }
 
     var page by rememberSaveable(stateSaver = enumNameSaver<MyPage?>(MyPage.entries)) {
         mutableStateOf<MyPage?>(null)
@@ -587,12 +590,14 @@ private fun MyHubPage(
     // 首页的计数、顺序播放和随机播放都取自「最近播放 → 单曲」。
     val music = remember(recentSongs) { recentSongs.musicOnly() }
     // 最近节目卡：按平台与听书专辑去重，点击续听最后章节。
-    val recentPrograms = recentSongs
-        .filter { it.isBookChapter }
-        .distinctBy { BookListeningProgress.bookIdentity(it) ?: (it.source to it.uid) }
-        .take(3)
-    val recentTotal = recentEntryCount(recentSongs, recentContainers)
-    val containers = recentContainers.take(12)
+    val recentPrograms = remember(recentSongs) {
+        recentSongs.asSequence()
+            .filter { it.isBookChapter }
+            .distinctBy { BookListeningProgress.bookIdentity(it) ?: (it.source to it.uid) }
+            .take(3).toList()
+    }
+    val recentTotal = remember(recentSongs, recentContainers) { recentEntryCount(recentSongs, recentContainers) }
+    val containers = remember(recentContainers) { recentContainers.take(12) }
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     LazyColumn(
         state = listState,
@@ -1268,7 +1273,7 @@ private fun LibraryTitleBar(
     title: String,
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
-    tabs: @Composable () -> Unit,
+    tabs: (@Composable () -> Unit)?,
     actions: @Composable () -> Unit,
     headerHeight: Dp = chromeTitleHeight(),
 ) {
@@ -1287,7 +1292,7 @@ private fun LibraryTitleBar(
                     ChromeTitle(title)
                 }
             }
-            Box { tabs() }
+            Box { tabs?.invoke() }
             Spacer(Modifier.width(1.dp).height(16.dp).background(TextMuted.copy(alpha = 0.4f)))
             Row(verticalAlignment = Alignment.CenterVertically) { actions() }
         },
@@ -1298,17 +1303,21 @@ private fun LibraryTitleBar(
         val actionsPlaceable = tools.measure(loose.copy(maxHeight = minOf(barHeight, loose.maxHeight)))
         val divider = rule.measure(loose)
         val actionWidth = actionsPlaceable.width
-        // 使用实际标题、计数和字号预留间距，在同一帧决定是否换行。
-        val natural = categories.maxIntrinsicWidth(barHeight)
         val gap = if (actionWidth > 0) divider.width else 0
-        val available = width - actionWidth - gap - heading.maxIntrinsicWidth(barHeight) - 32.dp.roundToPx()
-        val minTabs = natural + 64.dp.roundToPx()
-        val inline = natural > 0 && width >= 600.dp.roundToPx() &&
-            available >= minTabs && categories.maxIntrinsicHeight(width) <= barHeight
+        // 窄屏必定分行，只有可能同行时才额外测量标题和带计数标签的自然尺寸。
+        val maxTabWidth = 600.dp.roundToPx()
+        val inlineWidth = if (tabs != null && width >= maxTabWidth) {
+            val available = width - actionWidth - gap - heading.maxIntrinsicWidth(barHeight) - 32.dp.roundToPx()
+            val minTabs = categories.maxIntrinsicWidth(barHeight) + 64.dp.roundToPx()
+            if (available >= minTabs && categories.maxIntrinsicHeight(width) <= barHeight) {
+                maxOf(480.dp.roundToPx(), minTabs).coerceAtMost(available)
+            } else 0
+        } else 0
+        val inline = inlineWidth > 0
         val tabWidth = when {
-            natural == 0 -> 0
-            inline -> maxOf(480.dp.roundToPx(), minTabs).coerceAtMost(available)
-            else -> minOf(width, 600.dp.roundToPx())
+            tabs == null -> 0
+            inline -> inlineWidth
+            else -> minOf(width, maxTabWidth)
         }
         val tabBar = categories.measure(loose.copy(minWidth = tabWidth, maxWidth = tabWidth))
         val titleWidth = width - actionWidth - if (inline) tabWidth + gap else 0
@@ -1332,9 +1341,8 @@ private fun SubPageScaffold(
     title: String,
     onBack: () -> Unit,
     onTitleClick: () -> Unit = {},
-    singleRow: Boolean = false,
     actions: @Composable () -> Unit = {},
-    tabs: @Composable () -> Unit = {},
+    tabs: (@Composable () -> Unit)? = null,
     topBarContent: @Composable () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
@@ -1352,7 +1360,7 @@ private fun SubPageScaffold(
                 topBarContent()
             }
         },
-        expectedTopBarHeight = titleHeight.takeIf { singleRow },
+        expectedTopBarHeight = titleHeight.takeIf { tabs == null },
         bottomBar = bottomBar,
     ) {
         content()
@@ -1442,7 +1450,7 @@ internal fun FavoritesPage(
                             Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
                         )
                     } else {
-                        val sourceUids = remember(singleSongs) { singleSongs.map(OnlineSong::audioUid) }
+                        val source = remember(singleSongs) { LibraryPlaybackSource(singleSongs) }
                         LazyColumn(
                             overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
@@ -1460,13 +1468,7 @@ internal fun FavoritesPage(
                                         onMore = { onMoreSong(song) },
                                         onClick = {
                                             if (selection.active) selection.toggle(song.uid)
-                                            else PlaybackController.playFromCollection(
-                                                context,
-                                                selected = UiTrack.fromOnline(song),
-                                                startIndex = index,
-                                                queueId = "library.favorites",
-                                                sourceUids = sourceUids,
-                                            ) { trackIndex -> UiTrack.fromOnline(singleSongs[trackIndex]) }
+                                            else PlaybackController.playLibrarySong(context, source, index, "library.favorites")
                                         },
                                     )
                                 }
@@ -1632,9 +1634,8 @@ internal sealed interface RecentPlaybackEntry {
     val key: String
     val tab: Int
 
-    data class Track(val song: OnlineSong, private val occurrence: Int) : RecentPlaybackEntry {
+    data class Track(val song: OnlineSong, override val key: String) : RecentPlaybackEntry {
         override val timestamp = song.raw.optLong("playedAt").coerceAtLeast(0L)
-        override val key = "track:${song.audioUid}:$occurrence"
         override val tab = if (song.isBookChapter) 4 else 1
     }
 
@@ -1652,9 +1653,10 @@ internal fun recentPlaybackEntries(
 ): List<RecentPlaybackEntry> {
     val occurrences = mutableMapOf<String, Int>()
     val tracks = (songs.musicOnly() + recentChapters(songs)).map { song ->
-        val occurrence = occurrences.getOrDefault(song.audioUid, 0)
-        occurrences[song.audioUid] = occurrence + 1
-        RecentPlaybackEntry.Track(song, occurrence)
+        val uid = song.audioUid
+        val occurrence = occurrences.getOrDefault(uid, 0)
+        occurrences[uid] = occurrence + 1
+        RecentPlaybackEntry.Track(song, "track:$uid:$occurrence")
     }
     return (containers.map { RecentPlaybackEntry.Collection(it) } + tracks)
         .sortedByDescending(RecentPlaybackEntry::timestamp)
@@ -2124,7 +2126,6 @@ internal fun DownloadsPage(onBack: () -> Unit) {
                 scrollToTop()
                 if (split) scrollCompletedToTop()
             },
-            singleRow = true,
             actions = {
                 if (records.any { it.status.isTerminal }) {
                     Text(
@@ -2913,7 +2914,6 @@ private fun UserPlaylistsPage(
         title = "自建歌单",
         onBack = onBack,
         onTitleClick = scrollToTop,
-        singleRow = true,
         actions = {
             IconButton(onClick = onImport) {
                 Icon(MeloraIcons.Link, stringResource(R.string.playlist_import_action), Modifier.size(23.dp), tint = TextMain)
@@ -2989,7 +2989,7 @@ internal fun UserPlaylistDetail(
         submitLibraryWrite { UserLibrary.removeFromPlaylist(current.id, song.uid) }
     }
     val songs = current.songs
-    val sourceUids = remember(songs) { songs.map(OnlineSong::audioUid) }
+    val source = remember(songs) { LibraryPlaybackSource(songs) }
     val listState = key(current.id) { rememberLazyListState() }
     val scrollToTop = rememberFastScrollToTop(listState)
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
@@ -3107,13 +3107,7 @@ internal fun UserPlaylistDetail(
                                 onRemoveFromPlaylist = { pendingRemoval = song },
                                 onClick = {
                                     if (selecting) selection.toggle(song.uid)
-                                    else PlaybackController.playFromCollection(
-                                        context,
-                                        selected = UiTrack.fromOnline(song),
-                                        startIndex = sourceIndex,
-                                        queueId = queueId,
-                                        sourceUids = sourceUids,
-                                    ) { trackIndex -> UiTrack.fromOnline(songs[trackIndex]) }
+                                    else PlaybackController.playLibrarySong(context, source, sourceIndex, queueId)
                                 },
                             )
                         }

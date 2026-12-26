@@ -1227,6 +1227,20 @@ object PlaybackController {
         }
     }
 
+    /** 整理大歌单与本地文件检查共用点播任务，后一次点歌或清空队列会撤销前一次。 */
+    internal fun playLibrarySong(context: Context, source: LibraryPlaybackSource, startIndex: Int, queueId: String) {
+        val song = source.songs.getOrNull(startIndex) ?: return
+        cancelPendingPlayback()
+        playbackPreflight = scope.launch(start = CoroutineStart.LAZY) {
+            val uids = source.orderedUids()
+            playbackPreflight = null
+            playFromCollection(context, UiTrack.fromOnline(song), startIndex, queueId, sourceUids = uids) {
+                UiTrack.fromOnline(source.songs[it])
+            }
+        }
+        playbackPreflight?.start()
+    }
+
     /**
      * 点选集合中的一行。UID 和取曲函数必须来自同一份快照。
      * 固定推荐按来源顺序识别批次，每日推荐补齐后可继续使用同一队列。

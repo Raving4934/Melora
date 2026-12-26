@@ -1,5 +1,22 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.playback.sdk.OnlineSong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+/** 收藏与自建歌单的不可变列表快照。只在点播时整理顺序，完成后在主线程复用。 */
+internal class LibraryPlaybackSource(val songs: List<OnlineSong>) {
+    private var order: List<String>? = null
+
+    suspend fun orderedUids(): List<String> = order ?: withContext(Dispatchers.Default) {
+        songs.map { song ->
+            ensureActive()
+            song.audioUid
+        }
+    }.also { order = it }
+}
+
 internal data class CollectionQueueSource(
     val visibleUids: List<String>,
     val knownUids: List<String> = visibleUids,
