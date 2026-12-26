@@ -57,12 +57,11 @@
     <string name="audio_dsd_fallback_volume">软件音量非 100%，已自动安全回退 PCM</string>
     <string name="audio_dsd_fallback_generic">已自动安全回退 PCM</string>
     <string name="audio_device_active">实际输出</string>
-    <string name="audio_device_negotiated">协商输出</string>
-    <string name="audio_device_system_hal">系统输出</string>
-    <string name="audio_device_spec">设备规格</string>
+    <string name="audio_device_negotiated">USB 协商格式</string>
+    <string name="audio_device_system_default">系统默认采样率</string>
     <string name="audio_device_supported">设备能力</string>
     <string name="audio_device_mixer_bit_perfect">位完美</string>
-    <string name="audio_device_mixer_system">系统混音</string>
+    <string name="audio_device_mixer_system">默认混音策略</string>
     <string name="audio_usb_sync_async">异步</string>
     <string name="audio_usb_sync_adaptive">自适应</string>
     <string name="audio_usb_sync_sync">同步</string>

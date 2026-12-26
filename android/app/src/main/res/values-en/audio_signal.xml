@@ -57,12 +57,11 @@
     <string name="audio_dsd_fallback_volume">Software volume below 100%; safely fell back to PCM</string>
     <string name="audio_dsd_fallback_generic">Safely fell back to PCM</string>
     <string name="audio_device_active">Active</string>
-    <string name="audio_device_negotiated">Negotiated</string>
-    <string name="audio_device_system_hal">System output</string>
-    <string name="audio_device_spec">Device spec</string>
-    <string name="audio_device_supported">Supported</string>
+    <string name="audio_device_negotiated">Negotiated USB format</string>
+    <string name="audio_device_system_default">System default sample rate</string>
+    <string name="audio_device_supported">Device capabilities</string>
     <string name="audio_device_mixer_bit_perfect">Bit-perfect</string>
-    <string name="audio_device_mixer_system">System mixer</string>
+    <string name="audio_device_mixer_system">Default mixer behavior</string>
     <string name="audio_usb_sync_async">Async</string>
     <string name="audio_usb_sync_adaptive">Adaptive</string>
     <string name="audio_usb_sync_sync">Sync</string>

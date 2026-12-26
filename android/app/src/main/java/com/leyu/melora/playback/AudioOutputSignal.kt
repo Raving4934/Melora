@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioMixerAttributes
 import android.media.AudioProfile
 import android.media.AudioTrack
 import android.os.Build
@@ -113,54 +112,32 @@ internal fun formatChannelSummary(context: Context, channelCounts: IntArray): St
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun formatAndroidEndpointDetail(
     context: Context,
-    deviceType: Int,
     bitDepths: IntArray,
     hasFloat: Boolean,
     sampleRates: IntArray,
     channelCounts: IntArray,
-    systemOutputRate: Int,
-    negotiatedEncoding: Int = C.ENCODING_INVALID,
-    negotiatedRate: Int = 0,
-    negotiatedChannels: Int = 0,
-    negotiatedBitPerfect: Boolean? = null,
-): String {
-    val uniqueRates = sampleRates.asSequence().filter { it > 0 }.distinct().sorted().toList().toIntArray()
-    val uniqueDepths = bitDepths.asSequence().filter { it > 0 }.distinct().sorted().toList().toIntArray()
-    val lines = ArrayList<String>(2)
-    if (negotiatedRate > 0 && negotiatedChannels > 0 && negotiatedBitPerfect != null) {
+    systemDefaultRate: Int = 0,
+    activeUsb: UsbPcmMixer.Selection? = null,
+): String = buildList {
+    val rates = formatRateSummary(sampleRates)
+    if (activeUsb != null) {
+        val format = activeUsb.format
+        val pcm = context.pcmDescription(audioFormatToMedia3Encoding(format.encoding), format.sampleRate, format.channelCount)
         val mode = context.getString(
-            if (negotiatedBitPerfect) R.string.audio_device_mixer_bit_perfect
-            else R.string.audio_device_mixer_system,
+            if (activeUsb.bitPerfect) R.string.audio_device_mixer_bit_perfect else R.string.audio_device_mixer_system,
         )
-        lines.add(
-            "${context.getString(R.string.audio_device_negotiated)} · " +
-                "${context.pcmDescription(negotiatedEncoding, negotiatedRate, negotiatedChannels)} · $mode",
-        )
-    } else if (
-        deviceType in setOf(
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
-            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        ) && systemOutputRate > 0 && (uniqueRates.isEmpty() || uniqueRates.size > 1 || uniqueRates[0] != systemOutputRate)
-    ) {
-        lines.add("${context.getString(R.string.audio_device_system_hal)} · ${khz(systemOutputRate)} kHz")
+        add("${context.getString(R.string.audio_device_negotiated)} · $pcm · $mode")
+    } else if (systemDefaultRate > 0) {
+        val defaultRate = "${khz(systemDefaultRate)} kHz"
+        if (rates != defaultRate) add("${context.getString(R.string.audio_device_system_default)} · $defaultRate")
     }
-    val depthsStr = formatBitDepthSummary(uniqueDepths, hasFloat)
-    val ratesStr = formatRateSummary(uniqueRates)
-    val channelsStr = formatChannelSummary(context, channelCounts)
-    val specParts = listOf(depthsStr, ratesStr, channelsStr).filter { it.isNotEmpty() }
-    if (specParts.isNotEmpty()) {
-        val labelRes = if (uniqueRates.size == 1 && uniqueDepths.size <= 1) {
-            R.string.audio_device_spec
-        } else {
-            R.string.audio_device_supported
-        }
-        lines.add("${context.getString(labelRes)} · ${specParts.joinToString(" · ")}")
+    val capabilities = listOf(
+        formatBitDepthSummary(bitDepths, hasFloat), rates, formatChannelSummary(context, channelCounts),
+    ).filter(String::isNotEmpty)
+    if (capabilities.isNotEmpty()) {
+        add("${context.getString(R.string.audio_device_supported)} · ${capabilities.joinToString(" · ")}")
     }
-    return lines.joinToString("\n")
-}
+}.joinToString("\n")
 
 internal fun formatUsbExclusiveEndpointDetail(
     context: Context,
@@ -204,6 +181,7 @@ internal fun formatUsbExclusiveEndpointDetail(
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun audioFormatToMedia3Encoding(encoding: Int): Int = when {
+    encoding == AudioFormat.ENCODING_PCM_8BIT -> C.ENCODING_PCM_8BIT
     encoding == AudioFormat.ENCODING_PCM_16BIT -> C.ENCODING_PCM_16BIT
     encoding == AudioFormat.ENCODING_PCM_32BIT -> C.ENCODING_PCM_32BIT
     encoding == AudioFormat.ENCODING_PCM_FLOAT -> C.ENCODING_PCM_FLOAT
@@ -212,81 +190,42 @@ private fun audioFormatToMedia3Encoding(encoding: Int): Int = when {
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private fun AudioTrack.endpointDeviceDetail(
+private fun endpointDeviceDetail(
     context: Context,
     device: AudioDeviceInfo?,
-    usb: UsbPcmMixer.Selection?,
+    activeUsb: UsbPcmMixer.Selection?,
 ): String {
     if (device == null) return ""
-    val depths = linkedSetOf<Int>()
-    var hasFloat = false
-    val rates = linkedSetOf<Int>()
-    val channels = linkedSetOf<Int>()
-
-    fun recordEncoding(encoding: Int) {
-        when {
-            encoding == AudioFormat.ENCODING_PCM_16BIT -> depths.add(16)
-            encoding == AudioFormat.ENCODING_PCM_32BIT -> depths.add(32)
-            encoding == AudioFormat.ENCODING_PCM_FLOAT -> hasFloat = true
-            Build.VERSION.SDK_INT >= 31 && encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> depths.add(24)
-        }
-    }
-
+    val encodings = device.encodings.mapTo(linkedSetOf(), ::audioFormatToMedia3Encoding)
+    val rates = device.sampleRates.toMutableSet()
+    val channels = device.channelCounts.toMutableSet()
     if (Build.VERSION.SDK_INT >= 31) {
         for (profile in device.audioProfiles) {
             if (profile.encapsulationType != AudioProfile.AUDIO_ENCAPSULATION_TYPE_NONE) continue
-            val enc = profile.format
-            val isLinearPcm = enc == AudioFormat.ENCODING_PCM_16BIT ||
-                enc == AudioFormat.ENCODING_PCM_32BIT ||
-                enc == AudioFormat.ENCODING_PCM_FLOAT ||
-                enc == AudioFormat.ENCODING_PCM_24BIT_PACKED
-            if (!isLinearPcm) continue
-            recordEncoding(enc)
-            profile.sampleRates.forEach { if (it > 0) rates.add(it) }
-            profile.channelMasks.forEach { mask ->
-                val count = Integer.bitCount(mask)
-                if (count > 0) channels.add(count)
-            }
-        }
-    }
-    device.encodings.forEach(::recordEncoding)
-    device.sampleRates.forEach { if (it > 0) rates.add(it) }
-    device.channelCounts.forEach { if (it > 0) channels.add(it) }
-
-    val am = context.getSystemService(AudioManager::class.java)
-    val systemOutputRate = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
-
-    var negotiatedEncoding = C.ENCODING_INVALID
-    var negotiatedRate = 0
-    var negotiatedChannels = 0
-    var negotiatedBitPerfect: Boolean? = null
-    if (usb != null) {
-        negotiatedEncoding = audioFormatToMedia3Encoding(usb.format.encoding)
-        negotiatedRate = usb.format.sampleRate
-        negotiatedChannels = usb.format.channelCount
-        negotiatedBitPerfect = usb.bitPerfect
-    } else if (Build.VERSION.SDK_INT >= 34 && am != null) {
-        val mixer = runCatching { am.getPreferredMixerAttributes(audioAttributes, device) }.getOrNull()
-        if (mixer != null) {
-            negotiatedEncoding = audioFormatToMedia3Encoding(mixer.format.encoding)
-            negotiatedRate = mixer.format.sampleRate
-            negotiatedChannels = mixer.format.channelCount
-            negotiatedBitPerfect = mixer.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+            val encoding = audioFormatToMedia3Encoding(profile.format)
+            if (encoding == C.ENCODING_INVALID) continue
+            encodings.add(encoding)
+            rates.addAll(profile.sampleRates.asList())
+            profile.channelMasks.mapTo(channels, Integer::bitCount)
         }
     }
 
+    // Android 为内置或有线输出提供低延迟音频的默认值。
+    val defaultRate = when (device.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> context.getSystemService(AudioManager::class.java)
+            ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
+        else -> 0
+    }
     return formatAndroidEndpointDetail(
         context = context,
-        deviceType = device.type,
-        bitDepths = depths.toIntArray(),
-        hasFloat = hasFloat,
+        bitDepths = encodings.map(AudioSpecification::pcmDepth).toIntArray(),
+        hasFloat = C.ENCODING_PCM_FLOAT in encodings,
         sampleRates = rates.toIntArray(),
         channelCounts = channels.toIntArray(),
-        systemOutputRate = systemOutputRate,
-        negotiatedEncoding = negotiatedEncoding,
-        negotiatedRate = negotiatedRate,
-        negotiatedChannels = negotiatedChannels,
-        negotiatedBitPerfect = negotiatedBitPerfect,
+        systemDefaultRate = defaultRate,
+        activeUsb = activeUsb,
     )
 }
 
@@ -313,7 +252,7 @@ private fun AudioTrack.outputSignal(
     decoded: Format,
     uid: String,
     routes: List<AudioDeviceInfo>,
-    usb: UsbPcmMixer.Selection?,
+    activeUsb: UsbPcmMixer.Selection?,
     preset: AudioEffects.Preset?,
     speed: Float,
     volume: Float,
@@ -333,17 +272,17 @@ private fun AudioTrack.outputSignal(
         if (speed != 1f) add("${speed}×")
         if (volume != 1f) add("${context.getString(R.string.audio_pcm_gain)} ${(volume * 100).toInt()}%")
     }
-    val matched = dsdLabel == null && usb?.bitPerfect == true && processing.isEmpty()
+    val matched = dsdLabel == null && activeUsb?.bitPerfect == true && processing.isEmpty()
     val bluetooth = routes.any { isBluetoothAudioOutputDevice(it.type) }
     val status = when {
         matched -> context.getString(R.string.audio_pcm_strict)
-        usb != null -> context.getString(R.string.audio_pcm_usb)
+        activeUsb != null -> context.getString(R.string.audio_pcm_usb)
         bluetooth -> context.getString(R.string.audio_pcm_bt_output)
         else -> context.getString(R.string.audio_pcm_system)
     }
     val notice = when {
         bluetooth -> context.getString(R.string.audio_pcm_bt_conversion)
-        usb != null && !matched -> context.getString(R.string.audio_pcm_usb_detail)
+        activeUsb != null && !matched -> context.getString(R.string.audio_pcm_usb_detail)
         else -> ""
     }
     val decodedText = if (dsdLabel != null) {
@@ -363,7 +302,7 @@ private fun AudioTrack.outputSignal(
         routeType = device?.type,
         usbDeviceId = device?.takeIf { it.isUsbOutput() && playState == AudioTrack.PLAYSTATE_PLAYING }?.id,
         notice = notice,
-        deviceDetail = endpointDeviceDetail(context, device, usb),
+        deviceDetail = endpointDeviceDetail(context, device, activeUsb),
     )
 }
 
@@ -407,7 +346,6 @@ internal class PcmOutputRoute(
     private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
     private var selection: UsbPcmMixer.Selection? = null
     private var lastRoutes: List<AudioDeviceInfo> = emptyList()
-    private var lastActiveSelection: UsbPcmMixer.Selection? = null
     val hasUsbPreference get() = selection != null
     val usbExclusiveEnabled get() = usbOutput != null || UsbExclusiveAudio.state.value.activeSession != null
     private var usbId: Int? = null
@@ -482,13 +420,11 @@ internal class PcmOutputRoute(
     fun clearPreference() {
         mixer.clear(selection ?: return)
         selection = null
-        lastActiveSelection = null
     }
 
     fun attach(value: AudioTrack) {
         track = value
         lastRoutes = emptyList()
-        lastActiveSelection = null
         usbId = selection?.deviceId
         observedRoute = selection != null
         refresh(value)
@@ -498,29 +434,19 @@ internal class PcmOutputRoute(
         if (track !== value) return
         val decoded = decodedFormat ?: return
         val liveDevices = value.activeRoutes()
-        val displayDevices: List<AudioDeviceInfo>
-        val displayActive: UsbPcmMixer.Selection?
+        val liveUsb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
         if (liveDevices.isNotEmpty()) {
-            val usb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
-            if (observedRoute && usb != usbId) routeChanged = true
-            if (UsbDirectOutput.request.value?.deviceId != usb) UsbDirectOutput.reset()
-            usbId = usb
+            if (observedRoute && liveUsb != usbId) routeChanged = true
+            if (UsbDirectOutput.request.value?.deviceId != liveUsb) UsbDirectOutput.reset()
+            usbId = liveUsb
             observedRoute = true
             lastRoutes = liveDevices
-            val liveActive = selection?.takeIf { mixer.isActive(value, it) }
-            lastActiveSelection = liveActive
-            displayDevices = liveDevices
-            displayActive = liveActive
-        } else if (value.playState == AudioTrack.PLAYSTATE_PAUSED && lastRoutes.isNotEmpty()) {
-            displayDevices = lastRoutes
-            displayActive = lastActiveSelection
-        } else {
-            displayDevices = liveDevices
-            displayActive = null
         }
+        val displayDevices = if (value.playState == AudioTrack.PLAYSTATE_PAUSED) lastRoutes else liveDevices
+        val activeUsb = selection?.takeIf { it.deviceId == liveUsb && mixer.isActive(value, it) }
         publish(
             value.outputSignal(
-                context, decoded, uid, displayDevices, displayActive,
+                context, decoded, uid, displayDevices, activeUsb,
                 appliedEffects, speed, volume, dsdBitRate,
                 routed = liveDevices.isNotEmpty(),
             ),
@@ -532,7 +458,6 @@ internal class PcmOutputRoute(
         clearPreference()
         track = null
         lastRoutes = emptyList()
-        lastActiveSelection = null
         publish(null)
     }
 
@@ -540,7 +465,6 @@ internal class PcmOutputRoute(
         clearPreference()
         track = null
         lastRoutes = emptyList()
-        lastActiveSelection = null
         usbVolumeListener?.let(UsbExclusiveAudio::removeVolumeListener)
         usbOutput = output
         val listener = { refreshUsbExclusive(output) }
