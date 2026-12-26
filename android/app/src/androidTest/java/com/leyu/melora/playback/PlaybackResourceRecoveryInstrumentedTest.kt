@@ -111,6 +111,56 @@ class PlaybackResourceRecoveryInstrumentedTest {
         assertEquals(1, source.failedOpens.get())
     }
 
+    @Test fun rangeReopenReadsTheSameFileUntilAnotherMediaPeriodIsCreated() {
+        val title = "Range Fixture"
+        val artist = "Fixture Artist"
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "range-reopen")
+            .put("name", title).put("singer", artist).put("interval", "00:20"))
+        val directory = File(context.cacheDir, "range-reopen-${System.nanoTime()}").apply { mkdirs() }
+        fun file(id: String, marker: Byte): LocalSong {
+            val file = File(directory, "$id.wav").apply { writeBytes(ByteArray(256) { marker }) }
+            return LocalSong(id, Uri.fromFile(file).toString(), title, artist, "Fixture", 20_000, file.length(),
+                "audio/raw", 44_100, 128_000, 1, 1, folder = directory.path)
+        }
+        fun read(source: DataSource, request: DataSpec): Byte {
+            try {
+                source.open(request)
+                val buffer = ByteArray(1)
+                assertEquals(1, source.read(buffer, 0, 1))
+                return buffer.single()
+            } finally { source.close() }
+        }
+
+        val first = file("range-first", 1)
+        val next = file("range-next", 2)
+        val previous = LocalMediaStore.songs.value
+        val indexContext = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+        val previousContext = indexContext.get(LocalMediaStore)
+        val uri = TrackRegistry.songUri(song.audioUid)
+        val factory = MeloraDataSourceFactory(context,
+            DataSource.Factory { androidx.media3.datasource.ByteArrayDataSource(byteArrayOf(0)) })
+        try {
+            indexContext.set(LocalMediaStore, null)
+            TrackRegistry.register(UiTrack.fromOnline(song))
+            LocalMediaStore.replaceAll(listOf(first))
+            val source = factory.createDataSource()
+            val start = DataSpec(uri)
+            assertEquals(1.toByte(), read(source, start))
+
+            LocalMediaStore.replaceAll(listOf(next))
+            val seek = start.buildUpon().setPosition(128).build()
+            assertEquals(1.toByte(), read(source, seek))
+            assertEquals(first.uri, TrackRegistry.resolved(song.audioUid, uri)?.localUri)
+            assertEquals(2.toByte(), read(factory.createDataSource(), start))
+            assertEquals(next.uri, TrackRegistry.resolved(song.audioUid, uri)?.localUri)
+        } finally {
+            TrackRegistry.forget(listOf(song.audioUid))
+            LocalMediaStore.replaceAll(previous)
+            indexContext.set(LocalMediaStore, previousContext)
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun corruptHigherQualityLocalFileFallsBackToTheExistingDownloadWithoutRewritingTheIndex() =
         withPlayer(0, includeSuccessor = false, resolveLocalFiles = true) { player, controller, source, uid ->
             val directory = File(context.cacheDir, "local-recovery-${System.nanoTime()}").apply { mkdirs() }

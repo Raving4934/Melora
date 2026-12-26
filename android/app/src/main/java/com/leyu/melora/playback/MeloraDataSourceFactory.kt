@@ -61,8 +61,14 @@ object TrackRegistry {
         val slots = ConcurrentHashMap<String, Slot>()
     }
 
+    internal data class Alternative(val quality: String, val source: SourceResolver.Resolved, val generation: Long) {
+        fun isCurrent() = generation == SourceResolver.cacheGeneration && !SourceResolver.isRejected(source.resourceId)
+    }
+
     internal class Slot(private val key: PlaybackSlotKey) {
         private val resolved = AtomicReference<Resolution?>()
+        private val alternative = AtomicReference<Alternative?>()
+
         val resolution: Resolution? get() = resolved.get()
         private val localFailures = AtomicReference(emptySet<String>())
         val excludedLocalUris: Set<String> get() = localFailures.get()
@@ -72,6 +78,14 @@ object TrackRegistry {
                 resolvedListeners.forEach { it(key.uid) }
             }
         }
+
+        fun selectAlternative(candidate: Alternative): Boolean {
+            if (slot(key) !== this || !candidate.isCurrent()) return false
+            alternative.set(candidate)
+            return true
+        }
+
+        fun consumeAlternative(): Alternative? = alternative.getAndSet(null)?.takeIf(Alternative::isCurrent)
 
         fun rejectLocalUri(uri: String) {
             val alias = LocalMediaStore.findByUri(uri)?.uri
@@ -178,6 +192,21 @@ internal fun Uri.downloadedAudioUri(): String? =
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun MediaItem.downloadedAudioUri(): String? = localConfiguration?.uri?.downloadedAudioUri()
 
+/** Media3 每个 ProgressiveMediaPeriod 新建数据源，重开时沿用 seekMap 所属的文件。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PlaybackResourceSelection(private val select: (Uri) -> TrackRegistry.Resolution) {
+    private var selected: Pair<Uri, TrackRegistry.Resolution>? = null
+
+    fun resolve(spec: DataSpec): DataSpec {
+        val uri = spec.uri
+        if (uri.scheme != "melora") return spec
+        val resolution = selected?.takeIf { it.first == uri }?.second
+            ?: select(uri).also { selected = uri to it }
+        return resolution.cacheResource?.let { AudioCacheStore.applyToDataSpec(it, spec, resolution) }
+            ?: spec.buildUpon().setUri(checkNotNull(resolution.localUri).toUri()).setKey(null).setCustomData(resolution).build()
+    }
+}
+
 /**
  * 播放数据源工厂：把 melora:// 虚拟地址在打开时解析为真实流媒体地址。
  * 运行于 ExoPlayer 加载线程，脚本解析与跨平台换源在 SourceResolver 内完成。
@@ -188,6 +217,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
     private val baseFactory = base
 
     override fun createDataSource(): DataSource {
+        val selection = PlaybackResourceSelection(::selectResource)
         lateinit var diagnostics: PlaybackDataDiagnostics
         val resolving = ResolvingDataSource(
             // 本地 file/content 读租约覆盖 open→close；http 仍直接走网络缓存链路。
@@ -195,20 +225,21 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
                 LocalPlaybackDataSource(appContext, DefaultDataSource(appContext, baseFactory.createDataSource())),
                 appContext,
             ),
-        ) { dataSpec -> resolve(dataSpec).also(diagnostics::resolved) }
+        ) { dataSpec -> selection.resolve(dataSpec).also(diagnostics::resolved) }
         diagnostics = PlaybackDataDiagnostics(resolving)
         return diagnostics
     }
 
-    private fun resolve(dataSpec: DataSpec): DataSpec {
-        val uri = dataSpec.uri
-        if (uri.scheme != "melora") return dataSpec
+    private fun selectResource(uri: Uri): TrackRegistry.Resolution {
         val uid = uri.pathSegments.lastOrNull() ?: throw IOException("无效曲目地址")
         val track = TrackRegistry.get(uid) ?: throw IOException("曲目信息缺失")
         val slot = TrackRegistry.slot(uid, uri) ?: throw IOException("播放条目已失效")
+        return select(slot, uri, track).also(slot::publish)
+    }
 
+    private fun select(slot: TrackRegistry.Slot, uri: Uri, track: UiTrack): TrackRegistry.Resolution {
         uri.downloadedAudioUri()?.let { chosen ->
-            return resolvedDownload(dataSpec, slot, chosen, DownloadCenter.savedFile(uid, chosen)?.sourceQuality)
+            return resolvedDownload(chosen, DownloadCenter.savedFile(track.audioUid, chosen)?.sourceQuality)
         }
 
         // 纯本地曲目由 ID 明确指定，不能因同名/同 UID 下载记录或网络解析跨版本。
@@ -216,12 +247,11 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             val local = LocalMediaStore.matchTrack(track)
             val localUri = track.explicitLocalResourceUri(local)
                 ?: throw FileNotFoundException("本地文件不存在或索引已失效")
-            return bind(dataSpec, slot, TrackRegistry.Resolution(
-                local?.playbackQuality ?: "local", "localmedia", localFile = local, localUri = localUri,
-            ))
+            return TrackRegistry.Resolution(local?.playbackQuality ?: "local", "localmedia", localFile = local, localUri = localUri)
         }
 
         val song = OnlineSong.from(track.raw) ?: throw IOException("曲目信息缺失")
+        slot.consumeAlternative()?.let { return resolvedNetwork(song, it.quality, it.source) }
         val excluded = slot.excludedLocalUris
         fun isExcluded(address: String?): Boolean =
             address != null && (address in excluded || LocalMediaStore.findByUri(address)?.uri in excluded)
@@ -242,21 +272,20 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
                 }
             } else if (!isExcluded(local.toString())) {
                 val originalQuality = savedDownload.sourceQuality.takeIf { local.toString() == savedDownload.savedUri }
-                return resolvedDownload(dataSpec, slot, local.toString(), originalQuality)
+                return resolvedDownload(local.toString(), originalQuality)
             }
         }
         if (localMatch != null) {
-            return bind(dataSpec, slot, TrackRegistry.Resolution(localMatch.playbackQuality, "localmedia", localFile = localMatch))
+            return TrackRegistry.Resolution(localMatch.playbackQuality, "localmedia", localFile = localMatch)
         }
-        // 兼容旧队列的q参数，但不再让它覆盖用户当前设置。
         val preferredQuality = NetworkState.playQuality(appContext)
 
         AudioCacheStore.cachedPlaybackResource(appContext, song, preferredQuality)?.let { cached ->
-            return bind(dataSpec, slot, TrackRegistry.Resolution(
+            return TrackRegistry.Resolution(
                 cached.actualQuality, audioResourceId(cached.key), preferredQuality,
                 cached.sourceIdentity.substringBefore('_'), fromCompleteCache = true, sourceQuality = cached.sourceQuality,
                 cacheResource = cached,
-            ))
+            )
         }
 
         // 确认本次未命中缓存后再撤销历史结果；不在切歌时清空已预加载的来源。
@@ -270,25 +299,20 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
                 allowSwitch = MeloraSettings.autoSwitchSource.value,
             )
         }
+        return resolvedNetwork(song, preferredQuality, resolved)
+    }
+
+    private fun resolvedNetwork(song: OnlineSong, preferredQuality: String, resolved: SourceResolver.Resolved): TrackRegistry.Resolution {
         val resource = AudioCacheStore.registerResolved(appContext, song.uid, preferredQuality, resolved)
-        return bind(dataSpec, slot, TrackRegistry.Resolution(
+        return TrackRegistry.Resolution(
             resource.actualQuality, resolved.resourceId, preferredQuality, resolved.song.source,
             sourceQuality = resource.sourceQuality,
             networkPlayback = resolved.playbackConfirmation?.let { TrackRegistry.NetworkPlayback(it) },
             cacheResource = resource,
-        ))
+        )
     }
 
-    private fun resolvedDownload(
-        spec: DataSpec, slot: TrackRegistry.Slot, uri: String, sourceQuality: String?,
-    ): DataSpec = bind(spec, slot, TrackRegistry.Resolution(
+    private fun resolvedDownload(uri: String, sourceQuality: String?) = TrackRegistry.Resolution(
         "local", "local", localFile = LocalMediaStore.findByUri(uri), downloadUri = uri, sourceQuality = sourceQuality,
-    ))
-
-    private fun bind(spec: DataSpec, slot: TrackRegistry.Slot, resolution: TrackRegistry.Resolution): DataSpec {
-        slot.publish(resolution)
-        val request = spec.buildUpon().setCustomData(resolution).build()
-        return resolution.cacheResource?.let { AudioCacheStore.applyToDataSpec(it, request) }
-            ?: request.buildUpon().setUri(checkNotNull(resolution.localUri).toUri()).setKey(null).build()
-    }
+    )
 }

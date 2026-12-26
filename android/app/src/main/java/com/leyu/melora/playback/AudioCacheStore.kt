@@ -280,7 +280,12 @@ object AudioCacheStore {
     }
 
     /** 播放解析后的真实 URL 与物理 key。 */
-    internal fun applyToDataSpec(resource: AudioCacheResource, dataSpec: DataSpec): DataSpec = dataSpec.buildUpon()
+    internal fun applyToDataSpec(
+        resource: AudioCacheResource,
+        dataSpec: DataSpec,
+        customData: Any? = dataSpec.customData,
+    ): DataSpec = dataSpec.buildUpon()
+        .setCustomData(customData)
         .setUri(resource.sourceUrl?.toUri() ?: "cache://melora/audio".toUri())
         .setKey(resource.key)
         .setFlags(dataSpec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)

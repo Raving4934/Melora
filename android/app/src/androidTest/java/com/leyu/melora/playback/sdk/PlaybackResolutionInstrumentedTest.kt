@@ -744,8 +744,18 @@ class PlaybackResolutionInstrumentedTest {
         assertFalse(SourceResolver.isRejected(first.resourceId))
         assertEquals(first, SourceResolver.peek(chapter, "flac24bit", allowSwitch = true))
         assertEquals(first, SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true))
-        assertTrue(SourceResolver.selectForRebuffer(chapter, "flac24bit", candidate, generation))
-        assertEquals(candidate, SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true))
+        val firstSlot = PlaybackSlotKey(chapter.audioUid, TrackRegistry.songUri(chapter.audioUid).toString())
+        val nextSlot = PlaybackSlotKey(chapter.audioUid, TrackRegistry.songUri(chapter.audioUid).toString())
+        try {
+            val slot = checkNotNull(TrackRegistry.slot(firstSlot))
+            assertTrue(slot.selectAlternative(TrackRegistry.Alternative("flac24bit", candidate, generation)))
+            assertEquals(first, SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true))
+            assertNull(TrackRegistry.slot(nextSlot)?.consumeAlternative())
+            assertEquals(candidate, slot.consumeAlternative()?.source)
+            assertNull(slot.consumeAlternative())
+        } finally {
+            TrackRegistry.forgetSlots(setOf(firstSlot, nextSlot))
+        }
     }
 
     @Test fun failedSlowSourceRecoveryDoesNotDowngradeOrDisableOriginal() = runBlocking<Unit> {

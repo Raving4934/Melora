@@ -190,11 +190,6 @@ object SourceResolver {
         }
     }
 
-    /** 恢复发起后音源已重载或候选已失效时，保留当前播放。 */
-    internal fun selectForRebuffer(
-        song: OnlineSong, preferredQuality: String, resolved: Resolved, generation: Long,
-    ): Boolean = cache(ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch = true, bookChapter = song.isBookChapter), resolved, generation)
-
     private fun cache(key: ResolveKey, resolved: Resolved, generation: Long): Boolean {
         synchronized(cacheLock) {
             if (generation != inFlight.currentGeneration() || isRejected(resolved.resourceId)) return false

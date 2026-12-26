@@ -620,7 +620,8 @@ object PlaybackController {
 
     private fun observeRebuffering(player: Player) {
         val currentItem = player.currentMediaItem
-        val resolution = currentItem?.let { TrackRegistry.resolved(it.mediaId, it.localConfiguration?.uri) }
+        val slot = currentItem?.let { TrackRegistry.slot(it.mediaId, it.localConfiguration?.uri) }
+        val resolution = slot?.resolution
         val networkResource = resolution?.fromCompleteCache != true &&
             resolution?.resourceId?.let { it.startsWith("lx:") } == true
         val wantsPlayback = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
@@ -653,9 +654,9 @@ object PlaybackController {
                         if (generation != recoveryGeneration || controller !== player ||
                             !MeloraSettings.autoSwitchSource.value || !player.isCurrentMediaItemSeekable ||
                             NetworkState.playQuality(context) != preference ||
-                            TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri)?.resourceId != previousResource) return@launch
+                            slot.resolution?.resourceId != previousResource) return@launch
                         if (restartBufferedMediaItem(player, window) {
-                            SourceResolver.selectForRebuffer(song, preference, alternative, resolverGeneration)
+                            slot.selectAlternative(TrackRegistry.Alternative(preference, alternative, resolverGeneration))
                         }) {
                             completed = true
                             showMessage("当前音源较慢，已尝试同音质备用资源", Kind.Recovery)

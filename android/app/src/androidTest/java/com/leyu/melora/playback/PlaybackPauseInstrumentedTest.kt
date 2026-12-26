@@ -140,13 +140,14 @@ class PlaybackPauseInstrumentedTest {
                 }
                 await { controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady }
                 assertTrue(stream.blocked.await(3, TimeUnit.SECONDS))
+                val slot = onMain { TrackRegistry.registerSlot(checkNotNull(player.currentMediaItem).playbackSlotKey()) }
                 val buffered = onMain {
                     val current = requireNotNull(controller.currentPlaybackWindow())
                     assertFalse(restartBufferedMediaItem(controller, current) {
-                        SourceResolver.selectForRebuffer(song, "flac", candidate, oldGeneration)
+                        slot.selectAlternative(TrackRegistry.Alternative("flac", candidate, oldGeneration))
                     })
                     assertFalse(restartBufferedMediaItem(controller, current) {
-                        SourceResolver.selectForRebuffer(song, "flac", rejected, generation)
+                        slot.selectAlternative(TrackRegistry.Alternative("flac", rejected, generation))
                     })
                     assertNull(SourceResolver.peek(song, "flac"))
                     assertEquals(1, stream.opens.get())
@@ -159,9 +160,11 @@ class PlaybackPauseInstrumentedTest {
                 await { controller.currentMediaItem?.mediaMetadata?.title == "当前歌词" }
                 onMain {
                     assertTrue(restartBufferedMediaItem(controller, buffered) {
-                        SourceResolver.selectForRebuffer(song, "flac", candidate, generation)
+                        slot.selectAlternative(TrackRegistry.Alternative("flac", candidate, generation))
                     })
-                    assertEquals(candidate, SourceResolver.peek(song, "flac"))
+                    assertEquals(candidate, slot.consumeAlternative()?.source)
+                    assertNull(slot.consumeAlternative())
+                    assertNull(SourceResolver.peek(song, "flac"))
                     assertEquals(2, controller.mediaItemCount)
                     assertEquals(0, controller.currentMediaItemIndex)
                     assertEquals(7500L, controller.currentPosition)
@@ -170,7 +173,10 @@ class PlaybackPauseInstrumentedTest {
                 await { stream.opens.get() >= 2 && player.playWhenReady && player.currentPosition == 7500L }
                 stream.release.countDown()
                 await { player.isPlaying && player.currentPosition >= 7500L }
-            } finally { SourceResolver.clearCache() }
+            } finally {
+                TrackRegistry.forget(listOf("pause-fixture"))
+                SourceResolver.clearCache()
+            }
         }
 
     @Test fun replacementCannotOverridePauseOrAnotherOccurrenceOfTheSameSong() = withPlayer { player, controller, _ ->
