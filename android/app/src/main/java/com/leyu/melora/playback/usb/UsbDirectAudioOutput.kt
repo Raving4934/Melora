@@ -31,7 +31,6 @@ internal interface UsbStreamBridge : Closeable {
     fun signalEndOfStream() = Unit
     fun flush()
     fun stats(): UsbStreamStats?
-    fun positionUs(): Long
     fun setPlayerGain(gain: Float)
 }
 
@@ -63,7 +62,6 @@ internal class RealUsbStreamBridge(
     override fun signalEndOfStream() = stream.signalEndOfStream()
     override fun flush() = stream.flush()
     override fun stats(): UsbStreamStats? = stream.stats()
-    override fun positionUs(): Long = stream.positionUs()
 
     override fun setPlayerGain(gain: Float) {
         UsbExclusiveAudio.setPlayerGain(gain)
@@ -76,16 +74,18 @@ internal class RealUsbStreamBridge(
 internal class UsbDirectAudioOutput(
     val bridge: UsbStreamBridge,
     private val sessionId: Int,
-    private val onDisconnected: () -> Unit,
+    private val onFailure: () -> Unit,
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) : AudioOutput {
     private val listeners = CopyOnWriteArrayList<AudioOutput.Listener>()
-    @Volatile private var stopped = false
+    @Volatile var failed = false
+        private set
+    private var lastHead = 0L
     @Volatile private var playing = false
     @Volatile private var released = false
     private var params = PlaybackParameters.DEFAULT
 
-    val headPositionFrames: Int get() = (bridge.stats()?.framesPlayed ?: 0L).toInt()
+    val headPositionFrames: Int get() = playedFrames().toInt()
     val isPlaying: Boolean get() = playing && !released
 
     // 从已经打开的接口构造 Media3 格式。有效位数不等于 USB 容器字宽。
@@ -106,48 +106,62 @@ internal class UsbDirectAudioOutput(
             .build()
     }
 
-    override fun play() {
-        if (released) return
-        if (bridge.start()) {
-            playing = true
-            val ts = nowMs()
-            listeners.forEach { it.onPositionAdvancing(ts) }
+    // 致命错误交给设备所有者。不能让 Media3 当成坏音源恢复、跳曲或换到扬声器。
+    private fun fail() {
+        if (failed || released || bridge.isClosed) return
+        failed = true
+        playing = false
+        onFailure()
+    }
+
+    private fun currentStats(): UsbStreamStats? {
+        if (failed || released || bridge.isClosed) return null
+        val stats = bridge.stats()
+        if (stats == null || stats.lastErrno != 0) {
+            fail()
+            return null
         }
+        return stats
+    }
+
+    private fun playedFrames(): Long {
+        currentStats()?.let { lastHead = it.framesPlayed }
+        return lastHead
+    }
+
+    override fun play() {
+        if (released || failed || bridge.isClosed || playing) return
+        if (!bridge.start()) return fail()
+        playing = true
+        val ts = nowMs()
+        listeners.forEach { it.onPositionAdvancing(ts) }
     }
 
     override fun pause() {
         playing = false
-        if (!released) bridge.pause()
+        if (released || failed) return
+        bridge.pause()
+        currentStats()
     }
 
-    // Keep ring draining after stop() so positionUs reaches durationUs and PcmOutputSink.isEnded() finishes cleanly.
     override fun stop() {
-        stopped = true
-        if (!released) bridge.signalEndOfStream()
+        if (!released && !failed) bridge.signalEndOfStream()
     }
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
-        if (released) return false
-        if (bridge.isClosed) {
-            buffer.position(buffer.limit())
-            return true
-        }
-        val wrote = bridge.write(buffer)
-        if (wrote < 0) {
-            if (bridge.isClosed) {
-                buffer.position(buffer.limit())
-                return true
-            }
-            val code = bridge.stats()?.lastErrno ?: -1
-            onDisconnected()
-            throw AudioOutput.WriteException(code, true)
+        if (released || failed || bridge.isClosed) return false
+        if (bridge.write(buffer) < 0) {
+            fail()
+            return false
         }
         return !buffer.hasRemaining()
     }
 
     override fun flush() {
-        stopped = false
-        if (!released) bridge.flush()
+        if (released || failed) return
+        bridge.flush()
+        lastHead = 0L
+        currentStats()
     }
 
     override fun release() {
@@ -159,9 +173,7 @@ internal class UsbDirectAudioOutput(
     }
 
     override fun setVolume(volume: Float) {
-        if (!released) {
-            bridge.setPlayerGain(volume)
-        }
+        if (!released && !failed && !bridge.isClosed) bridge.setPlayerGain(volume)
     }
 
     override fun isOffloadedPlayback(): Boolean = false
@@ -170,17 +182,9 @@ internal class UsbDirectAudioOutput(
     override fun getBufferSizeInFrames(): Long =
         bridge.stats()?.bufferCapacityFrames ?: (bridge.sampleRate / 3L)
 
-    override fun getPositionUs(): Long {
-        val s = bridge.stats()
-        if (stopped && (bridge.isClosed || s == null || s.lastErrno != 0)) return Long.MAX_VALUE
-        return bridge.positionUs()
-    }
-
+    override fun getPositionUs(): Long = playedFrames() * 1_000_000L / bridge.sampleRate
     override fun getPlaybackParameters(): PlaybackParameters = params
-    override fun isStalled(): Boolean {
-        val s = bridge.stats()
-        return bridge.isClosed || s == null || s.lastErrno != 0
-    }
+    override fun isStalled(): Boolean = currentStats() == null
     override fun addListener(listener: AudioOutput.Listener) { listeners.add(listener) }
     override fun removeListener(listener: AudioOutput.Listener) { listeners.remove(listener) }
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) { params = playbackParameters }

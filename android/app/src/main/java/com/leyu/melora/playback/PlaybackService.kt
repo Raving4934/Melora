@@ -96,7 +96,6 @@ class PlaybackService : MediaSessionService() {
         val renderers = PlaybackRenderersFactory(this, effects, publish = AudioOutputSignal::publish)
         bluetoothOutput = renderers.bluetoothOutput
         bluetoothCodecWatch = BluetoothPlaybackCodecs.watch(this)
-        usbExclusiveWatch = UsbExclusiveAudio.attach(this)
         val player = ExoPlayer.Builder(this, renderers)
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
             .experimentalSetDynamicSchedulingEnabled(true)
@@ -104,6 +103,12 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, meloraExtractorsFactory()))
             .setHandleAudioBecomingNoisy(true)
             .build()
+        usbExclusiveWatch = UsbExclusiveAudio.attach(this) {
+            // 先把当前项留在原位并停止渲染，再交还 USB。下一次播放由用户发起。
+            player.pause()
+            player.stop()
+            PlaybackController.postMessage(this, getString(R.string.usb_exclusive_interrupted))
+        }
         audioOutputMonitor = AudioOutputMonitor(player, renderers.outputProbe)
         serviceScope.launch {
             while (isActive) {

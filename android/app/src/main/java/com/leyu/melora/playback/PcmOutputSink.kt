@@ -75,8 +75,15 @@ internal class PcmOutputSink(
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        val usb = stream?.usb
+        if (usb?.failed == true) return false
+        if (usb?.bridge?.isClosed == true) {
+            releaseStream()
+            flush()
+        }
         if (!writing && !prepare(presentationTimeUs)) return false
         val current = checkNotNull(stream)
+        if (current.usb?.failed == true) return false
         if (discontinuity && !writing) {
             current.mark(presentationTimeUs, applied.speed)
             listener?.onPositionDiscontinuity()
@@ -86,6 +93,7 @@ internal class PcmOutputSink(
         writing = !(pipeline?.write(buffer, current::write) ?: current.write(buffer))
         if (!writing) route.updateProcessing()
         if (current.output.isStalled) {
+            if (current.usb != null) return false
             releaseStream()
             flush()
             return true
@@ -123,6 +131,11 @@ internal class PcmOutputSink(
         val clean = speed == PlaybackParameters.DEFAULT && !effects.requestedPreset.enabled && route.volume == 1f
         val usb = UsbExclusiveAudio.state.value
         val session = usb.activeSession
+        if (UsbExclusiveAudio.isHandingBackToKernel) return false
+        if (session?.isClosing == true) {
+            UsbExclusiveAudio.onStreamFailure(session)
+            return false
+        }
         val dsdDecision = if (isDsd) evaluateDsdDecision(format, speed, usb) else null
         val prevDecision = activeDsdDecision
         val dsdModeChanged = isDsd && (prevDecision == null ||
@@ -174,11 +187,11 @@ internal class PcmOutputSink(
         }
         // 海信旧音轨异步释放完成前建轨会退回系统混音，由下一轮渲染继续。
         if (releasing != null) return false
-        // 退出 USB 独占后等待内核重绑完成（上限 400ms），避免新建 AudioTrack 短暂漏音到手机扬声器。
+        // 排空期间若设备已经更换，下一次按新会话重新协商。
         if (usb.generation != UsbExclusiveAudio.state.value.generation || UsbExclusiveAudio.isHandingBackToKernel) return false
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换曲目标识。
         val dsdBitRate = if (isDsd) format.sampleRate * 8 else 0
-        route.configure(request, speed.speed, clean && exact, sourceEncoding, dsdBitRate, dsdDecision)
+        route.configure(request, speed.speed, clean && exact, sourceEncoding, dsdBitRate, dsdDecision, usb.generation)
         pipeline?.close()
         pipeline = null
         val directStream = if (targetDirectDsd != null && session != null) {
@@ -196,8 +209,10 @@ internal class PcmOutputSink(
                 route.updateDsdState(dsdBitRate, fallbackDecision)
             }
             val current = stream ?: if (session != null) {
-                openUsb(session, outputFormat)
-                    ?: throw AudioSink.InitializationException("USB PCM unavailable", 0, effectiveFormat, false, null)
+                openUsb(session, outputFormat) ?: run {
+                    UsbExclusiveAudio.onStreamFailure(session)
+                    return false
+                }
             } else openAndroid(outputFormat, effectiveFormat)
             if (stream == null) startStream(current)
             val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
@@ -237,14 +252,15 @@ internal class PcmOutputSink(
             val bits = Util.getPcmFrameSize(preferred.pcmEncoding, 1) * 8
             session.openPcmStream(preferred.sampleRate, bits, preferred.channelCount)
         } ?: return null
-        val usb = UsbDirectAudioOutput(RealUsbStreamBridge(session, opened), sessionId, UsbExclusiveAudio::onStreamDisconnected)
+        val usb = UsbDirectAudioOutput(RealUsbStreamBridge(session, opened), sessionId,
+            onFailure = { UsbExclusiveAudio.onStreamFailure(session) }, nowMs = clock::elapsedRealtime)
         val config = usb.outputConfig(attributes)
         val actual = if (dsd != null) preferred else preferred.buildUpon()
             .setPcmEncoding(config.encoding).setSampleRate(opened.sampleRate)
             .setChannelCount(opened.alt.channels)
             .setChannelMask(if (opened.alt.channels == preferred.channelCount) preferred.channelMask else Format.NO_VALUE)
             .build()
-        return Stream(attachUsb(usb), preferred, actual, config, dsd)
+        return Stream(attachUsb(usb), preferred, actual, config, dsd, usb)
     }
 
     private fun openAndroid(preferred: Format, input: Format): Stream {
@@ -312,6 +328,7 @@ internal class PcmOutputSink(
     } ?: C.TIME_UNSET
     override fun hasPendingData() = stream?.pending == true
     override fun isEnded(): Boolean {
+        if (UsbExclusiveAudio.state.value.activeSession?.isClosing == true) return false
         val ended = stream?.let { it.stopped && !it.pending } ?: true
         if (ended) route.clearPreference()
         return ended
@@ -409,6 +426,7 @@ internal class PcmOutputSink(
         val format: Format,
         config: AudioOutputProvider.OutputConfig,
         private val dsdDecision: DsdModeDecision? = null,
+        val usb: UsbDirectAudioOutput? = null,
     ) : AudioOutput.Listener {
         private val track = AudioSink.AudioTrackConfig(config.encoding, config.sampleRate, config.channelMask,
             false, false, config.bufferSize)
@@ -446,7 +464,10 @@ internal class PcmOutputSink(
             private set
         var timeUs = 0L
         private val durationUs get() = Util.sampleCountToDurationUs(written / frameSize, format.sampleRate)
-        val pending get() = output.positionUs < durationUs
+        val pending get(): Boolean {
+            val head = output.positionUs
+            return usb?.failed == true || (usb?.bridge?.isClosed != true && head < durationUs)
+        }
         val positionUs: Long get() {
             val head = minOf(output.positionUs, durationUs)
             while (points.size > 1 && points[1].startUs <= head) points.removeFirst()

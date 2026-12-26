@@ -30,15 +30,11 @@ internal object UsbExclusiveAudio {
     private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
     private const val EXTRA_VOLUME_STREAM_PREV_VALUE = "android.media.EXTRA_VOLUME_STREAM_PREV_VALUE"
     private const val DETACH_SETTLE_MS = 600L
-    private const val HANDBACK_GUARD_MS = 400L
 
     data class Snapshot(
         val connectedDevice: UsbDevice? = null,
-        val deviceName: String = "",
-        val permissionGranted: Boolean = false,
         val enabled: Boolean = false,
         val activeSession: UsbAudioDeviceSession? = null,
-        val uacVersion: Int = 0,
         val hardwareVolume: UsbHardwareVolume = UsbHardwareVolume.UNSUPPORTED,
         val userVolumeFraction: Float = 0.5f,
         val userMuted: Boolean = false,
@@ -60,13 +56,11 @@ internal object UsbExclusiveAudio {
     private var lastSystemMuted: Boolean = false
     private var volumeDirty = false
     private var volumeDispatchPending = false
-    @Volatile private var handbackDeadlineMs: Long = 0L
-
-    val isHandingBackToKernel: Boolean
-        get() {
-            val deadline = handbackDeadlineMs
-            return deadline > 0L && SystemClock.elapsedRealtime() < deadline
-        }
+    private var pendingPermission: Int? = null
+    private var pendingFailure: UsbAudioDeviceSession? = null
+    private var stopPlayback: (() -> Unit)? = null
+    @Volatile private var returning: UsbAudioDeviceSession? = null
+    val isHandingBackToKernel: Boolean get() = returning != null
 
     fun addVolumeListener(listener: () -> Unit) {
         volumeListeners.add(listener)
@@ -76,16 +70,13 @@ internal object UsbExclusiveAudio {
         volumeListeners.remove(listener)
     }
 
-    fun attach(context: Context): Closeable {
+    fun attach(context: Context, onOutputLost: () -> Unit): Closeable {
+        stopPlayback = onOutputLost
         val appContext = context.applicationContext
         val current = UsbAudioDeviceManager.findAudioDevices(appContext).firstOrNull()
         synchronized(lock) {
-            val prev = mutableState.value
-            mutableState.value = prev.copy(
-                connectedDevice = current,
-                deviceName = current?.displayLabel().orEmpty(),
-                permissionGranted = current != null && UsbAudioDeviceManager.hasPermission(appContext, current),
-            )
+            currentPlayerGain = 1f
+            mutableState.value = mutableState.value.copy(connectedDevice = current)
         }
         val usbReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -95,52 +86,37 @@ internal object UsbExclusiveAudio {
                         if (!UsbAudioDeviceManager.isAudioDevice(device)) return
                         synchronized(lock) {
                             val prev = mutableState.value
-                            if (prev.connectedDevice?.deviceId == device.deviceId) return
-                            mutableState.value = prev.copy(
-                                connectedDevice = device,
-                                deviceName = device.displayLabel(),
-                                permissionGranted = UsbAudioDeviceManager.hasPermission(appContext, device),
-                            )
+                            if (prev.activeSession != null || prev.connectedDevice?.deviceId == device.deviceId) return
+                            opSeq++
+                            pendingPermission = null
+                            mutableState.value = prev.copy(connectedDevice = device)
                         }
                     }
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                         val device = UsbAudioDeviceManager.usbDeviceExtra(intent) ?: return
-                        val toClose = synchronized(lock) {
-                            val prev = mutableState.value
-                            if (prev.connectedDevice?.deviceId != device.deviceId &&
-                                prev.activeSession?.device?.deviceId != device.deviceId
-                            ) return
-                            opSeq++
-                            handbackDeadlineMs = 0L
-                            volumeDirty = false
-                            val next = UsbAudioDeviceManager.findAudioDevices(appContext)
-                                .firstOrNull { it.deviceId != device.deviceId }
+                        val prev = state.value
+                        if (prev.connectedDevice?.deviceId != device.deviceId) return
+                        if (prev.activeSession != null) onOutputLost()
+                        disable()
+                        val next = UsbAudioDeviceManager.findAudioDevices(appContext)
+                            .firstOrNull { it.deviceId != device.deviceId }
+                        synchronized(lock) {
                             mutableState.value = Snapshot(
                                 connectedDevice = next,
-                                deviceName = next?.displayLabel().orEmpty(),
-                                permissionGranted = next != null && UsbAudioDeviceManager.hasPermission(appContext, next),
-                                generation = prev.generation + 1L,
+                                generation = mutableState.value.generation,
                             )
-                            prev.activeSession
-                        }
-                        if (toClose != null) {
-                            toClose.beginClose()
-                            ioExecutor.execute { toClose.close() }
                         }
                     }
                     UsbAudioDeviceManager.ACTION_USB_PERMISSION -> {
                         val device = UsbAudioDeviceManager.usbDeviceExtra(intent) ?: return
                         val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        if (!granted) {
-                            synchronized(lock) {
-                                val prev = mutableState.value
-                                if (prev.connectedDevice?.deviceId == device.deviceId) {
-                                    mutableState.value = prev.copy(permissionGranted = false)
-                                }
-                            }
-                            return
+                        val seq = synchronized(lock) {
+                            val prev = mutableState.value
+                            if (pendingPermission != device.deviceId || prev.connectedDevice?.deviceId != device.deviceId) return
+                            pendingPermission = null
+                            if (!granted) return
+                            ++opSeq
                         }
-                        val seq = synchronized(lock) { ++opSeq }
                         ioExecutor.execute { activateSession(appContext, device, seq) }
                     }
                 }
@@ -194,6 +170,7 @@ internal object UsbExclusiveAudio {
         }
 
         return Closeable {
+            stopPlayback = null
             try {
                 appContext.unregisterReceiver(usbReceiver)
             } catch (_: IllegalArgumentException) {
@@ -212,25 +189,17 @@ internal object UsbExclusiveAudio {
 
     fun requestEnable(context: Context) {
         val appContext = context.applicationContext
-        val device = synchronized(lock) {
-            mutableState.value.connectedDevice
-        } ?: UsbAudioDeviceManager.findAudioDevices(appContext).firstOrNull() ?: return
-        synchronized(lock) {
+        val device = state.value.connectedDevice ?: UsbAudioDeviceManager.findAudioDevices(appContext).firstOrNull() ?: return
+        val granted = UsbAudioDeviceManager.hasPermission(appContext, device)
+        val seq = synchronized(lock) {
             val prev = mutableState.value
-            val granted = UsbAudioDeviceManager.hasPermission(appContext, device)
-            mutableState.value = prev.copy(
-                connectedDevice = device,
-                deviceName = device.displayLabel(),
-                permissionGranted = granted,
-            )
-            if (prev.enabled && prev.activeSession?.device?.deviceId == device.deviceId) return
+            if (prev.activeSession != null || pendingPermission == device.deviceId) return
+            mutableState.value = prev.copy(connectedDevice = device)
+            if (!granted) pendingPermission = device.deviceId
+            ++opSeq
         }
-        if (UsbAudioDeviceManager.hasPermission(appContext, device)) {
-            val seq = synchronized(lock) { ++opSeq }
-            ioExecutor.execute { activateSession(appContext, device, seq) }
-        } else {
-            UsbAudioDeviceManager.requestPermission(appContext, device)
-        }
+        if (granted) ioExecutor.execute { activateSession(appContext, device, seq) }
+        else UsbAudioDeviceManager.requestPermission(appContext, device)
     }
 
     private fun readSystemMusicVolume(context: Context): SystemVolume {
@@ -245,15 +214,9 @@ internal object UsbExclusiveAudio {
     }
 
     private fun activateSession(context: Context, device: UsbDevice, seq: Long) {
-        if (synchronized(lock) { seq != opSeq }) return
+        if (synchronized(lock) { seq != opSeq || mutableState.value.activeSession != null }) return
         // Capture current STREAM_MUSIC volume BEFORE claimInterface detaches snd-usb-audio.
         val initial = readSystemMusicVolume(context)
-        val old = synchronized(lock) { mutableState.value.activeSession }
-        if (old != null) {
-            old.beginClose()
-            old.close()
-        }
-        if (synchronized(lock) { seq != opSeq }) return
         val session = UsbAudioDeviceManager.openSession(context, device)
         if (session != null) {
             val cancelled = synchronized(lock) { seq != opSeq }
@@ -272,31 +235,15 @@ internal object UsbExclusiveAudio {
             detachSettleUntilMs = SystemClock.elapsedRealtime() + DETACH_SETTLE_MS
             lastSystemStep = postClaim.step
             lastSystemMuted = postClaim.muted
-            if (session == null) {
-                mutableState.value = prev.copy(
-                    connectedDevice = device,
-                    deviceName = device.displayLabel(),
-                    permissionGranted = UsbAudioDeviceManager.hasPermission(context, device),
-                    enabled = false,
-                    activeSession = null,
-                    uacVersion = 0,
-                    hardwareVolume = UsbHardwareVolume.UNSUPPORTED,
-                    generation = prev.generation + 1L,
-                )
-            } else {
-                mutableState.value = prev.copy(
-                    connectedDevice = device,
-                    deviceName = device.displayLabel(),
-                    permissionGranted = true,
-                    enabled = true,
-                    activeSession = session,
-                    uacVersion = session.descriptor.uacVersion,
-                    hardwareVolume = session.hardwareVolume,
-                    userVolumeFraction = initial.fraction,
-                    userMuted = initial.muted,
-                    generation = prev.generation + 1L,
-                )
-            }
+            mutableState.value = Snapshot(
+                connectedDevice = device,
+                enabled = session != null,
+                activeSession = session,
+                hardwareVolume = session?.hardwareVolume ?: UsbHardwareVolume.UNSUPPORTED,
+                userVolumeFraction = initial.fraction,
+                userMuted = initial.muted,
+                generation = prev.generation + 1L,
+            )
             false
         }
         if (stale) {
@@ -304,7 +251,7 @@ internal object UsbExclusiveAudio {
             session?.close()
             return
         }
-        notifyVolumeListeners()
+        if (session == null) stopOnFailure(seq) else notifyVolumeListeners()
     }
 
     private fun onSystemMusicVolumeChanged(context: Context, prevHint: Int, curHint: Int) {
@@ -443,53 +390,48 @@ internal object UsbExclusiveAudio {
     fun disable() {
         val toClose = synchronized(lock) {
             opSeq++
+            pendingPermission = null
+            pendingFailure = null
             volumeDirty = false
             val prev = mutableState.value
-            if (!prev.enabled && prev.activeSession == null) return
-            val session = prev.activeSession
-            if (session != null) {
-                handbackDeadlineMs = SystemClock.elapsedRealtime() + HANDBACK_GUARD_MS
-            }
+            val session = prev.activeSession ?: return
+            returning = session
+            session.beginClose()
             mutableState.value = prev.copy(
                 enabled = false,
                 activeSession = null,
-                uacVersion = 0,
                 hardwareVolume = UsbHardwareVolume.UNSUPPORTED,
                 generation = prev.generation + 1L,
             )
             session
         }
-        if (toClose != null) {
-            toClose.beginClose()
-            ioExecutor.execute {
-                try {
-                    toClose.close()
-                } finally {
-                    handbackDeadlineMs = 0L
-                }
+        ioExecutor.execute {
+            try {
+                toClose.close()
+            } finally {
+                if (returning === toClose) returning = null
             }
         }
     }
 
-    fun onStreamDisconnected() {
-        disable()
+    // 在播放线程立即封住失效会话。主线程先停播，再解除独占，避免系统自动外放。
+    fun onStreamFailure(session: UsbAudioDeviceSession) {
+        val seq = synchronized(lock) {
+            if (mutableState.value.activeSession !== session || pendingFailure === session) return
+            pendingFailure = session
+            session.beginClose()
+            opSeq
+        }
+        stopOnFailure(seq)
     }
 
-    fun resetForTest() {
-        val toClose = synchronized(lock) {
-            opSeq++
-            volumeDirty = false
-            handbackDeadlineMs = 0L
-            currentPlayerGain = 1f
-            detachSettleUntilMs = 0L
-            lastSystemStep = -1
-            lastSystemMuted = false
-            val prev = mutableState.value
-            mutableState.value = Snapshot()
-            prev.activeSession
+    private fun stopOnFailure(seq: Long) {
+        val generation = state.value.generation
+        Handler(Looper.getMainLooper()).post {
+            if (synchronized(lock) { seq != opSeq || state.value.generation != generation }) return@post
+            stopPlayback?.invoke()
+            disable()
         }
-        toClose?.beginClose()
-        toClose?.close()
     }
 
     private fun notifyVolumeListeners() {
@@ -503,9 +445,4 @@ internal object UsbExclusiveAudio {
         val muted: Boolean,
         val fraction: Float,
     )
-
-    private fun UsbDevice.displayLabel(): String =
-        productName?.trim()?.takeIf(String::isNotEmpty)
-            ?: manufacturerName?.trim()?.takeIf(String::isNotEmpty)
-            ?: "DAC"
 }

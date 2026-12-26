@@ -26,6 +26,7 @@ class UsbDirectAudioOutputTest {
         override val dsdMode: DsdOutputMode = DsdOutputMode.PCM_FALLBACK,
     ) : UsbStreamBridge {
         var started = false
+        var canStart = true
         var paused = false
         var flushed = false
         var closed = false
@@ -45,9 +46,9 @@ class UsbDirectAudioOutputTest {
         }
 
         override fun start(): Boolean {
-            started = true
+            started = canStart
             paused = false
-            return true
+            return started
         }
 
         override fun pause() {
@@ -82,8 +83,6 @@ class UsbDirectAudioOutputTest {
             bufferedFrames = 0,
         )
 
-        override fun positionUs(): Long = playedFrames * 1_000_000L / sampleRate
-
         override fun setPlayerGain(gain: Float) {
             lastVolume = gain
         }
@@ -95,13 +94,13 @@ class UsbDirectAudioOutputTest {
 
     @Test fun shortWriteReturnsFalseAndStopPreservesDrainUntilDisconnect() {
         val bridge = FakeBridge()
-        var disconnectCalls = 0
+        var failureCalls = 0
         var advancingTs = -1L
         var released = false
         val out = UsbDirectAudioOutput(
             bridge = bridge,
             sessionId = 7,
-            onDisconnected = { disconnectCalls++ },
+            onFailure = { failureCalls++ },
             nowMs = { 1234L },
         )
         out.addListener(object : AudioOutput.Listener {
@@ -134,23 +133,47 @@ class UsbDirectAudioOutputTest {
         out.setVolume(0.5f)
         assertEquals(0.5f, bridge.lastVolume, 1e-4f)
 
-        // Disconnection throws recoverable WriteException and lets drain exit.
         bridge.returnDisconnect = true
-        val thrown = try {
-            out.write(ByteBuffer.allocate(12), 1, 0L)
-            null
-        } catch (e: AudioOutput.WriteException) {
-            e
-        }
-        assertTrue(thrown != null && thrown.isRecoverable && thrown.errorCode == 19)
-        assertEquals(1, disconnectCalls)
+        val unwritten = ByteBuffer.allocate(12)
+        assertFalse(out.write(unwritten, 1, 0L))
+        assertEquals(0, unwritten.position())
+        assertTrue(out.failed)
         assertTrue(out.isStalled)
-        assertEquals(Long.MAX_VALUE, out.positionUs)
-
+        assertEquals(1_000_000L, out.positionUs)
         out.flush()
-        assertTrue(bridge.flushed)
+        out.play()
+        assertFalse(bridge.flushed)
+        assertEquals(1, failureCalls)
         out.release()
         assertTrue(bridge.closed && released)
+    }
+
+    @Test fun reportsFatalErrorsExactlyOnceEvenAfterTheLastWrite() {
+        for (phase in listOf("start", "pause", "flush", "eos", "missing")) {
+            val bridge = FakeBridge()
+            var failures = 0
+            val out = UsbDirectAudioOutput(bridge, 7, { failures++ }, nowMs = { 42L })
+            bridge.canStart = phase != "start"
+            out.play()
+            if (phase != "start") {
+                assertTrue(out.isPlaying)
+                assertTrue(out.write(ByteBuffer.allocate(12), 1, 0L))
+                if (phase == "eos") out.stop()
+                if (phase == "missing") bridge.nullStats = true else bridge.lastErrno = 5
+                when (phase) {
+                    "pause" -> out.pause()
+                    "flush" -> out.flush()
+                    else -> assertEquals(0L, out.positionUs)
+                }
+            }
+            assertTrue(phase, out.failed)
+            assertFalse(phase, out.isPlaying)
+            assertTrue(phase, out.isStalled)
+            assertFalse(phase, out.write(ByteBuffer.allocate(12), 1, 0L))
+            out.release()
+            out.release()
+            assertEquals(phase, 1, failures)
+        }
     }
 
     @Test fun openedAltDeterminesContainerSizeEvenWhenValidBitsDiffer() {
@@ -212,13 +235,13 @@ class UsbDirectAudioOutputTest {
         assertFalse(nativeOnly.supportsDirectDsd(intArrayOf(44_100, 48_000), true))
     }
 
-    @Test fun intentionalCloseUnblocksStopDrainAndMarksStalledWithoutWriteException() {
+    @Test fun intentionalCloseLeavesUnacceptedBytesAndDoesNotSignalFailure() {
         val bridge = FakeBridge()
-        var disconnectCalls = 0
+        var failureCalls = 0
         val out = UsbDirectAudioOutput(
             bridge = bridge,
             sessionId = 11,
-            onDisconnected = { disconnectCalls++ },
+            onFailure = { failureCalls++ },
             nowMs = { 1234L },
         )
         out.play()
@@ -227,12 +250,12 @@ class UsbDirectAudioOutputTest {
 
         assertTrue(out.isStalled)
         out.stop()
-        assertEquals(Long.MAX_VALUE, out.positionUs)
+        assertEquals(0L, out.positionUs)
 
         val buf = ByteBuffer.allocate(24)
-        assertTrue(out.write(buf, 1, 0L))
-        assertEquals(0, buf.remaining())
-        assertEquals(0, disconnectCalls)
+        assertFalse(out.write(buf, 1, 0L))
+        assertEquals(24, buf.remaining())
+        assertEquals(0, failureCalls)
         out.release()
     }
 
@@ -242,7 +265,7 @@ class UsbDirectAudioOutputTest {
             alt = UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.RAW_DATA, 2, 4, 32, 0x01, UsbSyncType.ASYNC, 384, 1),
             dsdMode = DsdOutputMode.NATIVE_U32_BE,
         )
-        val out = UsbDirectAudioOutput(bridge, sessionId = 9, onDisconnected = {}, nowMs = { 1234L })
+        val out = UsbDirectAudioOutput(bridge, sessionId = 9, onFailure = {}, nowMs = { 1234L })
         assertTrue(out.bridge.dsdMode.isNative)
         out.play()
         out.stop()

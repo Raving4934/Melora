@@ -34,6 +34,7 @@
     <string name="audio_pcm_usb_exclusive_hw_vol">Independent USB driver bypasses system mixer · Hardware volume %1$s dB</string>
     <string name="audio_pcm_usb_exclusive_hw_vol_muted">Independent USB driver bypasses system mixer · Hardware volume muted</string>
     <string name="audio_pcm_usb_exclusive_no_hw_vol">Independent USB driver bypasses system mixer · Device has no hardware volume</string>
+    <string name="usb_exclusive_interrupted">USB audio output interrupted. Playback paused. Check the device before resuming.</string>
     <string name="usb_exclusive_enable">Enable USB exclusive direct</string>
     <string name="usb_exclusive_disable">Exit USB exclusive direct</string>
     <string name="usb_exclusive_volume_label">USB exclusive volume</string>

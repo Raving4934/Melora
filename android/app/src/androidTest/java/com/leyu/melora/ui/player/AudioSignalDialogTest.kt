@@ -343,8 +343,6 @@ class AudioSignalDialogTest {
         val usbState = MutableStateFlow(
             UsbExclusiveAudio.Snapshot(
                 enabled = true,
-                deviceName = "NICEHCK HiFi Audio",
-                uacVersion = 2,
                 userVolumeFraction = 0.5f,
                 userMuted = false,
             ),
@@ -428,7 +426,7 @@ class AudioSignalDialogTest {
                 usbExclusive = true,
             ),
         )
-        val usbState = MutableStateFlow(UsbExclusiveAudio.Snapshot(enabled = true, deviceName = "XMOS DAC", uacVersion = 2))
+        val usbState = MutableStateFlow(UsbExclusiveAudio.Snapshot(enabled = true))
         val shown = mutableStateOf(true)
         try {
             compose.setContent {

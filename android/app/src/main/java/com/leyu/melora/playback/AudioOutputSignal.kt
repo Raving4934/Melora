@@ -454,7 +454,8 @@ internal class PcmOutputRoute(
         canBypass: Boolean,
         sourceEncoding: Int,
         dsdBitRate: Int = 0,
-        dsdDecision: DsdModeDecision? = null,
+        dsdDecision: DsdModeDecision?,
+        usbGeneration: Long,
     ) {
         this.speed = speed
         this.canBypass = canBypass
@@ -462,7 +463,7 @@ internal class PcmOutputRoute(
         this.dsdBitRate = dsdBitRate
         this.dsdDecision = dsdDecision
         routeChanged = false
-        usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
+        usbExclusiveGeneration = usbGeneration
         decodedFormat = config.format
         uid = config.trackUid()
         appliedEffects = if (direct || dsdDecision?.mode?.isDirect == true) bypassedEffects else null
@@ -541,7 +542,6 @@ internal class PcmOutputRoute(
         lastActiveSelection = null
         usbVolumeListener?.let(UsbExclusiveAudio::removeVolumeListener)
         usbOutput = output
-        usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
         val listener = { refreshUsbExclusive(output) }
         usbVolumeListener = listener
         UsbExclusiveAudio.addVolumeListener(listener)

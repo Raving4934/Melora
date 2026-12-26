@@ -34,6 +34,7 @@
     <string name="audio_pcm_usb_exclusive_hw_vol">独立 USB 驱动已绕过系统混音 · 硬件音量 %1$s dB</string>
     <string name="audio_pcm_usb_exclusive_hw_vol_muted">独立 USB 驱动已绕过系统混音 · 硬件音量已静音</string>
     <string name="audio_pcm_usb_exclusive_no_hw_vol">独立 USB 驱动已绕过系统混音 · 该设备无硬件音量控制</string>
+    <string name="usb_exclusive_interrupted">USB 音频输出中断，已暂停播放。请检查设备后继续播放。</string>
     <string name="usb_exclusive_enable">启用 USB 独占直出</string>
     <string name="usb_exclusive_disable">退出 USB 独占直出</string>
     <string name="usb_exclusive_volume_label">USB 独占音量</string>

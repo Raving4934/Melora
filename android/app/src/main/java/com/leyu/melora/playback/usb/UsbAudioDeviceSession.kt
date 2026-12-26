@@ -57,11 +57,6 @@ internal class UsbAudioStream internal constructor(
     @Synchronized
     fun stats(): UsbStreamStats? = if (isClosed) null else NativeUsbAudio.getStats(handle)
 
-    fun positionUs(): Long {
-        val played = stats()?.framesPlayed ?: return 0L
-        return if (sampleRate > 0) played * 1_000_000L / sampleRate else 0L
-    }
-
     override fun close() {
         abort()
         owner.closeStream(this)
