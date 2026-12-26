@@ -67,6 +67,7 @@ internal class PlaybackProgress(
     private var durationMs = 0L
     private var selectedBookUid: String? = null
     private var lastBookCheckpoint: BookCheckpoint? = null
+    private var pausedAtEnd = false
     private var backupRevision = BookListeningProgress.backupRevision
     private var syncRevision = BookListeningProgress.syncRevision
     private var restoredActiveUid: String? = null
@@ -74,45 +75,53 @@ internal class PlaybackProgress(
 
     init { player.addListener(this) }
 
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        // 定时器停在非末章时播放器仍为 READY。后续暂停、退出、离场都应保留已听完。
+        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) pausedAtEnd = true
+    }
+
     override fun onPositionDiscontinuity(
         oldPosition: Player.PositionInfo,
         newPosition: Player.PositionInfo,
         reason: Int,
     ) {
         val changedWindow = oldPosition.windowUid != newPosition.windowUid
-        val repeated = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
-            newPosition.positionMs < oldPosition.positionMs
+        val automatic = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+        val repeated = automatic && newPosition.positionMs < oldPosition.positionMs
         if (changedWindow || repeated) {
             // 回调保留的旧曲身份/位置才是离场值；此时player.currentPosition已经属于新曲。
             oldPosition.mediaItem?.let { item ->
-                if (oldPosition.positionMs > 0 || reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                    persist(item, oldPosition.positionMs,
-                        finished = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
-                        checkpoint = true, deferIfRestoring = true)
+                val finished = pausedAtEnd || automatic
+                if (oldPosition.positionMs > 0 || finished) {
+                    persist(item, oldPosition.positionMs, finished, checkpoint = true, deferIfRestoring = true)
                 }
             }
             // 旧窗口离场时仍保护备份；即便新窗口播放同一 UID，也应独立记录进度。
             restoredActiveUid = null
             syncRevision = BookListeningProgress.syncRevision
             explicitStartUid = newPosition.mediaItem?.mediaId?.takeIf {
-                reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && newPosition.positionMs > 0
+                !automatic && newPosition.positionMs > 0
             }
         } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+            pausedAtEnd = false
             // 包括拖动到0秒；显式seek优先于尚未获得时长的历史恢复。
             pendingUid = null
             newPosition.mediaItem?.let { persist(it, newPosition.positionMs, deferIfRestoring = true) }
         }
-        if (changedWindow && reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && MeloraSettings.autoClearPlayed.value) {
-            // 同一首歌可在队列中出现多次，使用实际播放器的窗口身份核对离场项。
-            val previousIndex = oldPosition.mediaItemIndex
-            val timeline = player.currentTimeline
-            if (previousIndex in 0 until timeline.windowCount &&
-                timeline.getWindow(previousIndex, Timeline.Window()).uid == oldPosition.windowUid
-            ) player.removeMediaItem(previousIndex)
-        }
+        if (changedWindow && automatic && MeloraSettings.autoClearPlayed.value) removePlayedWindow(oldPosition)
+    }
+
+    private fun removePlayedWindow(previous: Player.PositionInfo) {
+        // 同一首歌可在队列中出现多次，使用实际播放器的窗口身份核对离场项。
+        val index = previous.mediaItemIndex
+        val timeline = player.currentTimeline
+        if (index in 0 until timeline.windowCount &&
+            timeline.getWindow(index, Timeline.Window()).uid == previous.windowUid
+        ) player.removeMediaItem(index)
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        pausedAtEnd = false
         selectedBookUid = null
         lastBookCheckpoint = null
         if (mediaItem?.mediaId != restoredActiveUid || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
@@ -168,7 +177,7 @@ internal class PlaybackProgress(
             return
         }
         val position = player.currentPosition.coerceAtLeast(0L)
-        val finished = player.playbackState == Player.STATE_ENDED
+        val finished = pausedAtEnd || player.playbackState == Player.STATE_ENDED
         // 仅装载到0秒并不代表重新收听；明确从头播放/seek由对应入口清除完成标记。
         if (position == 0L && !finished) return
         sampleDuration(item)

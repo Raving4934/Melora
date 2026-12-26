@@ -128,6 +128,39 @@ class PlaybackProgressInstrumentedTest {
     }
 
     @Test
+    fun chapterBoundaryPauseSurvivesCheckpointsUntilExplicitSeek() {
+        val chapter = onlineTrack("sleep-end", book = true, interval = null)
+        val next = onlineTrack("sleep-next", book = true, interval = null)
+        val song = requireNotNull(OnlineSong.from(chapter.raw))
+        withSession { player, controller ->
+            val progress = progressFor(player, listOf(chapter, next).associateBy(UiTrack::audioUid))
+            try {
+                prepare(controller, listOf(chapter to shortWav, next to shortWav))
+                seekPaused(controller, SHORT_DURATION_MS - 1_000L)
+                onMain {
+                    player.setPauseAtEndOfMediaItems(true)
+                    controller.play()
+                }
+                await { !player.playWhenReady && BookListeningProgress.readChapter(context, song).completed }
+                onMain {
+                    player.setPauseAtEndOfMediaItems(false)
+                    assertEquals(0, player.currentMediaItemIndex)
+                    repeat(3) { progress.checkpoint() }
+                }
+                assertTrue(BookListeningProgress.readChapter(context, song).completed)
+                seekPaused(controller, 2_000L)
+                await { player.currentPosition == 2_000L }
+                onMain { progress.checkpoint() }
+                val point = BookListeningProgress.readChapter(context, song)
+                assertFalse(point.completed)
+                assertEquals(2_000L, point.positionMs)
+            } finally {
+                onMain { progress.close() }
+            }
+        }
+    }
+
+    @Test
     fun manualQueueReplacementSavesDepartingChapterBeforeNewSelection() {
         val oldTrack = onlineTrack("test_old", book = true, interval = null)
         val newTrack = onlineTrack("test_new", book = true, interval = null)
