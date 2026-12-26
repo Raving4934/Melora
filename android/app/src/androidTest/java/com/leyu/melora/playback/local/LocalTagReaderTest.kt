@@ -34,6 +34,7 @@ import kotlinx.coroutines.withTimeout
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import com.leyu.melora.playback.CacheBudget
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
@@ -1304,24 +1305,58 @@ class LocalTagReaderTest {
     }
 
     @Test
-    fun recentlyReadCoverSurvivesEvictionAndOldestUnusedIsRemoved() = runBlocking {
+    fun recentlyReadCoverSurvivesEvictionAndOldestUnusedIsRemoved() =
+        assertRecentlyReadCoverSurvivesEviction(ageMs = 2 * 3_600_000L)
+
+    @Test
+    fun aColdIndexKeepsRecentReadsWithoutTouchingFileTimestamps() =
+        assertRecentlyReadCoverSurvivesEviction(ageMs = 5 * 60_000L)
+
+    @Test
+    fun aWarmIndexKeepsRecentReadsWithoutTouchingFileTimestamps() =
+        assertRecentlyReadCoverSurvivesEviction(ageMs = 5 * 60_000L, primeIndex = true)
+
+    @Test
+    fun rebuildingAnIndexPreservesTheReadsAlreadyObserved() =
+        assertRecentlyReadCoverSurvivesEviction(ageMs = 5 * 60_000L, primeIndex = true, rebuildIndex = true)
+
+    private fun assertRecentlyReadCoverSurvivesEviction(
+        ageMs: Long,
+        primeIndex: Boolean = false,
+        rebuildIndex: Boolean = false,
+    ) = runBlocking<Unit> {
         val song = testSong("hot")
         val directory = File(cacheRoot, LOCAL_COVER_CACHE_DIR).apply { mkdirs() }
-        val time = System.currentTimeMillis() - 7_200_000
-        val hot = File(directory, LocalTagReader.coverCacheKey(song) + ".img").apply {
-            writeBytes(byteArrayOf(1))
-            assertTrue(setLastModified(time))
+        val limits = CacheBudget.limits
+        val limit = limits.localCoverBytes
+        val time = System.currentTimeMillis() - ageMs
+        fun fixture(name: String, length: Long, modifiedAt: Long) = File(directory, "$name.img").apply {
+            RandomAccessFile(this, "rw").use { it.setLength(length) }
+            assertTrue(setLastModified(modifiedAt))
         }
-        val cold = File(directory, "cold.img").apply {
-            writeBytes(byteArrayOf(1))
-            assertTrue(setLastModified(time + 2000))
+        val hot = fixture(LocalTagReader.coverCacheKey(song), 1, time)
+        val cold = fixture("cold", 1, time + 2_000)
+        // 用多个普通大小的文件填满当前原图额度，仅让最后 1 字节插入触发一项淘汰。
+        val shards = 64
+        val remaining = limit - hot.length() - cold.length()
+        repeat(shards) { index ->
+            val length = remaining / shards + if (index == 0) remaining % shards else 0
+            fixture("unused-$index", length, time + 4_000 + index * 100L)
         }
-        assertNotNull(LocalTagReader.coverUri(context, song))
-        val next = File(directory, "large.img")
-        RandomAccessFile(next, "rw").use { it.setLength(64L * 1024 * 1024 - 2) }
+        if (primeIndex) LocalTagReader.trimDisk(context, limit, limits.thumbnailBytes)
+        val oldModified = hot.lastModified()
+
+        assertEquals(Uri.fromFile(hot).toString(), LocalTagReader.coverUri(context, song))
+        if (ageMs < 3_600_000L) assertEquals(oldModified, hot.lastModified())
+        else assertTrue(hot.lastModified() > oldModified)
+        if (rebuildIndex) assertTrue(directory.setLastModified(time))
+
         assertNotNull(LocalTagReader.cacheCover(context, testSong("insert"), byteArrayOf(1)))
-        assertTrue(hot.exists())
+        assertTrue(hot.isFile)
         assertFalse(cold.exists())
+        val files = directory.listFiles { file -> file.extension == "img" && file.isFile }.orEmpty()
+        assertEquals(shards + 2, files.size)
+        assertEquals(limit, files.sumOf(File::length))
     }
 
     @Test
@@ -1377,13 +1412,14 @@ class LocalTagReaderTest {
     fun diskCacheIsBoundedByByteSize() {
         val directory = File(cacheRoot, LOCAL_COVER_CACHE_DIR).apply { mkdirs() }
         val oversized = File(directory, "oversized.img")
-        RandomAccessFile(oversized, "rw").use { it.setLength(64L * 1024L * 1024L) }
+        val limit = CacheBudget.limits.localCoverBytes
+        RandomAccessFile(oversized, "rw").use { it.setLength(limit + 1) }
         assertTrue(oversized.setLastModified(System.currentTimeMillis() - 3_600_000L))
 
         assertNotNull(LocalTagReader.cacheCover(context, testSong("bytes"), byteArrayOf(1)))
 
         val files = directory.listFiles { file -> file.isFile && file.extension == "img" }.orEmpty()
-        assertTrue(files.sumOf(File::length) <= 64L * 1024L * 1024L)
+        assertTrue(files.sumOf(File::length) <= limit)
         assertFalse(oversized.exists())
     }
 
@@ -1392,7 +1428,8 @@ class LocalTagReaderTest {
         val directory = File(cacheRoot, LOCAL_COVER_CACHE_DIR)
         assertNotNull(LocalTagReader.cacheCover(context, testSong("initial"), byteArrayOf(1)))
         val oversized = File(directory, "external.img")
-        RandomAccessFile(oversized, "rw").use { it.setLength(64L * 1024L * 1024L) }
+        val limit = CacheBudget.limits.localCoverBytes
+        RandomAccessFile(oversized, "rw").use { it.setLength(limit + 1) }
         val oldTime = System.currentTimeMillis() - 3_600_000L
         assertTrue(oversized.setLastModified(oldTime))
         assertTrue(directory.setLastModified(oldTime))
@@ -1410,7 +1447,8 @@ class LocalTagReaderTest {
         val danglingLink = File(directory, "dangling.img").toPath()
         Files.createSymbolicLink(danglingLink, File(directory, "missing.img").toPath())
         val oversized = File(directory, "oversized.img")
-        RandomAccessFile(oversized, "rw").use { it.setLength(64L * 1024L * 1024L) }
+        val limit = CacheBudget.limits.localCoverBytes
+        RandomAccessFile(oversized, "rw").use { it.setLength(limit + 1) }
         assertTrue(oversized.setLastModified(System.currentTimeMillis() - 3_600_000L))
 
         assertNotNull(LocalTagReader.cacheCover(context, testSong("bad-entries"), byteArrayOf(1)))
