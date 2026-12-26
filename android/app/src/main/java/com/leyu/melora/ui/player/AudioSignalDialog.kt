@@ -94,10 +94,7 @@ internal fun AudioSignalDialog(
     val snapshot by signals.collectAsStateWithLifecycle()
     val codecByDevice by codecs.collectAsStateWithLifecycle()
     val usbSnapshot by usbExclusive.collectAsStateWithLifecycle()
-    val signal = snapshot?.takeIf {
-        key != null && it.key == key && !usbSnapshot.switching &&
-            it.usbExclusive == usbSnapshot.enabled && (!it.usbExclusive || it.usbGeneration == usbSnapshot.generation)
-    }
+    val signal = snapshot?.takeIf { it.matches(key, usbSnapshot) }
     val colors = LocalPlayerColors.current
     val sheet = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     WithMeloraSheetTheme(darkTheme = colors.isDark) {

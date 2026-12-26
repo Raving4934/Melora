@@ -176,10 +176,10 @@ class PcmEffectsAudioProcessorTest {
         assertEquals(AudioEffects.Phase.Applying, states.last().phase)
         processor.select(AudioEffects.preset("concert"))
         processor.select(AudioEffects.preset("speech"))
-        assertEquals("speech", states.last().presetId)
+        assertEquals("speech", states.last().preset.id)
         assertEquals(AudioEffects.Phase.Applying, states.last().phase)
         repeat(30) { processor.queueInput(pcm(200)); processor.output }
-        assertEquals(AudioEffects.State("speech", AudioEffects.Phase.Applied), states.last())
+        assertEquals(AudioEffects.State(AudioEffects.preset("speech"), AudioEffects.Phase.Applied), states.last())
         assertEquals("speech", processor.renderedPreset?.id)
         val reports = states.size
         processor.select(AudioEffects.preset("speech"))
@@ -272,7 +272,7 @@ class PcmEffectsAudioProcessorTest {
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         processor.queueInput(pcm(500, channels = 1))
         assertEquals(1000, processor.output.remaining())
-        assertEquals(AudioEffects.State("speech", AudioEffects.Phase.Applied), states.last())
+        assertEquals(AudioEffects.State(AudioEffects.preset("speech"), AudioEffects.Phase.Applied), states.last())
         assertEquals("speech", processor.renderedPreset?.id)
     }
 
@@ -281,11 +281,11 @@ class PcmEffectsAudioProcessorTest {
         val states = mutableListOf<AudioEffects.State>()
         val processor = PcmEffectsAudioProcessor(report = states::add)
         processor.select(AudioEffects.preset("concert")); processor.select(AudioEffects.preset("vocal"))
-        assertEquals(AudioEffects.State("vocal", AudioEffects.Phase.Idle), states.last())
+        assertEquals(AudioEffects.State(AudioEffects.preset("vocal"), AudioEffects.Phase.Idle), states.last())
         processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         processor.queueInput(pcm(128)); processor.output
-        assertEquals(AudioEffects.State("vocal", AudioEffects.Phase.Applied), states.last())
+        assertEquals(AudioEffects.State(AudioEffects.preset("vocal"), AudioEffects.Phase.Applied), states.last())
     }
 
     @Test

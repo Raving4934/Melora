@@ -42,7 +42,12 @@ internal data class OutputSignal(
     val usbGeneration: Long = 0,
     val dsdBitRate: Int = 0,
     val deviceDetail: String = "",
-)
+    val tuningNotice: String? = null,
+) {
+    fun matches(track: PlaybackSignalKey?, usb: UsbExclusiveAudio.Snapshot) =
+        track != null && key == track && !usb.switching && usbExclusive == usb.enabled &&
+            (!usbExclusive || usbGeneration == usb.generation)
+}
 
 internal object AudioOutputSignal {
     private val current = MutableStateFlow<OutputSignal?>(null)
@@ -308,6 +313,7 @@ private fun AudioTrack.outputSignal(
         routeType = device?.type,
         usbDeviceId = device?.takeIf { it.isUsbOutput() && playState == AudioTrack.PLAYSTATE_PLAYING }?.id,
         notice = notice,
+        tuningNotice = if (matched) context.getString(R.string.dsp_exit_bit_perfect) else null,
         deviceDetail = endpointDeviceDetail(context, device, activeUsb),
     )
 }
@@ -566,6 +572,7 @@ internal class PcmOutputRoute(
             routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
             usbExclusive = true,
             usbGeneration = state.generation,
+            tuningNotice = if (label != null && mode.isDirect) context.getString(R.string.dsp_dsd_pcm) else null,
             dsdBitRate = bitRate,
             deviceDetail = formatUsbExclusiveEndpointDetail(
                 context, bridge.uacVersion, rate, if (playing) bridge.readbackRate else 0, alt.syncType,

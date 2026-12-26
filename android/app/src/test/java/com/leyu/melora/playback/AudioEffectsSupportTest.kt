@@ -1,6 +1,5 @@
 package com.leyu.melora.playback
 
-import com.leyu.melora.R
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.Assert.assertFalse
@@ -45,15 +44,13 @@ class AudioEffectsSupportTest {
     @Test
     fun selectedPresetIsNotPresentedAsActiveUntilApplicationSucceeds() {
         for (phase in listOf(AudioEffects.Phase.Idle, AudioEffects.Phase.Applying, AudioEffects.Phase.Failed)) {
-            assertFalse(AudioEffects.State("speech", phase).active)
+            assertFalse(AudioEffects.State(AudioEffects.preset("speech"), phase).active)
         }
-        assertTrue(AudioEffects.State("speech", AudioEffects.Phase.Applied).active)
-        assertFalse(AudioEffects.State("off", AudioEffects.Phase.Applied).active)
-        val applied = AudioEffects.State("speech", AudioEffects.Phase.Applied)
-        assertEquals(R.string.dsp_ready, AudioEffects.statusLabel("speech", applied, playing = false))
-        assertEquals(R.string.dsp_selected, AudioEffects.statusLabel("speech", applied, playing = true))
-        assertEquals(R.string.dsp_waiting, AudioEffects.statusLabel("speech", applied.copy(presetId = "pop"), playing = false))
-        assertEquals(R.string.dsp_failed, AudioEffects.statusLabel("speech", applied.copy(phase = AudioEffects.Phase.Failed), playing = true))
+        assertTrue(AudioEffects.State(AudioEffects.preset("speech"), AudioEffects.Phase.Applied).active)
+        assertFalse(AudioEffects.State(AudioEffects.preset("off"), AudioEffects.Phase.Applied).active)
+        val flat = SoundTuning(tone = SoundTuning.MANUAL)
+        assertFalse(AudioEffects.State(flat.preset, AudioEffects.Phase.Applied).active)
+        assertTrue(AudioEffects.State(flat.copy(concert = true).preset, AudioEffects.Phase.Applied).active)
     }
 
     @Test
@@ -64,7 +61,7 @@ class AudioEffectsSupportTest {
 
     @Test
     fun processorReportsAreTheOnlySourceOfAppliedStateAndResetClearsThem() {
-        AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applied))
+        AudioEffects.report(AudioEffects.State(AudioEffects.preset("speech"), AudioEffects.Phase.Applied))
         assertTrue(AudioEffects.state.value.active)
         AudioEffects.resetState()
         assertFalse(AudioEffects.state.value.active)

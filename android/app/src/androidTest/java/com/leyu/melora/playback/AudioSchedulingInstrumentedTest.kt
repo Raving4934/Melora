@@ -178,7 +178,7 @@ class AudioSchedulingInstrumentedTest {
             test(fixture)
             onMain { assertNull("播放不能留下异步错误", fixture.player.playerError) }
             assertFalse("软件音效不能报告失败: $effects", effects.any { it.phase == AudioEffects.Phase.Failed })
-            assertTrue("seek/换曲不能丢失 concert 选择", effects.isNotEmpty() && effects.all { it.presetId == CONCERT })
+            assertTrue("seek/换曲不能丢失 concert 选择", effects.isNotEmpty() && effects.all { it.preset.id == CONCERT })
         } finally {
             try {
                 onMain { player?.release() }
@@ -215,11 +215,11 @@ class AudioSchedulingInstrumentedTest {
     }
 
     private fun concertApplied(fixture: Fixture): Boolean = fixture.effects.lastOrNull()?.let {
-        it.presetId == CONCERT && it.phase == AudioEffects.Phase.Applied
+        it.preset.id == CONCERT && it.phase == AudioEffects.Phase.Applied
     } == true
 
     private fun assertConcertApplied(state: AudioEffects.State?, label: String) {
-        assertEquals("$label: concert 选择必须保留", CONCERT, state?.presetId)
+        assertEquals("$label: concert 选择必须保留", CONCERT, state?.preset?.id)
         assertEquals("$label: 稳态 PCM 软件音效必须持续 Applied", AudioEffects.Phase.Applied, state?.phase)
     }
 

@@ -1,39 +1,52 @@
 package com.leyu.melora.ui.player
 
+import android.content.res.Configuration
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.Density
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.AudioEffects
+import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.GraphicEq
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.OutputSignal
+import com.leyu.melora.playback.PlaybackSignalKey
+import com.leyu.melora.playback.PlaybackSlotKey
 import com.leyu.melora.playback.SoundTuning
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.withDialogViewport
+import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -58,13 +71,26 @@ class AudioEffectsBottomSheetTest {
 
     private fun option(label: Int) = compose.onNode(hasText(context.getString(label)) and hasClickAction())
 
+    private fun openEditor() {
+        option(R.string.dsp_equalizer).performScrollTo().performClick()
+        compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_eq)))
+        option(R.string.dsp_tone_pop).assertDoesNotExist()
+    }
+
+    private fun backToPresets() {
+        compose.onNode(hasContentDescription(context.getString(R.string.dsp_back))).performScrollTo().performClick()
+        compose.awaitStable(option(R.string.dsp_equalizer))
+    }
+
     @Test fun editingPresetImmediatelyUsesManualCurveAndRemembersItAfterSwitching() {
         val originalTone = SoundTuning(tone = "vocal", concert = true)
         MeloraSettings.updateSoundTuning(originalTone)
-        compose.setContent { AudioEffectsBottomSheet(playing = true, onDismiss = {}) }
+        compose.setContent { AudioEffectsBottomSheet(onDismiss = {}) }
 
+        openEditor()
         val slider = compose.onNodeWithTag("eq-graphic-band-0")
         compose.awaitStable(slider.performScrollTo())
+        compose.runOnIdle { assertEquals(originalTone, MeloraSettings.soundTuning.value) }
         slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(2f)) }
         val expected = originalTone.curve.gains.toMutableList().apply { this[0] = 2f }
         compose.runOnIdle {
@@ -74,8 +100,12 @@ class AudioEffectsBottomSheetTest {
             assertTrue(tuning.concert)
         }
 
+        backToPresets()
+        option(R.string.dsp_equalizer).assertIsSelected()
         option(R.string.dsp_tone_pop).performScrollTo().performClick().assertIsSelected()
-        option(R.string.dsp_eq).performScrollTo().performClick().assertIsSelected()
+        option(R.string.dsp_equalizer).assertIsNotSelected()
+        openEditor()
+        option(R.string.dsp_restore).performClick()
         compose.runOnIdle {
             assertEquals(expected, MeloraSettings.soundTuning.value.curve.gains)
         }
@@ -88,12 +118,13 @@ class AudioEffectsBottomSheetTest {
         compose.awaitStable(reset.performScrollTo())
         reset.assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(GraphicEq(), MeloraSettings.soundTuning.value.curve) }
-        compose.awaitStable(reset)
-        reset.assertIsNotEnabled()
+        reset.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(AudioEffects.OFF, MeloraSettings.soundTuning.value.tone) }
     }
 
     @Test fun draggingChangesOnlyTheTouchedBandBeforeRelease() {
-        compose.setContent { AudioEffectsBottomSheet(playing = true, onDismiss = {}) }
+        compose.setContent { AudioEffectsBottomSheet(onDismiss = {}) }
+        openEditor()
         val slider = compose.onNodeWithTag("eq-graphic-band-0")
         compose.awaitStable(slider.performScrollTo())
         slider.performTouchInput {
@@ -111,13 +142,85 @@ class AudioEffectsBottomSheetTest {
         } finally {
             slider.performTouchInput { up() }
         }
-        option(R.string.dsp_eq).assertIsSelected()
+        Espresso.pressBack()
+        compose.awaitStable(option(R.string.dsp_equalizer))
+        option(R.string.dsp_equalizer).assertIsSelected()
+    }
+
+    @Test fun tapsDoNotChangeGainAndCancellationEndsTheDrag() {
+        val initial = SoundTuning(tone = "pop")
+        MeloraSettings.updateSoundTuning(initial)
+        compose.setContent { AudioEffectsBottomSheet(onDismiss = {}) }
+        openEditor()
+        val slider = compose.onNodeWithTag("eq-graphic-band-0")
+        compose.awaitStable(slider.performScrollTo())
+        slider.performTouchInput { click(percentOffset(.5f, .9f)) }
+        compose.runOnIdle { assertEquals(initial, MeloraSettings.soundTuning.value) }
+        slider.performTouchInput {
+            down(center)
+            moveTo(percentOffset(.5f, .25f), 60)
+            cancel()
+        }
+        option(R.string.dsp_reset).assertIsEnabled()
+        slider.performTouchInput { doubleClick() }
+        compose.runOnIdle {
+            assertEquals(0f, MeloraSettings.soundTuning.value.curve.gains.first())
+            assertEquals(initial.curve.gains.drop(1), MeloraSettings.soundTuning.value.curve.gains.drop(1))
+        }
+    }
+
+    @Test fun keyboardAndAccessibilityUseRealDecibelsInTheActivePage() {
+        compose.setContent { AudioEffectsBottomSheet(onDismiss = {}) }
+        val entry = option(R.string.dsp_equalizer)
+        compose.awaitStable(entry)
+        entry.performSemanticsAction(SemanticsActions.RequestFocus)
+        entry.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        val band = compose.onNodeWithTag("eq-graphic-band-2")
+        compose.awaitStable(band)
+        band.performSemanticsAction(SemanticsActions.RequestFocus)
+        band.assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
+        compose.runOnIdle { assertEquals(.1f, MeloraSettings.soundTuning.value.curve.gains[2]) }
+        band.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(-18.7f)) }
+        compose.runOnIdle { assertEquals(-18.7f, MeloraSettings.soundTuning.value.curve.gains[2]) }
+        val reset = band.fetchSemanticsNode().config[SemanticsActions.CustomActions].single()
+        assertEquals(context.getString(R.string.graphic_eq_reset_gain), reset.label)
+        compose.runOnIdle { assertTrue(reset.action()) }
+        compose.runOnIdle { assertEquals(GraphicEq(), MeloraSettings.soundTuning.value.curve) }
+    }
+
+    @Test fun englishLargeTextKeepsBandsStillWhenHeaderActionChanges() {
+        val config = Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) }
+        val english = context.createConfigurationContext(config).resources
+        val saved = AudioEffects.preset("pop").equalizer
+        MeloraSettings.updateSoundTuning(SoundTuning(tone = "rock", manual = saved))
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalResources provides english,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.8f),
+            ) {
+                AudioEffectsBottomSheet(onDismiss = {})
+            }
+        }
+        val entry = compose.onNodeWithText(english.getString(R.string.dsp_equalizer))
+        compose.awaitStable(entry)
+        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+            entry.performScrollTo().performClick()
+            val restore = compose.onNodeWithText(english.getString(R.string.dsp_restore))
+            compose.awaitStable(restore)
+            val slider = compose.onNodeWithTag("eq-graphic-band-0")
+            val initial = compose.boundsInSameFrame(slider).single()
+            restore.performClick()
+            compose.runOnIdle { assertEquals(saved, MeloraSettings.soundTuning.value.curve) }
+            assertEquals(initial, compose.boundsInSameFrame(slider).single())
+            compose.onNodeWithText(english.getString(R.string.dsp_reset)).performClick()
+            assertEquals(initial, compose.boundsInSameFrame(slider).single())
+        }
     }
 
     @Test fun explicitlyTurningOffRestoresOriginalAndDisablesHall() {
         compose.setContent {
             CompositionLocalProvider(LocalPlayerColors provides DarkPlayerColors) {
-                AudioEffectsBottomSheet(playing = false, onDismiss = {})
+                AudioEffectsBottomSheet(onDismiss = {})
             }
         }
         option(R.string.dsp_tone_vocal).performScrollTo().performClick()
@@ -140,10 +243,7 @@ class AudioEffectsBottomSheetTest {
                 LocalDensity provides Density(density.density * 0.5f, fontScale = 1f),
                 LocalPlayerColors provides DarkPlayerColors,
             ) {
-                AudioEffectsBottomSheet(
-                    playing = false,
-                    onDismiss = {},
-                )
+                AudioEffectsBottomSheet(onDismiss = {})
             }
         }
         compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
@@ -182,7 +282,7 @@ class AudioEffectsBottomSheetTest {
                         LocalDensity provides Density(density.density, fontScale = 1.8f),
                         LocalPlayerColors provides LightPlayerColors,
                     ) {
-                        AudioEffectsBottomSheet(playing = false, onDismiss = {})
+                        AudioEffectsBottomSheet(onDismiss = {})
                     }
                 }
             }
@@ -190,7 +290,7 @@ class AudioEffectsBottomSheetTest {
             compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
             compose.withDialogViewport(widthDp = 300, heightDp = 220) {
                 option(R.string.dsp_tone_speech).performScrollTo().assertIsDisplayed().performClick()
-                option(R.string.dsp_eq).performScrollTo().assertIsDisplayed().assertIsEnabled()
+                openEditor()
                 val lastBand = compose.onNodeWithTag("eq-graphic-band-9")
                 lastBand.performScrollTo().assertIsDisplayed()
                     .performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(3f)) }
@@ -199,6 +299,7 @@ class AudioEffectsBottomSheetTest {
                     assertEquals(3f, MeloraSettings.soundTuning.value.curve.gains.last())
                 }
                 resetManualCurve()
+                backToPresets()
                 val off = option(R.string.dsp_tone_off)
                 compose.awaitStable(off.performScrollTo())
                 off.performClick().assertIsSelected()
@@ -209,41 +310,64 @@ class AudioEffectsBottomSheetTest {
         }
     }
 
-    @Test
-    fun selectedPresetShowsActualApplicationStatus() {
+    @Test fun onlyCurrentFailuresShowWithoutMovingTheControls() {
         val prior = AudioEffects.state.value
+        val tone = SoundTuning(tone = "speech")
+        val failed = AudioEffects.State(tone.preset, AudioEffects.Phase.Failed, "不支持的PCM格式")
         try {
-            MeloraSettings.updateSoundTuning(SoundTuning(tone = "speech"))
-            AudioEffects.report(AudioEffects.State("pop", AudioEffects.Phase.Failed, "旧预设启用失败"))
-            compose.setContent {
-                CompositionLocalProvider(LocalPlayerColors provides DarkPlayerColors) {
-                    AudioEffectsBottomSheet(playing = false, onDismiss = {})
-                }
+            MeloraSettings.updateSoundTuning(tone)
+            AudioEffects.report(failed.copy(preset = tone.preset.copy(concert = true)))
+            compose.setContent { AudioEffectsBottomSheet(onDismiss = {}, colors = DarkPlayerColors) }
+            val title = compose.onNodeWithText(context.getString(R.string.dsp_tone_title))
+            val hall = compose.onNode(hasContentDescription(context.getString(R.string.dsp_hall)))
+            val speech = option(R.string.dsp_tone_speech)
+            compose.awaitStable(title)
+            fun bounds() = compose.boundsInSameFrame(title, speech, hall)
+            val initial = bounds()
+            val error = compose.onNodeWithText(failed.message!!)
+            error.assertDoesNotExist()
+            for (phase in listOf(AudioEffects.Phase.Applying, AudioEffects.Phase.Applied, AudioEffects.Phase.Idle)) {
+                compose.runOnIdle { AudioEffects.report(failed.copy(phase = phase)) }
+                error.assertDoesNotExist()
+                assertEquals(initial, bounds())
             }
-            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_tone_title)))
-            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_waiting)))
-            compose.onNodeWithText("旧预设启用失败").assertDoesNotExist()
-
-            // 播放引擎通过 StateFlow 发布状态，等抽屉收到并显示这一阶段再发送下一条。
-            compose.runOnIdle { AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applying)) }
-            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.dsp_applying)))
-
-            compose.runOnIdle {
-                AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Failed, "不支持的PCM格式"))
-            }
-            compose.awaitStable(compose.onNodeWithText("不支持的PCM格式"))
-
-            compose.runOnIdle {
-                AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applied, "当前格式使用兼容模式"))
-            }
-            val detail = context.getString(R.string.dsp_applied_detail, "当前格式使用兼容模式")
-            compose.awaitStable(compose.onNodeWithText(detail))
-            compose.runOnIdle { AudioEffects.report(AudioEffects.State("speech", AudioEffects.Phase.Applied)) }
-            compose.waitUntil(5_000) { compose.onAllNodesWithText(detail).fetchSemanticsNodes().isEmpty() }
-            compose.onNodeWithText(context.getString(R.string.dsp_ready)).assertDoesNotExist()
-            compose.onNode(hasText(context.getString(R.string.dsp_tone_speech)) and hasClickAction()).assertIsSelected()
+            compose.runOnIdle { AudioEffects.report(failed) }
+            compose.awaitStable(error)
+            assertEquals(initial, bounds())
+            option(R.string.dsp_tone_pop).performClick().assertIsSelected()
+            error.assertDoesNotExist()
+            assertEquals(initial, bounds())
         } finally {
             AudioEffects.report(prior)
+        }
+    }
+
+    @Test fun directOutputNoticeRequiresCurrentPlayingRouteAndClearsOnItsOwn() {
+        val prior = AudioOutputSignal.state.value
+        val key = PlaybackSignalKey(PlaybackSlotKey("tuning", "window"), "current")
+        val output = OutputSignal("", "", "", "", "", key, routed = true, tuningNotice = "direct output")
+        try {
+            compose.setContent { AudioEffectsBottomSheet(onDismiss = {}, signalKey = key) }
+            val off = option(R.string.dsp_tone_off)
+            val pop = option(R.string.dsp_tone_pop)
+            val hint = compose.onNodeWithText("direct output")
+            compose.awaitStable(pop)
+            for (stale in listOf(output.copy(routed = false), output.copy(key = key.copy(resource = "old")),
+                output.copy(usbExclusive = true))) {
+                compose.runOnIdle { AudioOutputSignal.publish(stale) }
+                pop.performClick()
+                hint.assertDoesNotExist()
+                off.performClick()
+            }
+            compose.runOnIdle { AudioOutputSignal.publish(output) }
+            pop.performClick().assertIsSelected()
+            compose.awaitStable(hint)
+            compose.mainClock.advanceTimeBy(2600)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("direct output").fetchSemanticsNodes().isEmpty() }
+            option(R.string.dsp_tone_rock).performClick().assertIsSelected()
+            hint.assertDoesNotExist()
+        } finally {
+            AudioOutputSignal.publish(prior)
         }
     }
 }

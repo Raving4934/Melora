@@ -36,27 +36,14 @@ internal object AudioEffects {
 
     enum class Phase { Idle, Applying, Applied, Failed }
     data class State(
-        val presetId: String = OFF,
+        val preset: Preset = preset(OFF),
         val phase: Phase = Phase.Idle,
         val message: String? = null,
-        val processing: Boolean = presetId != OFF,
     ) {
-        val active get() = phase == Phase.Applied && processing
+        val active get() = phase == Phase.Applied && preset.enabled
     }
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
-    @StringRes
-    fun statusLabel(selected: String, result: State, playing: Boolean): Int = when {
-        result.presetId != selected -> R.string.dsp_waiting
-        result.phase == Phase.Applying -> R.string.dsp_applying
-        result.phase == Phase.Failed -> R.string.dsp_failed
-        result.phase == Phase.Applied && result.message != null -> R.string.dsp_applied_detail
-        selected == OFF && !result.processing -> R.string.dsp_inactive
-        result.phase == Phase.Idle -> R.string.dsp_on_play
-        selected == OFF -> R.string.dsp_active
-        playing -> R.string.dsp_selected
-        else -> R.string.dsp_ready
-    }
 
     internal fun report(state: State) { mutableState.value = state }
     internal fun resetState() { mutableState.value = State() }

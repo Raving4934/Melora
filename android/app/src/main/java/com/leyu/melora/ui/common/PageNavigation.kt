@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
@@ -92,6 +93,7 @@ internal fun <T : Any> DetailPageHost(
     contentKey: (T) -> Any = { it },
     animateTransition: Boolean = true,
     onCoveredChange: (Boolean) -> Unit = {},
+    detailBackground: Color = MeloraAppearance.canvas,
     detail: @Composable (T) -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -166,7 +168,7 @@ internal fun <T : Any> DetailPageHost(
         if (visible != null) key(contentKey(visible)) {
             val active = parentActive && entering
             CompositionLocalProvider(LocalPageActive provides active) {
-                Box(Modifier.pageLayer(detail = true).background(MeloraAppearance.canvas).pageInput(active)) {
+                Box(Modifier.pageLayer(detail = true).background(detailBackground).pageInput(active)) {
                     detail(visible)
                 }
             }

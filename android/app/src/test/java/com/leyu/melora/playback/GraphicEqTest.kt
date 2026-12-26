@@ -1,5 +1,7 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.ui.settings.graphicEqGainAt
+import com.leyu.melora.ui.settings.graphicEqTrackFraction
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +10,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GraphicEqTest {
+    @Test
+    fun railGivesFineAdjustmentMostOfItsTravelAndPreservesEveryDbStep() {
+        assertEquals(0f, graphicEqTrackFraction(-30f), 0.0001f)
+        assertEquals(0.2f, graphicEqTrackFraction(-6f), 0.0001f)
+        assertEquals(0.5f, graphicEqTrackFraction(0f), 0.0001f)
+        assertEquals(0.8f, graphicEqTrackFraction(6f), 0.0001f)
+        assertEquals(1f, graphicEqTrackFraction(30f), 0.0001f)
+        for (step in -300..300) {
+            val gain = step / 10f
+            assertEquals(gain, graphicEqGainAt(graphicEqTrackFraction(gain)), 0.0001f)
+        }
+    }
+
     @Test
     fun eachFrequencyHasExactlyOneGainAndFlatBypasses() {
         assertEquals(listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16_000), GraphicEq.frequencies)

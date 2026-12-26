@@ -211,7 +211,7 @@ internal class PcmEffectsAudioProcessor(
     private fun publish(request: Selection, phase: AudioEffects.Phase, message: String? = null) = synchronized(requestLock) {
         // select与状态回报共用短锁，旧buffer完成不得把新请求覆盖为“已启用”。
         if (selection !== request) return@synchronized
-        val next = AudioEffects.State(request.preset.id, phase, message, request.preset.enabled)
+        val next = AudioEffects.State(request.preset, phase, message)
         if (lastReported != next) {
             lastReported = next
             report(next)

@@ -12,13 +12,11 @@
     <string name="dsp_tone_bass">震撼重低音</string>
     <string name="dsp_tone_soft">柔和耐听</string>
     <string name="dsp_reset">重置</string>
-    <string name="dsp_waiting">等待应用所选预设</string>
-    <string name="dsp_applying">正在应用…</string>
+    <string name="dsp_equalizer">均衡器</string>
+    <string name="dsp_restore">恢复上次</string>
+    <string name="dsp_back">返回声学调音</string>
+    <string name="dsp_flat">平直</string>
+    <string name="dsp_exit_bit_perfect">启用调音将退出位完美输出</string>
+    <string name="dsp_dsd_pcm">启用调音后 DSD 将转为 PCM</string>
     <string name="dsp_failed">未能启用，请关闭后重试</string>
-    <string name="dsp_applied_detail">已启用 · %1$s</string>
-    <string name="dsp_inactive">点选预设即可试听</string>
-    <string name="dsp_on_play">开始播放后应用</string>
-    <string name="dsp_active">调音已启用</string>
-    <string name="dsp_selected">已启用</string>
-    <string name="dsp_ready">已就绪</string>
 </resources>

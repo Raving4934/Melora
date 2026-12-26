@@ -12,13 +12,11 @@
     <string name="dsp_tone_bass">Deep bass</string>
     <string name="dsp_tone_soft">Gentle</string>
     <string name="dsp_reset">Reset</string>
-    <string name="dsp_waiting">Waiting for the selected preset</string>
-    <string name="dsp_applying">Applying…</string>
+    <string name="dsp_equalizer">Equalizer</string>
+    <string name="dsp_restore">Restore last</string>
+    <string name="dsp_back">Back to sound tuning</string>
+    <string name="dsp_flat">Flat</string>
+    <string name="dsp_exit_bit_perfect">Tuning disables bit-perfect output</string>
+    <string name="dsp_dsd_pcm">Tuning converts DSD to PCM</string>
     <string name="dsp_failed">Turn off the effect and try again</string>
-    <string name="dsp_applied_detail">On · %1$s</string>
-    <string name="dsp_inactive">Tap a preset to listen</string>
-    <string name="dsp_on_play">Applies when playback starts</string>
-    <string name="dsp_active">Tuning is on</string>
-    <string name="dsp_selected">On</string>
-    <string name="dsp_ready">Ready</string>
 </resources>
