@@ -18,10 +18,8 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.sin
 
 internal interface AudioPipeline : Closeable {
@@ -72,10 +70,7 @@ internal class PcmPipeline(
             input.encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_FLOAT ||
             (effectsEnabled && input.encoding != encoding)
         if (floating && input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
-        if (resample) {
-            if (canDecimatePcm(input.sampleRate, outputRate)) stages.add(PcmDecimator(input.sampleRate / outputRate))
-            else stages.add(PcmResampler(outputRate))
-        }
+        if (resample) stages.add(PcmResampler(input.sampleRate, outputRate))
         if (effectsEnabled) {
             // Sonic 只在变速时参与，不向它提交原生的 24/32 位整数。
             if (speed == PlaybackParameters.DEFAULT) stages.add(chain.audioProcessors.first())
@@ -205,26 +200,45 @@ internal class DsdToPcmPipeline(
     }
 }
 
-/** 仅在超高采样率被拒绝时按 2、4 或 8 倍抽取。对称 Blackman 窗低通，跨包保留左右样本。 */
+/** 同一条 Blackman 窗 sinc 流水线。2/4/8 倍抽取沿用对称长滤波器，其余按采样率比复用各相位的系数。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class PcmDecimator(private val factor: Int) : BaseAudioProcessor() {
-    private val radius = 48 * factor
-    private val weights = DoubleArray(radius) { i ->
-        val angle = PI * i / radius
-        val cutoff = 0.94 / factor
-        val sinc = if (i == 0) cutoff else sin(PI * i * cutoff) / (PI * i)
-        sinc * (0.42 + 0.5 * cos(angle) + 0.08 * cos(2 * angle))
-    }.apply {
-        val gain = 2 * sum() - first()
-        for (i in indices) this[i] /= gain
+private class PcmResampler(inputRate: Int, private val outputRate: Int) : BaseAudioProcessor() {
+    private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
+
+    private val divisor = gcd(inputRate, outputRate)
+    private val step = inputRate / divisor
+    private val phases = outputRate / divisor
+    private val symmetric = canDecimatePcm(inputRate, outputRate)
+    private val radius = if (symmetric) 48 * step else ceil(8.0 * step / phases).toInt().coerceIn(8, 64)
+    private val cutoff = 0.94 * minOf(1.0, phases.toDouble() / step)
+    private val taps = if (symmetric) radius else 2 * radius
+    // 44.1 → 48 kHz 只需 160 组。限制系数表在 512 KiB 内，互质大分母按需复用一组工作区。
+    private val cached = phases <= 65_536 / taps
+    private val kernels = Array(if (cached) phases else 1) { phase ->
+        DoubleArray(taps).also { if (cached) fillKernel(it, phase) }
     }
     private var samples = FloatArray(0)
     private var retained = 0
+    // 相对当前缓冲区的窗起点，单位为 1/phases 个输入帧。移走整帧不会改变小数相位。
+    private var next = 0L
+
+    private fun fillKernel(weights: DoubleArray, phase: Int) {
+        val shift = phase.toDouble() / phases
+        for (i in weights.indices) {
+            val d = if (symmetric) i.toDouble() else i - radius + 1 - shift
+            val angle = PI * d / radius
+            val sinc = if (d == 0.0) cutoff else sin(PI * d * cutoff) / (PI * d)
+            weights[i] = if (d == radius.toDouble()) 0.0 else sinc * (0.42 + 0.5 * cos(angle) + 0.08 * cos(2 * angle))
+        }
+        val gain = if (symmetric) 2 * weights.sum() - weights.first() else weights.sum()
+        for (i in weights.indices) weights[i] /= gain
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) =
-        AudioProcessor.AudioFormat(inputAudioFormat.sampleRate / factor, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
+        AudioProcessor.AudioFormat(outputRate, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        next = 0
         retained = radius
         samples = FloatArray(2 * radius * inputAudioFormat.channelCount)
     }
@@ -251,142 +265,38 @@ private class PcmDecimator(private val factor: Int) : BaseAudioProcessor() {
             input.position(input.limit())
         }
         retained += frames
-        // 途中只输出右侧样本已齐的帧。曲尾补零，按整段时长四舍五入一次。
-        val rounding = if (input == null) factor / 2 else factor - 1
-        val count = (retained - 2 * radius + rounding) / factor
+        // 右侧样本已齐且时长足够才输出。曲末补零只补齐滤波窗口，不计入音频时长。
+        val window = (retained - 2L * radius) * phases - next
+        val duration = if (input == null) window else window + radius * phases
+        val count = minOf((window + step - 1) / step, (duration + step / 2) / step).toInt()
         if (count <= 0) return
         val output = replaceOutputBuffer(count * outputAudioFormat.bytesPerFrame)
-        repeat(count) { frame ->
+        repeat(count) {
+            val offset = (next / phases).toInt() * channels
+            val phase = (next % phases).toInt()
+            val weights = if (cached) kernels[phase] else kernels[0].also { fillKernel(it, phase) }
             for (channel in 0 until channels) {
-                val center = (radius + frame * factor) * channels + channel
-                var sum = weights[0] * samples[center]
-                for (i in 1 until radius) {
-                    val offset = i * channels
-                    sum += weights[i] * (samples[center - offset] + samples[center + offset])
+                val first = offset + channel
+                var sum = 0.0
+                if (symmetric) {
+                    val center = first + radius * channels
+                    sum = weights[0] * samples[center]
+                    for (i in 1 until radius) {
+                        val delta = i * channels
+                        sum += weights[i] * (samples[center - delta] + samples[center + delta])
+                    }
+                } else {
+                    for (i in weights.indices) sum += weights[i] * samples[first + (i + 1) * channels]
                 }
                 output.putFloat(sum.toFloat().coerceIn(-1f, 1f))
             }
+            next += step
         }
         output.flip()
-        samples.copyInto(samples, 0, count * factor * channels, size)
-        retained -= count * factor
-    }
-}
-
-/** 任意采样率转换（Blackman 窗 sinc），用于 USB 独占 DAC 不支持源采样率时（如 22.05/24/32/44.1→48 kHz）。 */
-@androidx.annotation.OptIn(UnstableApi::class)
-private class PcmResampler(private val outputRate: Int) : BaseAudioProcessor() {
-    private var inputRate = 0
-    private var channels = 0
-    private var step = 1.0
-    private var cutoff = 0.94
-    private var radius = 16
-    private var samples = FloatArray(0)
-    private var weightBuf = DoubleArray(0)
-    private var retained = 0
-    private var phase = 0.0
-    private var totalInputFrames = 0L
-    private var totalOutputFrames = 0L
-    private var eosPadded = false
-
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) =
-        AudioProcessor.AudioFormat(outputRate, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
-
-    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        inputRate = inputAudioFormat.sampleRate
-        channels = inputAudioFormat.channelCount
-        step = inputRate.toDouble() / outputRate.toDouble()
-        cutoff = minOf(1.0, outputRate.toDouble() / inputRate.toDouble()) * 0.94
-        radius = maxOf(8, ceil(8.0 * inputRate / outputRate).toInt()).coerceAtMost(64)
-        samples = FloatArray(2 * radius * channels)
-        weightBuf = DoubleArray(2 * radius + 2)
-        retained = radius
-        phase = radius.toDouble()
-        totalInputFrames = 0L
-        totalOutputFrames = 0L
-        eosPadded = false
-    }
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!inputBuffer.hasRemaining()) return
-        val frames = inputBuffer.remaining() / inputAudioFormat.bytesPerFrame
-        val start = retained * channels
-        val size = (retained + frames) * channels
-        if (size > samples.size) samples = samples.copyOf(size + radius * channels)
-        inputBuffer.asFloatBuffer().get(samples, start, frames * channels)
-        inputBuffer.position(inputBuffer.limit())
-        retained += frames
-        totalInputFrames += frames
-        emit(Long.MAX_VALUE)
-    }
-
-    override fun onQueueEndOfStream() {
-        if (eosPadded) return
-        eosPadded = true
-        val padFrames = maxOf(radius, ceil(step).toInt() + 2)
-        val start = retained * channels
-        val size = (retained + padFrames) * channels
-        if (size > samples.size) samples = samples.copyOf(size)
-        samples.fill(0f, start, size)
-        retained += padFrames
-        val targetTotal = ((totalInputFrames.toDouble() * outputRate) / inputRate + 0.5).toLong()
-        val remaining = (targetTotal - totalOutputFrames).coerceAtLeast(0L)
-        emit(remaining)
-    }
-
-    private fun emit(maxFrames: Long) {
-        if (maxFrames <= 0L) return
-        var count = 0
-        var probe = phase
-        while (count.toLong() < maxFrames && probe + radius < retained) {
-            count++
-            probe += step
-        }
-        if (count <= 0) return
-        val output = replaceOutputBuffer(count * outputAudioFormat.bytesPerFrame)
-        val r = radius
-        val invR = 1.0 / r
-        val c = cutoff
-        val ch = channels
-        val sBuf = samples
-        val wBuf = weightBuf
-        for (f in 0 until count) {
-            val center = phase
-            val centerInt = floor(center).toInt()
-            val startK = maxOf(0, centerInt - r)
-            val endK = minOf(retained - 1, centerInt + r)
-            val taps = endK - startK + 1
-            var wSum = 0.0
-            for (t in 0 until taps) {
-                val d = (startK + t) - center
-                val x = d * invR
-                val w = if (abs(x) >= 1.0) 0.0 else {
-                    val sinc = if (abs(d) < 1e-9) c else sin(PI * d * c) / (PI * d)
-                    val angle = PI * x
-                    sinc * (0.42 + 0.5 * cos(angle) + 0.08 * cos(2.0 * angle))
-                }
-                wBuf[t] = w
-                wSum += w
-            }
-            val invWSum = if (wSum != 0.0) 1.0 / wSum else 1.0
-            for (channel in 0 until ch) {
-                var sum = 0.0
-                var idx = startK * ch + channel
-                for (t in 0 until taps) {
-                    sum += wBuf[t] * sBuf[idx]
-                    idx += ch
-                }
-                output.putFloat((sum * invWSum).toFloat().coerceIn(-1f, 1f))
-            }
-            phase += step
-            totalOutputFrames++
-        }
-        output.flip()
-        val consume = (floor(phase).toInt() - r).coerceIn(0, retained)
-        if (consume > 0) {
-            samples.copyInto(samples, 0, consume * ch, retained * ch)
-            retained -= consume
-            phase -= consume.toDouble()
-        }
+        if (input == null) return
+        val consumed = minOf(next / phases, retained.toLong()).toInt()
+        samples.copyInto(samples, 0, consumed * channels, size)
+        retained -= consumed
+        next -= consumed.toLong() * phases
     }
 }

@@ -79,6 +79,27 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun resamplingKeepsTheSamePhaseAcrossShortWritesAndRoundsTheWholeDurationOnce() {
+        val frames = 3_077
+        val samples = data(frames * 8)
+        repeat(frames) { samples.putFloat(((it * 3111 % 200) - 100) / 200f).putFloat(0f) }
+        for ((source, target) in listOf(44_100 to 48_000, 96_000 to 44_100, 44_117 to 48_000)) {
+            fun convert(chunk: Int) = render(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_FLOAT,
+                samples.apply { rewind() }, rate = source, outputRate = target, channels = 2,
+                maxWrite = if (chunk == 0) Int.MAX_VALUE else 37, chunkFrames = chunk)
+            val split = convert(37)
+            assertArrayEquals("$source → $target", convert(0).array(), split.array())
+            assertEquals((frames * target + source / 2) / source * 8, split.remaining())
+            for (frame in 0 until split.remaining() / 8) assertEquals(0f, split.getFloat(frame * 8 + 4), 0f)
+        }
+        // 192 个源帧才够一个输出帧。已有一个滤波窗口仍不足半帧时，不能提前输出。
+        for (size in listOf(65, 95, 96, 97)) {
+            val output = render(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_FLOAT,
+                data(size * 4), rate = 768_000, outputRate = 4_000, chunkFrames = 7)
+            assertEquals(if (size < 96) 0 else 4, output.remaining())
+        }
+    }
+
     @Test fun highRateTrimUsesSourceFramesBeforeDecimationAndSpeed() {
         val frames = 35_280
         fun convert(speed: Float) = render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
