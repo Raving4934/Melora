@@ -2,11 +2,33 @@ package com.leyu.melora.playback.local
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LocalSongOrderingInstrumentedTest {
+    @Test
+    fun queueIdentityFollowsTheSortedSnapshotAcrossLibraryUpdates() {
+        val songs = listOf(
+            testSong("a", "A", year = 2024),
+            testSong("b", "B", year = 2023),
+        )
+        val byName = sortLocalSongs(songs, LocalSortField.FileName, ascending = true)
+        val byYear = sortLocalSongs(songs, LocalSortField.Year, ascending = true)
+        val descending = sortLocalSongs(songs, LocalSortField.Year, ascending = false)
+        val withNewSong = sortLocalSongs(
+            songs + testSong("c", "C", year = 2025), LocalSortField.Year, ascending = true,
+        )
+
+        assertEquals(listOf("a", "b"), byName.songs.map { it.id })
+        assertEquals(listOf("b", "a"), byYear.songs.map { it.id })
+        assertEquals(listOf("a", "b"), descending.songs.map { it.id })
+        assertNotEquals(byName.queueId, byYear.queueId)
+        assertNotEquals(byYear.queueId, descending.queueId)
+        assertEquals(byYear.queueId, withNewSong.queueId)
+    }
+
     @Test
     fun exposesStableIndexLabelsAndMixedNameSections() {
         assertEquals(

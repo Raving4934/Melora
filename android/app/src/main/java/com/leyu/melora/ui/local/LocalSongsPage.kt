@@ -146,7 +146,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 
-private const val LOCAL_SONGS_QUEUE_ID = "local.songs"
+private const val LOCAL_SONGS_SHUFFLE_QUEUE_ID = "local.songs.shuffle"
 internal const val LOCAL_SEARCH_QUEUE_ID = "local.search"
 
 /** 由主导航持有，切页不重建；歌曲和索引只发布同一份后台计算结果。 */
@@ -419,7 +419,7 @@ internal fun LocalSongsListContent(
     val sections = if (filtering) emptyMap() else content?.sections.orEmpty()
     val scrollToTop = rememberFastScrollToTop(grid)
     val locateInToolbar = expanded || hasWideSongActions()
-    val queueId = if (filtering) LOCAL_SEARCH_QUEUE_ID else LOCAL_SONGS_QUEUE_ID
+    val queueId = if (filtering) LOCAL_SEARCH_QUEUE_ID else content?.queueId
     // 分组可以从右列开始。整行定位后保留用户选定的分组，滚动时再跟随首列。
     var requestedSection by remember(sections, columns) { mutableStateOf<Int?>(null) }
     if (columns > 1 && sections.isNotEmpty()) {
@@ -494,7 +494,10 @@ internal fun LocalSongsListContent(
         }
     }
     val playShuffle: () -> Unit = {
-        PlaybackController.playQueue(context, songs.shuffled().map { it.toOnlineSong() }.toUiTracks(), 0, queueId)
+        PlaybackController.playQueue(
+            context, songs.shuffled().map { it.toOnlineSong() }.toUiTracks(),
+            queueId = if (filtering) LOCAL_SEARCH_QUEUE_ID else LOCAL_SONGS_SHUFFLE_QUEUE_ID,
+        )
     }
     val twoRows = !expanded && !singleRow
     val titleHeight = if (singleRow) LocalListActionsHeight else chromeTitleHeight()

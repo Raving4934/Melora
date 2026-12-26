@@ -28,8 +28,11 @@ internal val LocalSongIndexLabels: List<String> =
 internal data class LocalSongsContent(
     val songs: List<LocalSong> = emptyList(),
     val sections: Map<String, Int> = emptyMap(),
+    private val sortField: LocalSortField = LocalSortField.FileName,
+    private val ascending: Boolean = true,
 ) {
     val songUids = songs.map(LocalSong::localUid)
+    val queueId = "local.songs.${sortField.storageValue}.${if (ascending) "asc" else "desc"}"
 }
 
 /*
@@ -67,7 +70,11 @@ internal fun sortLocalSongs(
         LocalSortField.ModifiedAt -> songs.sortedWith(compareBy { it.modifiedAt })
         LocalSortField.AddedAt -> songs.sortedWith(compareBy { it.addedAt })
     }
-    return LocalSongsContent(if (ascending) ordered else ordered.asReversed())
+    return LocalSongsContent(
+        if (ascending) ordered else ordered.asReversed(),
+        sortField = field,
+        ascending = ascending,
+    )
 }
 
 private data class LocalTextSortEntry(
@@ -108,7 +115,7 @@ private fun sortLocalSongsByName(
         sections.putIfAbsent(LocalSongIndexLabels[entry.sectionRank], index)
         entry.song
     }
-    return LocalSongsContent(sorted, sections)
+    return LocalSongsContent(sorted, sections, field, ascending)
 }
 
 private fun localSongSectionRank(value: String): Int {
