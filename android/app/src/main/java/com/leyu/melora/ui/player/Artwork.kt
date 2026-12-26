@@ -392,9 +392,12 @@ internal fun rememberPlayerArtwork(
     motionEnabled: Boolean,
     darkness: () -> Float,
     recordChange: VinylRecordChange? = null,
+    onLoadFailure: suspend (String) -> Unit = {},
 ): PlayerArtwork {
     val context = LocalContext.current
     val currentDarkness by rememberUpdatedState(darkness)
+    val onFailed by rememberUpdatedState(onLoadFailure)
+    val retryAllowed by rememberUpdatedState(retryOnError)
     val artwork = remember { PlayerArtwork { currentDarkness() } }
     val source = url?.takeIf(::isLoadableArtworkUri)
     val request = remember(context, source, sizePx) {
@@ -413,6 +416,7 @@ internal fun rememberPlayerArtwork(
         val loader = SingletonImageLoader.get(context)
         val loaded = loader.execute(request) as? SuccessResult
         result.value = ArtworkResult(loaded?.image)
+        if (loaded == null && (!retryAllowed || retryDelay == null)) onFailed(request.data.toString())
         if (loaded != null && CoverRefresh.shared.refreshIfStale(loader, loaded, CoverKind.Song)) {
             val fresh = loader.execute(request) as? SuccessResult ?: return@LaunchedEffect
             result.value = ArtworkResult(fresh.image)

@@ -977,29 +977,30 @@ object SourceResolver {
         }
     }
 
-    /** 列表封面快速通道：内置目录模块优先（HTTP 直取），脚本兜底。 */
-    suspend fun picFast(context: Context, song: OnlineSong): String? {
+    /** 目录与内置查图优先。失败的地址从查询资料和候选结果中一并排除。 */
+    internal suspend fun picFast(context: Context, song: OnlineSong, excludedUrls: Set<String>): String? {
         val base = localAsOnline(context, song) ?: return null
-        base.img?.let { return it }
-        OnlineRepository.pic(context, base.source, base, timeoutMs = 8_000, background = true)?.let { return it }
-        return picFromScripts(context, base, 8_000)
+        val advertised = base.img
+        if (advertised != null && advertised !in excludedUrls) return advertised
+        val query = if (advertised == null) base else OnlineSong(JSONObject(base.raw.toString()).apply { remove("img") })
+
+        fun String?.available(): String? = this?.takeIf { it !in excludedUrls && it.isRemoteCover() }
+
+        OnlineRepository.pic(context, query.source, query, timeoutMs = 8_000, background = true).available()?.let { return it }
+        val scripts = LxScriptPool.scriptsFor(context, query.source, "pic", ScriptScope.ENABLED)
+        val info = JSONObject().put("musicInfo", query.raw)
+        for ((script, _) in scripts) {
+            val data = attempt { LxScriptPool.resolve(context, script.id, query.source, "pic", info, 8_000) }
+            val url = when (data) {
+                is String -> data
+                is JSONObject -> data.optString("url")
+                else -> null
+            }
+            url.available()?.let { return it }
+        }
+        return null
     }
 
-    private suspend fun picFromScripts(context: Context, song: OnlineSong, timeoutMs: Long): String? =
-        attempt {
-            val scripts = LxScriptPool.scriptsFor(context, song.source, "pic", ScriptScope.ENABLED)
-            for ((script, _) in scripts) {
-                val info = JSONObject().put("musicInfo", song.raw)
-                val data = LxScriptPool.resolve(context, script.id, song.source, "pic", info, timeoutMs)
-                val url = when (data) {
-                    is String -> data
-                    is JSONObject -> data.optString("url")
-                    else -> null
-                }
-                if (!url.isNullOrBlank() && url.startsWith("http")) return@attempt url
-            }
-            null
-        }
 }
 
 internal class SingleFlight<K : Any, V : Any>(

@@ -12,7 +12,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -40,6 +42,97 @@ class CoverLoaderTest {
         } finally {
             CoverLoader.clear()
         }
+    }
+
+    @Test fun advertisedCoverFailureSharesOneReplacementWithBothWaitingConsumers() = runBlocking {
+        val advertised = "https://example.com/old.jpg"
+        val replacement = "https://example.com/new.jpg"
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "expired-cover").put("img", advertised))
+        val observations = mutableListOf<String?>()
+        val observing = CompletableDeferred<Unit>()
+        val row = async(start = CoroutineStart.UNDISPATCHED) {
+            CoverLoader.observe(song) { error("有效目录封面不需要额外请求") }.take(2).collect {
+                observations += it
+                observing.complete(Unit)
+            }
+        }
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        try {
+            withTimeout(5_000) {
+                observing.await()
+                assertEquals(advertised, CoverLoader.cachedUrl(song))
+                val player = async {
+                    CoverLoader.recover(song, advertised) { rejected ->
+                        assertEquals(setOf(advertised), rejected)
+                        started.complete(Unit)
+                        release.await()
+                        replacement
+                    }
+                }
+                started.await()
+                val duplicate = async(start = CoroutineStart.UNDISPATCHED) {
+                    CoverLoader.recover(song, advertised) { error("列表和播放器应合并查图") }
+                }
+                release.complete(Unit)
+                assertEquals(replacement, player.await())
+                assertEquals(replacement, duplicate.await())
+                row.await()
+                assertEquals(listOf(advertised, replacement), observations)
+                assertEquals(replacement, CoverLoader.cachedUrl(song))
+                assertEquals(replacement, CoverLoader.recover(song, advertised) { error("迟到的旧地址失败不能清掉新封面") })
+                val newerCatalog = OnlineSong(JSONObject(song.raw.toString()).put("img", "https://example.com/latest.jpg"))
+                assertEquals(newerCatalog.img, CoverLoader.cachedUrl(newerCatalog))
+                val newerRow = async(start = CoroutineStart.UNDISPATCHED) {
+                    CoverLoader.observe(newerCatalog) { error("新目录封面不应触发解析") }.drop(1).first()
+                }
+                assertEquals(replacement, CoverLoader.recover(newerCatalog, checkNotNull(newerCatalog.img)) {
+                    error("已有可用替换地址时无需重查")
+                })
+                assertEquals(replacement, newerRow.await())
+            }
+        } finally {
+            release.complete(Unit)
+            row.cancelAndJoin()
+            CoverLoader.clear()
+        }
+    }
+
+    @Test fun rejectedAddressCannotWinRevalidationOrLoopAfterAnEmptyRetry() = runBlocking {
+        val url = "https://example.com/expired.jpg"
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "failed-cover").put("img", url))
+        var attempts = 0
+        try {
+            assertNull(CoverLoader.recover(song, url) { rejected ->
+                attempts++
+                assertTrue(url in rejected)
+                url
+            })
+            assertEquals(2, attempts)
+            assertNull(CoverLoader.cachedUrl(song))
+            assertNull(CoverLoader.recover(song, url) { error("失败冷却应阻止重复解析") })
+            assertNull(CoverLoader.observe(song) { error("新订阅不能捡回坏图") }.first())
+        } finally {
+            CoverLoader.clear()
+        }
+    }
+
+    @Test fun addressFailureCooldownExpiresWithoutPermanentlyDisablingTheOriginal() {
+        var now = 10L
+        val cache = CoverAddressCache(4, 60_000L, nowMs = { now })
+        cache.put("song", "original")
+        cache.reject("song", "original")
+        assertNull(cache.peek("song"))
+        assertTrue(cache.needsRefresh("song", forList = true))
+        cache.put("song", "replacement")
+        now += 60_000
+        assertTrue(cache.needsRefresh("song", forList = true))
+        assertEquals("replacement", cache.peek("song", "original"))
+        cache.reject("song", "replacement")
+        assertFalse(cache.needsRefresh("song", forList = false))
+        now += 15_000
+        assertTrue(cache.rejectedUrls("song").isEmpty())
+        assertEquals("replacement", cache.peek("song"))
     }
 
     @Test fun listMissExpiresAndDoesNotBlockExplicitRequestsOrHideStaleCover() {

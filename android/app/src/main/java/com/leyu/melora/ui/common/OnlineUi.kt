@@ -138,6 +138,7 @@ fun SongArtwork(
     cornerRadius: Int = 10,
     crossfade: Boolean = true,
     kind: CoverKind = CoverKind.Song,
+    onError: () -> Unit = {},
 ) {
     if (url.isNullOrBlank() || !isLoadableArtworkUri(url)) {
         val shape = if (cornerRadius >= 500) CircleShape else RoundedCornerShape(cornerRadius.dp)
@@ -167,7 +168,7 @@ fun SongArtwork(
     } else {
         Modifier
     }
-    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade)
+    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade, onError = onError)
 }
 
 /** 第一次命中仍直接绘制。后台已验证替换时，旧图留到新图解码后再释放。 */
@@ -239,10 +240,8 @@ internal fun rememberLocalSongArtwork(song: LocalSong?, playbackCover: String?):
 @Composable
 fun rememberOnlineSongCover(song: OnlineSong?, enabled: Boolean): String? {
     if (song == null || !enabled) return null
-    // 目录已给封面时 observe 也只返回常量 flow；不为每行创建一次性生命周期订阅。
-    song.img?.let { return it }
     val context = LocalContext.current
-    return key(song.audioUid) {
+    return key(song.audioUid, song.img) {
         val cover by remember(context) { CoverLoader.observe(context, song) }
             .collectAsStateWithLifecycle(initialValue = CoverLoader.cachedUrl(song))
         cover
@@ -412,7 +411,15 @@ fun OnlineSongRow(
         }
         // 关闭单曲封面时整个封面位移除，文字左移，左边缘与表头严格对齐
         if (showArt) {
-            SongArtwork(artwork, Modifier.size(if (libraryRow || leadingIndex != null) 48.dp else 42.dp), cornerRadius = 10)
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            SongArtwork(artwork, Modifier.size(if (libraryRow || leadingIndex != null) 48.dp else 42.dp), cornerRadius = 10,
+                onError = {
+                    if (artwork != null && song.source != LocalSong.SOURCE) scope.launch {
+                        CoverLoader.recover(context, song, artwork)
+                    }
+                },
+            )
             Spacer(Modifier.width(12.dp))
         }
         val metadata: @Composable RowScope.(Boolean) -> Unit = { albumColumn ->

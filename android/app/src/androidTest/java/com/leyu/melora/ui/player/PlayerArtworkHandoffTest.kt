@@ -37,8 +37,11 @@ import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.ui.theme.MeloraAppearance
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -373,7 +376,8 @@ class PlayerArtworkHandoffTest {
     }
 
     @Test fun missingArtworkAndExhaustedRetriesUseThePlaceholder() {
-        show(initial = Track("missing", null))
+        val failedUrl = AtomicReference<String?>()
+        show(initial = Track("missing", null), onLoadFailure = { failedUrl.set(it) })
         val placeholder = label()
 
         select("first", first.url)
@@ -388,7 +392,13 @@ class PlayerArtworkHandoffTest {
         // 旧图先退出，当前曲目的两次重试仍会照常执行。
         collectUntil { near(it, placeholder) }
         assertTrue(next.requests.get() < 3)
+        assertNull(failedUrl.get())
         awaitRequests(next, count = 3)
+        compose.waitUntil(5_000) {
+            compose.mainClock.advanceTimeByFrame()
+            failedUrl.get() != null
+        }
+        assertEquals(next.url, failedUrl.get())
         assertColor(placeholder, label())
 
         select("first", first.url)
@@ -413,7 +423,11 @@ class PlayerArtworkHandoffTest {
         awaitRequests(next, count = 3)
     }
 
-    private fun show(initial: Track = track.value, style: PlayerCoverStyle = PlayerCoverStyle.Vinyl) {
+    private fun show(
+        initial: Track = track.value,
+        style: PlayerCoverStyle = PlayerCoverStyle.Vinyl,
+        onLoadFailure: suspend (String) -> Unit = {},
+    ) {
         track.value = initial
         mounted.value = true
         compose.setContent {
@@ -426,7 +440,7 @@ class PlayerArtworkHandoffTest {
                     requested.artwork, requested.uid,
                     sizePx = with(LocalDensity.current) { 176.dp.roundToPx() },
                     retryOnError = retriesEnabled.value, motionEnabled = true,
-                    darkness = { 0f }, recordChange = record,
+                    darkness = { 0f }, recordChange = record, onLoadFailure = onLoadFailure,
                 )
                 NowPlayingArtwork(
                     artwork, style,

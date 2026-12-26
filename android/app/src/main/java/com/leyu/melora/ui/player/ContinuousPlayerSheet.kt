@@ -84,6 +84,8 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.enumNameSaver
@@ -294,6 +296,11 @@ internal fun ContinuousPlayerSheet(
                 }
             },
             recordChange = recordChange,
+            onLoadFailure = { failedUrl ->
+                if (track.isOnline && track.source != LocalSong.SOURCE && track.artwork == failedUrl) {
+                    PlaybackController.resolveAndUpdateArtwork(track) { song -> CoverLoader.recover(context, song, failedUrl) }
+                }
+            },
         )
 
         // 直接拖动与内层分页传来的拖动共用判定和收尾。直接拖动已持有滚动锁，不能再次申请。

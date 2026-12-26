@@ -27,15 +27,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.LinkedHashMap
 
-/** 列表封面懒加载：为目录接口未携带封面的歌曲（如酷我/酷狗搜索）按需补齐图片地址。 */
+/** 按曲目共享封面地址，按需补齐缺图或替换读取失败的网络地址。 */
 object CoverLoader {
     private const val MAX_CONCURRENT_REQUESTS = 2
     private const val MAX_ATTEMPTS = 2
@@ -59,30 +59,48 @@ object CoverLoader {
     /** 行退出组合或页面停止收集时一起取消，仍有播放/下载等待者的任务由 SingleFlight 保留。 */
     fun observe(context: Context, song: OnlineSong): Flow<String?> {
         val app = context.applicationContext
-        return observe(song) { SourceResolver.picFast(app, song) }
+        return observe(song) { rejected -> SourceResolver.picFast(app, song, rejected) }
     }
 
-    internal fun observe(song: OnlineSong, lookup: suspend () -> String?): Flow<String?> {
-        song.img?.let { return flowOf(it) }
+    internal fun observe(song: OnlineSong, lookup: suspend (Set<String>) -> String?): Flow<String?> = flow {
         val uid = song.audioUid
-        return flow {
-            coroutineScope {
+        val advertised = song.img
+        coroutineScope {
+            if (advertised == null || advertised in resolved.rejectedUrls(uid)) {
                 launch { resolveAddress(uid, forList = true, lookup) }
-                emitAll(resolved.observe(uid))
             }
+            emitAll(resolved.observe(uid, advertised).distinctUntilChanged())
         }
     }
 
-    fun cachedUrl(song: OnlineSong): String? = song.img ?: resolved.peek(song.audioUid)
+    fun cachedUrl(song: OnlineSong): String? = resolved.peek(song.audioUid, song.img)
 
-    /** 主动播放、下载、编辑可以绕过列表失败冷却。 */
+    /** 主动播放、下载、编辑可以绕过列表地址缺失冷却。 */
     suspend fun resolve(context: Context, song: OnlineSong): String? {
-        song.img?.let { return it }
+        if (song.img != null) cachedUrl(song)?.let { return it }
         val app = context.applicationContext
-        return resolveAddress(song.audioUid, forList = false) { SourceResolver.picFast(app, song) }
+        return resolveAddress(song.audioUid, forList = false) { rejected -> SourceResolver.picFast(app, song, rejected) }
     }
 
-    internal suspend fun resolveAddress(uid: String, forList: Boolean, lookup: suspend () -> String?): String? {
+    /** 仅在图片读取或解码失败后重查。各画面共用候选，已经失败的地址不会立即被重新选入。 */
+    internal suspend fun recover(context: Context, song: OnlineSong, failedUrl: String): String? {
+        val app = context.applicationContext
+        return recover(song, failedUrl) { rejected -> SourceResolver.picFast(app, song, rejected) }
+    }
+
+    internal suspend fun recover(
+        song: OnlineSong,
+        failedUrl: String,
+        lookup: suspend (Set<String>) -> String?,
+    ): String? {
+        if (!failedUrl.isRemoteCover()) return null
+        currentCoroutineContext().ensureActive()
+        val uid = song.audioUid
+        resolved.reject(uid, failedUrl)
+        return resolveAddress(uid, forList = true, lookup)
+    }
+
+    internal suspend fun resolveAddress(uid: String, forList: Boolean, lookup: suspend (Set<String>) -> String?): String? {
         currentCoroutineContext().ensureActive()
         val generation = inFlight.currentGeneration()
         return try {
@@ -90,20 +108,20 @@ object CoverLoader {
                 if (resolved.needsRefresh(uid, forList)) null else Resolution(resolved.peek(uid))
             }) {
                 val url = retryNullable(MAX_ATTEMPTS, RETRY_DELAY_MS) {
-                    // 重试间隔释放名额，避免两张坏图挡住后面的整屏封面。
                     requestGate.withPermit {
                         currentCoroutineContext().ensureActive()
-                        lookup()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        lookup(resolved.rejectedUrls(uid))?.takeIf { it.isRemoteCover() && it !in resolved.rejectedUrls(uid) }
                     }
                 }
                 val coroutine = currentCoroutineContext()
                 synchronized(cacheLock) {
                     coroutine.ensureActive()
+                    val current = url?.takeUnless(resolved.rejectedUrls(uid)::contains)
                     if (inFlight.currentGeneration() == generation) {
-                        if (url != null) resolved.put(uid, url) else resolved.recordMiss(uid)
+                        if (current != null) resolved.put(uid, current) else resolved.recordMiss(uid)
                     }
+                    Resolution(current)
                 }
-                Resolution(url)
             }.url ?: resolved.peek(uid)
         } catch (_: FlightFencedException) {
             currentCoroutineContext().ensureActive()
@@ -160,6 +178,8 @@ object CoverLoader {
     }
 }
 
+internal fun String.isRemoteCover() = startsWith("http://") || startsWith("https://")
+
 /**
  * 封面地址的进程内有界缓存。
  *
@@ -173,10 +193,13 @@ internal class CoverAddressCache(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val lock: Any = Any(),
 ) {
+    private data class Address(val url: String? = null, val rejected: Set<String> = emptySet())
+
     private class Entry {
-        val state = MutableStateFlow<String?>(null)
+        val state = MutableStateFlow(Address())
         var expiresAtMs = 0L
         var retryAfterMs = 0L
+        var failureExpiresAtMs = 0L
         var activeSubscribers = 0
         var invalidatedByClear = false
     }
@@ -188,22 +211,51 @@ internal class CoverAddressCache(
         require(valueTtlMs > 0) { "valueTtlMs must be positive" }
     }
 
-    fun peek(uid: String): String? = synchronized(lock) {
-        val entry = entries[uid] ?: return@synchronized null
-        entry.state.value?.takeUnless { entry.invalidatedByClear }
+    fun peek(uid: String, advertised: String? = null): String? = synchronized(lock) {
+        val entry = entries[uid] ?: return@synchronized advertised
+        val rejected = entry.rejectedUrls(nowMs())
+        advertised?.takeUnless(rejected::contains)
+            ?: entry.state.value.url?.takeUnless { entry.invalidatedByClear || it in rejected }
+    }
+
+    fun rejectedUrls(uid: String): Set<String> = synchronized(lock) { entries[uid]?.rejectedUrls(nowMs()).orEmpty() }
+
+    fun reject(uid: String, url: String) = synchronized(lock) {
+        val entry = entries.getOrPut(uid) { Entry() }
+        val now = nowMs()
+        val rejected = entry.rejectedUrls(now)
+        if (url !in rejected) {
+            if (rejected.isEmpty()) entry.retryAfterMs = 0L
+            entry.failureExpiresAtMs = now + RETRY_COOLDOWN_MS
+            val recent = if (rejected.size == MAX_FAILED_ADDRESSES) rejected - rejected.first() else rejected
+            entry.state.value = entry.state.value.copy(rejected = recent + url)
+        }
+        trimLocked()
+    }
+
+    private fun Entry.rejectedUrls(now: Long): Set<String> {
+        val address = state.value
+        // 已有替换地址可用时，继续排除失败的目录地址。
+        if (address.rejected.isNotEmpty() && failureExpiresAtMs <= now && (address.url == null || address.url in address.rejected)) {
+            state.value = address.copy(rejected = emptySet())
+        }
+        return state.value.rejected
     }
 
     fun needsRefresh(uid: String, forList: Boolean = false): Boolean = synchronized(lock) {
         val entry = entries[uid] ?: return@synchronized true
         val now = nowMs()
-        if (forList && entry.retryAfterMs > now) return@synchronized false
-        entry.invalidatedByClear || entry.state.value == null || entry.expiresAtMs <= now
+        val rejected = entry.rejectedUrls(now)
+        val coolingDown = entry.retryAfterMs > now && (forList || rejected.isNotEmpty())
+        if (coolingDown || rejected.size >= MAX_FAILED_ADDRESSES) return@synchronized false
+        val url = entry.state.value.url
+        entry.invalidatedByClear || url == null || url in rejected || entry.expiresAtMs <= now
     }
 
-    /** 仅对已用尽重试的补图请求冷却 15 秒，旧地址仍可展示。 */
+    /** 仅对已用尽重试的补图请求冷却，已有画面继续展示。 */
     fun recordMiss(uid: String) = synchronized(lock) {
         val entry = entries.getOrPut(uid) { Entry() }
-        entry.retryAfterMs = nowMs() + 15_000L
+        entry.retryAfterMs = nowMs() + RETRY_COOLDOWN_MS
         trimLocked()
     }
 
@@ -211,7 +263,7 @@ internal class CoverAddressCache(
         val entry = entries[uid] ?: Entry().also { entries[uid] = it }
         // 新一代结果回写同一个活动 StateFlow，恢复当前画面的实时更新。
         entry.invalidatedByClear = false
-        entry.state.value = url
+        entry.state.value = entry.state.value.copy(url = url)
         entry.retryAfterMs = 0L
         entry.expiresAtMs = nowMs() + valueTtlMs
         trimLocked()
@@ -225,9 +277,10 @@ internal class CoverAddressCache(
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next().value
-            entry.state.value = null
+            entry.state.value = Address()
             entry.expiresAtMs = 0L
             entry.retryAfterMs = 0L
+            entry.failureExpiresAtMs = 0L
             entry.invalidatedByClear = true
             if (entry.activeSubscribers == 0) iterator.remove()
         }
@@ -236,17 +289,19 @@ internal class CoverAddressCache(
     internal val size: Int
         get() = synchronized(lock) { entries.size }
 
-    fun observe(uid: String): Flow<String?> = flow {
+    fun observe(uid: String, advertised: String? = null): Flow<String?> = flow {
         val (entry, initial) = synchronized(lock) {
             val current = entries[uid] ?: Entry().also { entries[uid] = it }
             current.activeSubscribers++
             trimLocked()
-            current to current.state.value
+            current to peek(uid, advertised)
         }
         try {
             // 首次值是订阅建立时的 UI 快照；后续过滤 null，clear 只会让缓存失效，不会让已有画面闪空。
             emit(initial)
-            emitAll(entry.state.filterNotNull())
+            emitAll(entry.state.mapNotNull { (url, rejected) ->
+                url?.let { advertised?.takeUnless(rejected::contains) ?: it.takeUnless(rejected::contains) }
+            })
         } finally {
             synchronized(lock) {
                 if (entry.activeSubscribers > 0) entry.activeSubscribers--
@@ -265,6 +320,11 @@ internal class CoverAddressCache(
             val victim = entries.entries.firstOrNull { it.value.activeSubscribers == 0 } ?: return
             entries.remove(victim.key)
         }
+    }
+
+    private companion object {
+        const val RETRY_COOLDOWN_MS = 15_000L
+        const val MAX_FAILED_ADDRESSES = 2
     }
 }
 
