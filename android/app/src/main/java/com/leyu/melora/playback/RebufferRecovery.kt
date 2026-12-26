@@ -5,7 +5,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.datasource.HttpDataSource
 
 /** 只观察已经出声后的重缓冲；不测速、不参与首播，不把暂停/拖动进度算作慢源。 */
 internal class RebufferRecovery {
@@ -151,10 +150,6 @@ internal fun PlaybackException.isOutputFailure() =
 
 internal fun PlaybackException.rejectsAudioFile() =
     errorCode == ERROR_CODE_AUDIO_PREVIEW || errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
-
-internal fun PlaybackException.expiredPlaybackUrl(): String? =
-    generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-        .firstOrNull(HttpDataSource.InvalidResponseCodeException::indicatesExpiredPlaybackUrl)?.dataSpec?.uri?.toString()
 
 /** 时间线窗口区分相同曲目的不同队列位置；展示元数据不参与播放身份。 */
 internal class PlaybackWindow(val uid: Any, val item: MediaItem) {

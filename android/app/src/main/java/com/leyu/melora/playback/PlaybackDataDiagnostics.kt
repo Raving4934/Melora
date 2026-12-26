@@ -5,6 +5,7 @@ package com.leyu.melora.playback
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
@@ -176,5 +177,11 @@ private fun playbackDiagnosticToken(value: String?): String = value
     ?.takeIf { it.length in 1..96 && it.all { char -> char.isLetterOrDigit() || char in "_-." } }
     ?: playbackDiagnosticId(value)
 
-internal fun HttpDataSource.InvalidResponseCodeException.indicatesExpiredPlaybackUrl(): Boolean =
-    responseCode == 401 || responseCode == 403 || responseCode == 404 || responseCode == 410
+internal fun PlaybackException.expiredPlaybackUrl(): String? =
+    generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull(HttpDataSource.InvalidResponseCodeException::indicatesExpiredPlaybackUrl)?.dataSpec?.uri?.toString()
+
+private fun HttpDataSource.InvalidResponseCodeException.indicatesExpiredPlaybackUrl() = when (responseCode) {
+    401, 403, 404, 410 -> true
+    else -> false
+}

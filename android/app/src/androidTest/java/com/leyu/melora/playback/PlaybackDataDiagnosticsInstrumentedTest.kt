@@ -2,8 +2,10 @@ package com.leyu.melora.playback
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.IOException
@@ -68,6 +70,29 @@ class PlaybackDataDiagnosticsInstrumentedTest {
         assertTrue(close.contains("networkBytes=4 "))
         assertTrue(close.contains("readBytes=7 "))
         assertTrue(messages.none { "https://" in it || "secret-token" in it || "cache-file.exo" in it })
+    }
+
+    @Test fun openAndWrappedPlayerErrorsAgreeOnWhichLinksCanExpire() {
+        val request = DataSpec.Builder().setUri("https://cdn.example/audio?token=fixture").build()
+        val expiredCodes = setOf(401, 403, 404, 410)
+        for (code in expiredCodes + listOf(416, 429, 503)) {
+            val error = HttpDataSource.InvalidResponseCodeException(code, null, null, emptyMap(), request, byteArrayOf())
+            val source = FixtureSource(failure = error, failOpen = true)
+            var refreshes = 0
+            val diagnostics = PlaybackDataDiagnostics(source, report = {}, refresh = { refreshes++; false })
+            try {
+                diagnostics.open(request)
+                fail("HTTP $code")
+            } catch (actual: IOException) {
+                assertSame(error, actual)
+            } finally {
+                diagnostics.close()
+            }
+            val wrapped = PlaybackException("HTTP", IOException(error), PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+            val expired = code in expiredCodes
+            assertEquals("HTTP $code", if (expired) 1 else 0, refreshes)
+            assertEquals("HTTP $code", if (expired) request.uri.toString() else null, wrapped.expiredPlaybackUrl())
+        }
     }
 
     @Test fun loadErrorsKeepOriginalExceptionAndDoNotExposeItsMessage() {
