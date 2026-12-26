@@ -146,12 +146,14 @@ class BackupRoundTripTest {
         assertEquals(saved.id, library.getJSONArray("playlists").getJSONObject(0).getString("id"))
     }
 
+    private fun chapter(id: String, book: String = "backup-book", interval: String? = "01:00") =
+        OnlineSong(JSONObject().put("source", "kw").put("songmid", id).put("name", id)
+            .put("albumId", book).put("interval", interval).put("isBookChapter", true))
+
     @Test
     fun fullBackupRestoresEarlierChaptersAndLegacyBackupKeepsExistingPoints() = runBlocking<Unit> {
-        fun chapter(id: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id)
-            .put("name", id).put("albumId", "backup-book").put("isBookChapter", true))
-        val first = chapter("first")
-        val current = chapter("current")
+        val first = chapter("first", interval = null)
+        val current = chapter("current", interval = null)
         val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
         BookListeningProgress.persist(prefs, first, 60_000L, 60_000L, completed = true)
         BookListeningProgress.persist(prefs, current, 31_000L, 60_000L, completed = false)
@@ -1026,21 +1028,23 @@ class BackupRoundTripTest {
 
     @Test
     fun playbackCheckpointReturnsWhileRecoveryCommitWaitsAndSavesAfterward() = runBlocking<Unit> {
+        val chapter = chapter("recovery-checkpoint", interval = "10:00")
+        val track = UiTrack.fromOnline(chapter)
         val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
-        assertTrue(prefs.edit().putLong(PROGRESS_FIXTURE_UID, 8_000L).commit())
+        assertTrue(prefs.edit().putLong(chapter.uid, 8_000L).commit())
         BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.PROGRESS))
-        assertTrue(prefs.edit().putLong(PROGRESS_FIXTURE_UID, 11_000L).commit())
+        assertTrue(prefs.edit().putLong(chapter.uid, 11_000L).commit())
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
             when (method.name) {
                 "addListener", "removeListener" -> null
-                "getCurrentMediaItem" -> MediaItem.Builder().setMediaId(PROGRESS_FIXTURE_UID).build()
+                "getCurrentMediaItem" -> MediaItem.Builder().setMediaId(track.audioUid).build()
                 "getCurrentPosition" -> 20_000L
                 "getDuration" -> 600_000L
                 "getPlaybackState" -> Player.STATE_READY
                 else -> error(method.name)
             }
         } as Player
-        val progress = withContext(Dispatchers.Main) { PlaybackProgress(player, prefs, { null }, { true }) }
+        val progress = withContext(Dispatchers.Main) { PlaybackProgress(player, prefs, { track }, { true }) }
         val committing = CountDownLatch(1)
         val releaseCommit = CountDownLatch(1)
         context.commitAction = { name ->
@@ -1054,15 +1058,15 @@ class BackupRoundTripTest {
             assertTrue(committing.await(5, TimeUnit.SECONDS))
             val checkpoint = async(Dispatchers.Main) { progress.checkpoint() }
             assertTrue(withTimeoutOrNull(3_000L) { checkpoint.await(); true } == true)
-            assertEquals(11_000L, prefs.getLong(PROGRESS_FIXTURE_UID, 0L))
+            assertEquals(11_000L, prefs.getLong(chapter.uid, 0L))
         } finally {
             releaseCommit.countDown()
         }
         recovery.await()
         context.commitAction = null
-        assertEquals(8_000L, prefs.getLong(PROGRESS_FIXTURE_UID, 0L))
+        assertEquals(8_000L, prefs.getLong(chapter.uid, 0L))
         withContext(Dispatchers.Main) { progress.close() }
-        assertEquals(20_000L, prefs.getLong(PROGRESS_FIXTURE_UID, 0L))
+        assertEquals(20_000L, prefs.getLong(chapter.uid, 0L))
     }
 
     @Test
@@ -1150,8 +1154,6 @@ class BackupRoundTripTest {
 
     private suspend fun finishChapterDuringSync(remoteBookIsPlaying: Boolean) = coroutineScope {
         val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
-        fun chapter(id: String, book: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id)
-            .put("name", id).put("albumId", book).put("interval", "01:00").put("isBookChapter", true))
         val suffix = remoteBookIsPlaying.toString()
         val current = chapter("playing-$suffix", "current-book-$suffix")
         val remote = if (remoteBookIsPlaying) current else chapter("incoming-sync", "another-book")
@@ -1207,8 +1209,6 @@ class BackupRoundTripTest {
 
     private suspend fun finishChapterDuringRestore(restoreProgress: Boolean) = coroutineScope {
         val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
-        fun chapter(id: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id)
-            .put("name", id).put("albumId", "backup-book").put("interval", "01:00").put("isBookChapter", true))
         val first = chapter("first-before-restore")
         val next = chapter("next-after-restore")
         val firstItem = MediaItem.Builder().setMediaId(first.audioUid).build()
@@ -1293,7 +1293,7 @@ class BackupRoundTripTest {
         val scripts = context.getSharedPreferences(LxScriptStore.PREFS, Context.MODE_PRIVATE).all
         val progress = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE).all
         assertEquals(true, settings[MeloraSettings.KEY_SHOW_EXIT])
-        assertFalse(MeloraSettings.showExitButton.value)
+        assertTrue("导入未提交时应保留原运行态", MeloraSettings.showExitButton.value)
         assertEquals(false, context.persistedPreferenceValues(MeloraSettings.PREFS)[MeloraSettings.KEY_SHOW_EXIT])
         assertTrue(scripts.containsKey("new.js"))
         assertFalse(context.persistedPreferenceValues(LxScriptStore.PREFS).containsKey("new.js"))
