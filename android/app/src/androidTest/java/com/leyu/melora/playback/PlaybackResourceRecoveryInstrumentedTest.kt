@@ -620,6 +620,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
             putShort(2); putShort(16); put("data".toByteArray()); putInt(capacity() - 44)
         }.array()
         fun newSource() = object : DataSource {
+            private val period = TrackRegistry.createPeriodId()
             private var position = 0
             private var uri: Uri? = null
             private var wav = fullWav
@@ -633,9 +634,10 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     val cachedClip = preview && !SourceResolver.isRejected(previewId)
                     wav = if (cachedClip) previewWav else fullWav
                     val resourceId = if (cachedClip) previewId else "lx:fixture:$resource"
-                    TrackRegistry.slot(uid, dataSpec.uri)?.publish(
-                        TrackRegistry.Resolution("320k", resourceId, fromCompleteCache = cachedClip),
-                    )
+                    TrackRegistry.slot(uid, dataSpec.uri)?.let {
+                        it.beginPeriod(period)
+                        it.publish(period, TrackRegistry.Resolution("320k", resourceId, fromCompleteCache = cachedClip))
+                    }
                     if (attempt < failures) {
                         entered.countDown()
                         check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }

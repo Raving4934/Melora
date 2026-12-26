@@ -1,11 +1,14 @@
 package com.leyu.melora.playback
 
 import com.leyu.melora.playback.sdk.OnlineSong
+import java.io.InterruptedIOException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -23,7 +26,7 @@ class TrackRegistryTest {
             .put("isBookChapter", true).put("name", "章节")))
         TrackRegistry.registerAll(listOf(music, chapter))
         val chapterSlot = slot(chapter.audioUid)
-        chapterSlot.publish(TrackRegistry.Resolution("128k", "lx:chapter"))
+        chapterSlot.publish(chapterSlot.startPeriod(), TrackRegistry.Resolution("128k", "lx:chapter"))
         assertSame(music, TrackRegistry.get(music.audioUid))
         assertSame(chapter, TrackRegistry.get(chapter.audioUid))
         assertNull(slot(music.audioUid).resolution)
@@ -37,7 +40,8 @@ class TrackRegistryTest {
         TrackRegistry.register(UiTrack.fromOnline(original))
 
         // 解析完成只发布音质/解析器身份，不应替换用户歌曲快照。
-        slot(original.uid).publish(TrackRegistry.Resolution("320k", "lx:script:stream"))
+        val slot = slot(original.uid)
+        slot.publish(slot.startPeriod(), TrackRegistry.Resolution("320k", "lx:script:stream"))
 
         assertOriginalIdentity(original)
     }
@@ -68,9 +72,10 @@ class TrackRegistryTest {
         val original = onlineSong("wy", "original", "Original", null)
         TrackRegistry.register(UiTrack.fromOnline(original))
         val slot = slot(original.uid)
-        slot.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
+        val period = slot.startPeriod()
+        slot.publish(period, TrackRegistry.Resolution("320k", "lx:script:old"))
         val cachedKey = audioResourceKey(original.uid, "flac", "kw_123", "fixture:flac:file")
-        slot.publish(TrackRegistry.Resolution("flac", audioResourceId(cachedKey)))
+        slot.publish(period, TrackRegistry.Resolution("flac", audioResourceId(cachedKey)))
         assertEquals(TrackRegistry.Resolution("flac", "fixture:flac:file"), slot.resolution)
         assertOriginalIdentity(original)
     }
@@ -78,8 +83,9 @@ class TrackRegistryTest {
     @Test
     fun legacyCacheDoesNotInheritPreviousResolver() {
         val slot = slot("kw_1")
-        slot.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
-        slot.publish(TrackRegistry.Resolution("128k", audioResourceId(audioCacheKey("kw_1", "128k"))))
+        val period = slot.startPeriod()
+        slot.publish(period, TrackRegistry.Resolution("320k", "lx:script:old"))
+        slot.publish(period, TrackRegistry.Resolution("128k", audioResourceId(audioCacheKey("kw_1", "128k"))))
         assertEquals(TrackRegistry.Resolution("128k", null), slot.resolution)
     }
 
@@ -89,11 +95,12 @@ class TrackRegistryTest {
         TrackRegistry.register(UiTrack.fromOnline(original))
         val key = key(original.uid, 1)
         val slot = TrackRegistry.registerSlot(key)
-        slot.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
-        slot.publish(null)
+        val period = slot.startPeriod()
+        slot.publish(period, TrackRegistry.Resolution("320k", "lx:script:old"))
+        slot.invalidate()
         assertNull(slot.resolution)
         assertOriginalIdentity(original)
-        slot.publish(TrackRegistry.Resolution("flac", "lx:script:new"))
+        slot.publish(slot.startPeriod(), TrackRegistry.Resolution("flac", "lx:script:new"))
         TrackRegistry.clear()
         assertNull(TrackRegistry.slot(key))
         assertNull(TrackRegistry.get(original.uid))
@@ -107,8 +114,9 @@ class TrackRegistryTest {
         val key = key(uid, 1)
         val retired = TrackRegistry.registerSlot(key)
         val live = slot(uid, 2)
-        retired.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
-        live.publish(TrackRegistry.Resolution("flac", "lx:script:new"))
+        val retiredPeriod = retired.startPeriod()
+        retired.publish(retiredPeriod, TrackRegistry.Resolution("320k", "lx:script:old"))
+        live.publish(live.startPeriod(), TrackRegistry.Resolution("flac", "lx:script:new"))
 
         TrackRegistry.forgetSlots(setOf(key))
         assertSame(track, TrackRegistry.get(uid))
@@ -118,8 +126,10 @@ class TrackRegistryTest {
         val listener: (String) -> Unit = { changes.add(it) }
         TrackRegistry.onResolved(listener)
         try {
-            retired.publish(TrackRegistry.Resolution("128k", "lx:script:late"))
-            retired.publish(null)
+            assertThrows(InterruptedIOException::class.java) {
+                retired.publish(retiredPeriod, TrackRegistry.Resolution("128k", "lx:script:late"))
+            }
+            retired.invalidate()
             assertEquals(emptyList<String>(), changes)
             assertEquals("lx:script:new", live.resolution?.resourceId)
         } finally {
@@ -133,24 +143,61 @@ class TrackRegistryTest {
         val current = slot(uid)
         val next = slot(uid, 2)
         val playing = TrackRegistry.Resolution("320k", "lx:fixture:playing", fromCompleteCache = true)
-        current.publish(playing)
-        next.publish(TrackRegistry.Resolution("flac", "lx:fixture:next", fromCompleteCache = true))
+        current.publish(current.startPeriod(), playing)
+        val nextPeriod = next.startPeriod()
+        next.publish(nextPeriod, TrackRegistry.Resolution("flac", "lx:fixture:next", fromCompleteCache = true))
         val changes = mutableListOf<TrackRegistry.Resolution?>()
         val listener: (String) -> Unit = { if (it == uid) changes += next.resolution }
         TrackRegistry.onResolved(listener)
         try {
             assertSame(playing, current.resolution)
-            next.publish(null)
-            next.publish(null)
+            next.publish(nextPeriod, null)
+            next.publish(nextPeriod, null)
             assertEquals(listOf<TrackRegistry.Resolution?>(null), changes)
             assertSame(playing, current.resolution)
-            next.publish(TrackRegistry.Resolution("128k", "lx:fixture:new"))
+            next.publish(nextPeriod, TrackRegistry.Resolution("128k", "lx:fixture:new"))
             assertEquals(2, changes.size)
             assertEquals(false, changes.last()?.fromCompleteCache)
         } finally {
             TrackRegistry.removeResolvedListener(listener)
         }
     }
+
+    @Test
+    fun lateSelectionInTheSameSlotCannotOverwriteTheNewPeriod() {
+        val slot = slot("kw_fixture")
+        val old = slot.startPeriod()
+        val replacement = slot.startPeriod()
+        val current = TrackRegistry.Resolution("flac", "lx:fixture:new")
+        slot.publish(replacement, current)
+
+        assertThrows(InterruptedIOException::class.java) {
+            slot.publish(old, TrackRegistry.Resolution("128k", "lx:fixture:late"))
+        }
+        assertThrows(InterruptedIOException::class.java) { slot.requirePeriod(old) }
+        assertSame(current, slot.resolution)
+    }
+
+    @Test
+    fun queuedRecoveryCanOnlyBeUsedByTheNewPeriodAndSurvivesThatPeriodsRetries() {
+        val slot = slot("kw_fixture")
+        val old = slot.startPeriod()
+        val precreated = TrackRegistry.createPeriodId()
+        val retry = TrackRegistry.NextSource.Retry(setOf("lx:fixture:failed"), emptySet())
+
+        assertTrue(slot.selectNextSource(retry))
+        assertThrows(InterruptedIOException::class.java) { slot.beginPeriod(old) }
+        assertThrows(InterruptedIOException::class.java) { slot.beginPeriod(precreated) }
+        val next = TrackRegistry.createPeriodId()
+        assertSame(retry, slot.beginPeriod(next))
+        assertSame(retry, slot.beginPeriod(next))
+
+        val later = TrackRegistry.createPeriodId()
+        assertNull(slot.beginPeriod(later))
+        assertThrows(InterruptedIOException::class.java) { slot.publish(next, null) }
+    }
+
+    private fun TrackRegistry.Slot.startPeriod(): Long = TrackRegistry.createPeriodId().also { beginPeriod(it) }
 
     private fun key(uid: String, occurrence: Int) = PlaybackSlotKey(uid, "melora://song/$uid?play=$occurrence")
 

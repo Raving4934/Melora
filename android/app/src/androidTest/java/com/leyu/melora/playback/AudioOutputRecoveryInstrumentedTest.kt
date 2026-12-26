@@ -379,9 +379,13 @@ class AudioOutputRecoveryInstrumentedTest {
                        firstPcmDurationMs: Long = pcmDurationMs): MediaSource {
         val dataSources = DataSource.Factory {
             val upstream = ByteArrayDataSource(byteArrayOf(0))
+            val period = TrackRegistry.createPeriodId()
             object : DataSource by upstream {
                 override fun open(dataSpec: DataSpec): Long {
-                    resourceId?.let { TrackRegistry.slot(uid, dataSpec.uri)?.publish(TrackRegistry.Resolution("128k", it)) }
+                    if (resourceId != null) TrackRegistry.slot(uid, dataSpec.uri)?.let {
+                        it.beginPeriod(period)
+                        it.publish(period, TrackRegistry.Resolution("128k", resourceId))
+                    }
                     return upstream.open(dataSpec)
                 }
             }

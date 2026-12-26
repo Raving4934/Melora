@@ -812,9 +812,11 @@ class PlaybackResolutionInstrumentedTest {
             val slot = checkNotNull(TrackRegistry.slot(firstSlot))
             assertTrue(slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac24bit", candidate, generation)))
             assertEquals(first, SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true))
-            assertNull(TrackRegistry.slot(nextSlot)?.consumeNextSource())
-            assertEquals(candidate, (slot.consumeNextSource() as? TrackRegistry.NextSource.Alternative)?.source)
-            assertNull(slot.consumeNextSource())
+            val other = checkNotNull(TrackRegistry.slot(nextSlot))
+            val period = TrackRegistry.createPeriodId()
+            assertNull(other.beginPeriod(period))
+            assertEquals(candidate, (slot.beginPeriod(period) as? TrackRegistry.NextSource.Alternative)?.source)
+            assertNull(slot.beginPeriod(TrackRegistry.createPeriodId()))
         } finally {
             TrackRegistry.forgetSlots(setOf(firstSlot, nextSlot))
         }
@@ -954,8 +956,11 @@ class PlaybackResolutionInstrumentedTest {
         val targetSlot = checkNotNull(TrackRegistry.slot(target.audioUid, targetUri))
         val untouchedSlot = checkNotNull(TrackRegistry.slot(untouched.audioUid, untouchedUri))
         val untouchedResolution = TrackRegistry.Resolution("128k", "fixture:untouched", "128k", "fixture", fromCompleteCache = true)
-        targetSlot.publish(TrackRegistry.Resolution("320k", "fixture:old-cache", "320k", "fixture", fromCompleteCache = true))
-        untouchedSlot.publish(untouchedResolution)
+        val initial = TrackRegistry.createPeriodId()
+        targetSlot.beginPeriod(initial)
+        untouchedSlot.beginPeriod(initial)
+        targetSlot.publish(initial, TrackRegistry.Resolution("320k", "fixture:old-cache", "320k", "fixture", fromCompleteCache = true))
+        untouchedSlot.publish(initial, untouchedResolution)
         val targetEvents = CopyOnWriteArrayList<TrackRegistry.Resolution?>()
         val targetCleared = CompletableDeferred<Unit>()
         val listener: (String) -> Unit = { uid ->

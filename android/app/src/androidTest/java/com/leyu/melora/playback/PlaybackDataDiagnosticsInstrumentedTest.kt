@@ -20,8 +20,10 @@ class PlaybackDataDiagnosticsInstrumentedTest {
         val uri = TrackRegistry.songUri(uid)
         val nextUri = TrackRegistry.songUri(uid)
         val next = requireNotNull(TrackRegistry.slot(uid, nextUri))
+        val nextPeriod = TrackRegistry.createPeriodId()
+        next.beginPeriod(nextPeriod)
         val source = FixtureSource(onOpen = {
-            next.publish(TrackRegistry.Resolution("192k", "lx:other:good", "320k", "kg"))
+            next.publish(nextPeriod, TrackRegistry.Resolution("192k", "lx:other:good", "320k", "kg"))
         })
         val original = TrackRegistry.Resolution("320k", "lx:fixture:bad", "320k", "kw", fromCompleteCache = true)
         val diagnostics = PlaybackDataDiagnostics(source, messages::add, resolve = { spec ->
@@ -34,7 +36,7 @@ class PlaybackDataDiagnosticsInstrumentedTest {
             assertEquals(source.responseHeaders, diagnostics.responseHeaders)
             assertEquals(7, diagnostics.read(ByteArray(20), 0, 20))
             // 模拟预读另一项更新来源；本次日志必须保持原open的资源与规格。
-            next.publish(TrackRegistry.Resolution("192k", "lx:other:another", "320k", "kg"))
+            next.publish(nextPeriod, TrackRegistry.Resolution("192k", "lx:other:another", "320k", "kg"))
             assertEquals(C.RESULT_END_OF_INPUT, diagnostics.read(ByteArray(20), 0, 20))
             val eof = messages.single { it.contains("event=eof ") }
             assertTrue(eof.contains("uid=$uid "))

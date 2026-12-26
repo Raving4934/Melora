@@ -865,7 +865,7 @@ object PlaybackController {
                     !errorRecovery.allowLocalRetry(uri, SystemClock.elapsedRealtime())
                 ) return@launch stop("本地文件无法播放，请检查文件和下载目录权限")
                 slot.rejectLocalUri(uri)
-                slot.publish(null)
+                slot.invalidate()
                 return@launch prepare("本地文件无法播放，正在尝试其它可用资源…")
             }
             if (resourceId != null && slot != null) {
@@ -876,7 +876,6 @@ object PlaybackController {
                     resourceId, expiredUrl, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
                 )
                 if (retry != null && slot.selectNextSource(retry)) {
-                    slot.publish(null)
                     return@launch prepare(when {
                         error.errorCode == ERROR_CODE_AUDIO_PREVIEW -> "当前音源只有试听片段，正在尝试其它可用资源…"
                         expiredUrl != null -> "播放链接失效，正在尝试其它可用资源…"
@@ -1561,7 +1560,7 @@ object PlaybackController {
                     val slot = TrackRegistry.slot(item.mediaId, item.localConfiguration?.uri) ?: continue
                     val resolution = slot.resolution
                     if (resolution?.localFile?.id in deleted.ids || resolution?.localUri in deleted.uris) {
-                        slot.publish(null)
+                        slot.invalidate()
                     }
                 }
                 player.removeDeletedLocalItems(deleted)

@@ -94,7 +94,10 @@ class PlaybackPauseInstrumentedTest {
                 state.value = PlayerUiState(current = UiTrack("pause-fixture", "Fixture", "Artist", "Album", "kw",
                     raw = JSONObject().put("source", "kw").put("songmid", "pause-fixture")))
                 val key = checkNotNull(player.currentMediaItem).playbackSlotKey()
-                TrackRegistry.registerSlot(key).publish(TrackRegistry.Resolution("flac24bit", "lx:fixture:pause"))
+                val slot = TrackRegistry.registerSlot(key)
+                val period = TrackRegistry.createPeriodId()
+                slot.beginPeriod(period)
+                slot.publish(period, TrackRegistry.Resolution("flac24bit", "lx:fixture:pause"))
                 player.prepare(); player.play()
             }
             await { controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady }
@@ -162,8 +165,11 @@ class PlaybackPauseInstrumentedTest {
                     assertTrue(restartBufferedMediaItem(controller, buffered) {
                         slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", candidate, generation))
                     })
-                    assertEquals(candidate, (slot.consumeNextSource() as? TrackRegistry.NextSource.Alternative)?.source)
-                    assertNull(slot.consumeNextSource())
+                    val next = TrackRegistry.createPeriodId()
+                    assertEquals(candidate, (slot.beginPeriod(next) as? TrackRegistry.NextSource.Alternative)?.source)
+                    assertNull(slot.beginPeriod(TrackRegistry.createPeriodId()))
+                    assertEquals(checkNotNull(player.currentMediaItem?.localConfiguration).uri,
+                        controller.currentMediaItem?.localConfiguration?.uri)
                     assertNull(SourceResolver.peek(song, "flac"))
                     assertEquals(2, controller.mediaItemCount)
                     assertEquals(0, controller.currentMediaItemIndex)

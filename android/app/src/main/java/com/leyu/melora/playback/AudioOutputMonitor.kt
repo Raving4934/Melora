@@ -181,11 +181,11 @@ internal class AudioOutputMonitor(
 
     private fun observeOutput(item: MediaItem?, output: AudioOutputProbe.Snapshot, nowMs: Long) {
         if (item == null || !player.isPlaying || output.generation != previousOutput.generation ||
-            output.playedFrames <= previousOutput.playedFrames) {
+            output.playedFrames <= previousOutput.playedFrames || !isCurrentPeriod(output)) {
             healthySinceMs = null
             return
         }
-        if (playbackGeneration != output.generation && isCurrentPeriod(output)) {
+        if (playbackGeneration != output.generation) {
             playbackGeneration = output.generation
             healthySinceMs = null
             // 固定到这个输出代次；尚未播完的旧缓冲不能替后来重开的地址确认。
@@ -200,8 +200,7 @@ internal class AudioOutputMonitor(
         // 开头可能来自部分缓存，至少观察到联网后的一秒实际输出。
         if (nowMs - firstByteMs < STABLE_OUTPUT_MS) return
         pendingPlayback = null
-        if (playbackGeneration == output.generation && isCurrentPeriod(output) &&
-            TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri)?.networkPlayback === playback
+        if (TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri)?.networkPlayback === playback
         ) playback.confirmation.confirm()
     }
 

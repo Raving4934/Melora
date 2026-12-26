@@ -17,10 +17,10 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 
 internal data class PlaybackSlotKey(val uid: String, val uri: String)
@@ -32,6 +32,9 @@ internal fun MediaItem.playbackSlotKey() = PlaybackSlotKey(mediaId, localConfigu
 object TrackRegistry {
     private val entries = ConcurrentHashMap<String, Entry>()
     private val nextPlaybackId = AtomicLong()
+    private val periodIds = AtomicLong()
+
+    internal fun createPeriodId(): Long = periodIds.incrementAndGet()
 
     class NetworkPlayback internal constructor(
         internal val confirmation: LxScriptPool.PlaybackConfirmation,
@@ -71,33 +74,73 @@ object TrackRegistry {
     }
 
     internal class Slot(private val key: PlaybackSlotKey) {
-        private val resolved = AtomicReference<Resolution?>()
-        private val nextSource = AtomicReference<NextSource?>()
+        @Volatile var resolution: Resolution? = null
+            private set
+        @Volatile var excludedLocalUris = emptySet<String>()
+            private set
 
-        val resolution: Resolution? get() = resolved.get()
-        private val localFailures = AtomicReference(emptySet<String>())
-        val excludedLocalUris: Set<String> get() = localFailures.get()
+        private var activePeriod = 0L
+        private var firstAllowedPeriod = 0L
+        private var sourcePlan: NextSource? = null
 
-        fun publish(resolution: Resolution?) {
-            if (resolved.getAndSet(resolution) !== resolution && slot(key) === this) {
-                resolvedListeners.forEach { it(key.uid) }
+        @Synchronized
+        fun beginPeriod(period: Long): NextSource? {
+            if (period < maxOf(activePeriod, firstAllowedPeriod) || slot(key) !== this) throw retiredPeriod()
+            // 已开期的重试留下原条件，新期只采用自己预约的换源。
+            if (period > activePeriod && activePeriod >= firstAllowedPeriod) sourcePlan = null
+            activePeriod = period
+            return sourcePlan?.takeIf(NextSource::isCurrent)
+        }
+
+        @Synchronized
+        fun requirePeriod(period: Long) {
+            if (activePeriod != period || period < firstAllowedPeriod || slot(key) !== this) throw retiredPeriod()
+        }
+
+        fun publish(period: Long, value: Resolution?) {
+            val changed = synchronized(this) {
+                requirePeriod(period)
+                replace(value)
             }
+            notifyResolution(changed)
         }
 
         fun selectNextSource(candidate: NextSource): Boolean {
-            if (slot(key) !== this || !candidate.isCurrent()) return false
-            nextSource.set(candidate)
+            val changed = synchronized(this) {
+                if (slot(key) !== this || !candidate.isCurrent()) return false
+                fence(candidate)
+            }
+            notifyResolution(changed)
             return true
         }
 
-        fun consumeNextSource(): NextSource? = nextSource.getAndSet(null)?.takeIf(NextSource::isCurrent)
+        fun invalidate() = notifyResolution(synchronized(this) { fence(null) })
+
+        private fun fence(candidate: NextSource?): Boolean {
+            firstAllowedPeriod = periodIds.get() + 1
+            sourcePlan = candidate
+            return replace(null)
+        }
+
+        private fun replace(value: Resolution?): Boolean {
+            if (resolution === value) return false
+            resolution = value
+            return true
+        }
+
+        private fun notifyResolution(changed: Boolean) {
+            if (changed && slot(key) === this) resolvedListeners.forEach { it(key.uid) }
+        }
+
+        private fun retiredPeriod() = InterruptedIOException("播放期已替换")
 
         fun rejectLocalUri(uri: String) {
             val alias = LocalMediaStore.findByUri(uri)?.uri
-            val _ = localFailures.updateAndGet { it + listOfNotNull(uri, alias) }
+            synchronized(this) { excludedLocalUris = excludedLocalUris + listOfNotNull(uri, alias) }
         }
 
-        fun resetLocalFailures() { localFailures.set(emptySet()) }
+        @Synchronized
+        fun resetLocalFailures() { excludedLocalUris = emptySet() }
     }
 
     private val resolvedListeners = CopyOnWriteArrayList<(String) -> Unit>()
@@ -200,20 +243,21 @@ internal fun MediaItem.downloadedAudioUri(): String? = localConfiguration?.uri?.
 /** Media3 每个 ProgressiveMediaPeriod 新建数据源，重开时沿用 seekMap 所属的文件。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PlaybackResourceSelection(
-    private val select: (Uri) -> TrackRegistry.Resolution,
-    private val refreshUrl: (Uri, TrackRegistry.Resolution) -> TrackRegistry.Resolution?,
+    private val select: (Uri, Long) -> TrackRegistry.Resolution,
+    private val refreshUrl: (Uri, Long, TrackRegistry.Resolution) -> TrackRegistry.Resolution?,
 ) {
     private class Selection(val uri: Uri, var resolution: TrackRegistry.Resolution) {
         var refreshed = false
     }
 
+    private val period = TrackRegistry.createPeriodId()
     private var selected: Selection? = null
 
     fun resolve(spec: DataSpec): DataSpec {
         val uri = spec.uri
         if (uri.scheme != "melora") return spec
         val resolution = (selected?.takeIf { it.uri == uri }
-            ?: Selection(uri, select(uri)).also { selected = it }).resolution
+            ?: Selection(uri, select(uri, period)).also { selected = it }).resolution
         return resolution.cacheResource?.let { AudioCacheStore.applyToDataSpec(it, spec, resolution) }
             ?: spec.buildUpon().setUri(checkNotNull(resolution.localUri).toUri()).setKey(null).setCustomData(resolution).build()
     }
@@ -222,7 +266,7 @@ internal class PlaybackResourceSelection(
         val current = selected?.takeIf { it.uri == spec.uri && !it.refreshed } ?: return false
         val currentKey = current.resolution.cacheResource?.key ?: return false
         current.refreshed = true
-        val refreshed = refreshUrl(current.uri, current.resolution) ?: return false
+        val refreshed = refreshUrl(current.uri, period, current.resolution) ?: return false
         if (refreshed.cacheResource?.key != currentKey) return false
         current.resolution = refreshed
         return true
@@ -248,14 +292,21 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         return PlaybackDataDiagnostics(upstream, resolve = selection::resolve, refresh = selection::refresh)
     }
 
-    private fun selectResource(uri: Uri): TrackRegistry.Resolution {
+    private fun selectResource(uri: Uri, period: Long): TrackRegistry.Resolution {
         val uid = uri.pathSegments.lastOrNull() ?: throw IOException("无效曲目地址")
         val track = TrackRegistry.get(uid) ?: throw IOException("曲目信息缺失")
         val slot = TrackRegistry.slot(uid, uri) ?: throw IOException("播放条目已失效")
-        return select(slot, uri, track).also(slot::publish)
+        val next = slot.beginPeriod(period)
+        return select(slot, uri, track, period, next).also { slot.publish(period, it) }
     }
 
-    private fun select(slot: TrackRegistry.Slot, uri: Uri, track: UiTrack): TrackRegistry.Resolution {
+    private fun select(
+        slot: TrackRegistry.Slot,
+        uri: Uri,
+        track: UiTrack,
+        period: Long,
+        next: TrackRegistry.NextSource?,
+    ): TrackRegistry.Resolution {
         uri.downloadedAudioUri()?.let { chosen ->
             return resolvedDownload(chosen, DownloadCenter.savedFile(track.audioUid, chosen)?.sourceQuality)
         }
@@ -269,8 +320,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         }
 
         val song = OnlineSong.from(track.raw) ?: throw IOException("曲目信息缺失")
-        val next = slot.consumeNextSource()
-        if (next is TrackRegistry.NextSource.Alternative) return resolvedNetwork(song, next.quality, next.source)
+        if (next is TrackRegistry.NextSource.Alternative) return resolvedNetwork(slot, period, song, next.quality, next.source)
         val retry = next as? TrackRegistry.NextSource.Retry
         val excluded = slot.excludedLocalUris
         fun isExcluded(address: String?): Boolean =
@@ -284,10 +334,11 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             val local = Downloader.downloadedUri(appContext, savedDownload)
             if (local == null) {
                 val message = "本地文件不存在或目录权限已失效"
+                slot.requirePeriod(period)
                 DownloadCenter.failed(savedDownload.id, message, expectedSaved = savedDownload)
                 // 只有可定位的原地址才能让错误处理区分永久删除与暂时失权。
                 savedDownload.savedUri?.let { previousUri ->
-                    slot.publish(TrackRegistry.Resolution("local", "local", downloadUri = previousUri))
+                    slot.publish(period, TrackRegistry.Resolution("local", "local", downloadUri = previousUri))
                     throw FileNotFoundException("$message，请检查下载目录")
                 }
             } else if (!isExcluded(local.toString())) {
@@ -311,7 +362,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
 
         // 确认本次未命中缓存后再撤销历史结果；不在切歌时清空已预加载的来源。
         // 先通知 UI 进入解析态，慢源等待期间不能继续显示上次的“缓存”。
-        slot.publish(null)
+        slot.publish(period, null)
         val resolved = runBlocking {
             SourceResolver.resolve(
                 context = appContext,
@@ -322,16 +373,17 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
                 excludedUrls = retry?.urls.orEmpty(),
             )
         }
-        return resolvedNetwork(song, preferredQuality, resolved)
+        return resolvedNetwork(slot, period, song, preferredQuality, resolved)
     }
 
-    private fun refreshResource(uri: Uri, current: TrackRegistry.Resolution): TrackRegistry.Resolution? {
+    private fun refreshResource(uri: Uri, period: Long, current: TrackRegistry.Resolution): TrackRegistry.Resolution? {
         val uid = uri.lastPathSegment ?: return null
         val slot = TrackRegistry.slot(uid, uri) ?: return null
         val resource = current.cacheResource ?: return null
         val url = resource.sourceUrl ?: return null
         val id = current.resourceId?.takeIf { it.startsWith("lx:") } ?: return null
         val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return null
+        slot.requirePeriod(period)
         SourceResolver.invalidateUrl(url)
         val source = runBlocking {
             recoverableOrNull {
@@ -343,16 +395,24 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
                 )
             }
         } ?: return null
+        slot.requirePeriod(period)
         val refreshed = current.copy(
             cacheResource = AudioCacheStore.updatePlaybackUrl(appContext, resource, source.url),
             fromCompleteCache = false,
             networkPlayback = current.networkPlayback ?: source.playbackConfirmation?.let { TrackRegistry.NetworkPlayback(it) },
         )
-        if (slot.resolution === current) slot.publish(refreshed)
+        slot.publish(period, refreshed)
         return refreshed
     }
 
-    private fun resolvedNetwork(song: OnlineSong, preferredQuality: String, resolved: SourceResolver.Resolved): TrackRegistry.Resolution {
+    private fun resolvedNetwork(
+        slot: TrackRegistry.Slot,
+        period: Long,
+        song: OnlineSong,
+        preferredQuality: String,
+        resolved: SourceResolver.Resolved,
+    ): TrackRegistry.Resolution {
+        slot.requirePeriod(period)
         val resource = AudioCacheStore.registerResolved(appContext, song.uid, preferredQuality, resolved)
         return TrackRegistry.Resolution(
             resource.actualQuality, resolved.resourceId, preferredQuality, resolved.song.source,
