@@ -286,13 +286,14 @@ internal object UsbExclusiveAudio {
             val snapshot = mutableState.value
             val previous = lastSystemVolume
             if (snapshot.activeSession !== session || observed == previous) return
-            lastSystemVolume = observed
             val next = observed.usbFraction(
                 snapshot.userVolumeFraction,
                 if (prevHint >= 0) prevHint else previous?.step,
                 rebase = routeChanged || SystemClock.elapsedRealtime() < detachSettleUntilMs,
-            ) ?: return
-            setUserVolume(next, observed.muted)
+            ) ?: snapshot.userVolumeFraction.takeIf { !routeChanged && previous?.muted == true }
+            // 路由通知只更新档位参照。保留待处理的取消静音边缘供下一次音量通知消费。
+            lastSystemVolume = if (next == null && previous != null) observed.copy(muted = previous.muted) else observed
+            if (next != null) setUserVolume(next, observed.muted)
         }
     }
 
