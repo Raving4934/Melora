@@ -15,8 +15,8 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import com.leyu.melora.R
 import com.leyu.melora.playback.usb.DsdBlockReason
+import com.leyu.melora.playback.usb.DsdCarrier
 import com.leyu.melora.playback.usb.DsdModeDecision
-import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.UsbAppliedVolume
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
@@ -39,6 +39,8 @@ internal data class OutputSignal(
     val usbDeviceId: Int? = null,
     val bluetoothDeviceKey: String? = null,
     val usbExclusive: Boolean = false,
+    val usbGeneration: Long = 0,
+    val dsdBitRate: Int = 0,
     val deviceDetail: String = "",
 )
 
@@ -142,42 +144,26 @@ internal fun formatAndroidEndpointDetail(
 internal fun formatUsbExclusiveEndpointDetail(
     context: Context,
     uacVersion: Int,
-    dsdMode: DsdOutputMode,
-    dsdLabel: String?,
-    bitResolution: Int,
-    subslotSize: Int,
-    activeRate: Int,
+    requestedRate: Int,
+    readbackRate: Int,
     syncType: UsbSyncType,
     supportedBitDepths: IntArray,
     supportedRates: IntArray,
-    supportsDsd: Boolean,
-): String {
-    val lines = ArrayList<String>(2)
-    val uac = "UAC$uacVersion"
-    val fmt = when {
-        dsdMode.isNative && dsdLabel != null -> "Native $dsdLabel ($bitResolution bit RAW)"
-        dsdMode.isDoP && dsdLabel != null -> "DoP v1.1 ($dsdLabel) · $bitResolution bit"
-        subslotSize > 0 && bitResolution != subslotSize * 8 -> "$bitResolution/${subslotSize * 8} bit"
-        else -> "$bitResolution bit"
-    }
-    val rate = if (activeRate > 0) "${khz(activeRate)} kHz" else null
+): String = buildList {
+    val clock = if (readbackRate > 0) {
+        context.getString(R.string.audio_usb_clock_readback, khz(readbackRate))
+    } else context.getString(R.string.audio_usb_clock_requested, khz(requestedRate))
     val sync = when (syncType) {
         UsbSyncType.ASYNC -> context.getString(R.string.audio_usb_sync_async)
         UsbSyncType.ADAPTIVE -> context.getString(R.string.audio_usb_sync_adaptive)
         UsbSyncType.SYNC -> context.getString(R.string.audio_usb_sync_sync)
         UsbSyncType.NONE -> null
     }
-    lines.add("${context.getString(R.string.audio_device_active)} · ${listOfNotNull(uac, fmt, rate, sync).joinToString(" · ")}")
-    val capParts = listOfNotNull(
-        formatBitDepthSummary(supportedBitDepths).takeIf(String::isNotEmpty),
-        formatRateSummary(supportedRates).takeIf(String::isNotEmpty),
-        if (supportsDsd) "DSD" else null,
-    )
-    if (capParts.isNotEmpty()) {
-        lines.add("${context.getString(R.string.audio_device_supported)} · ${capParts.joinToString(" · ")}")
-    }
-    return lines.joinToString("\n")
-}
+    add(listOfNotNull("UAC$uacVersion", sync, clock).joinToString(" · "))
+    val caps = listOf(formatBitDepthSummary(supportedBitDepths), formatRateSummary(supportedRates))
+        .filter(String::isNotEmpty)
+    if (caps.isNotEmpty()) add(context.getString(R.string.audio_usb_pcm_capabilities, caps.joinToString(" · ")))
+}.joinToString("\n")
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun audioFormatToMedia3Encoding(encoding: Int): Int = when {
@@ -230,11 +216,12 @@ private fun endpointDeviceDetail(
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private fun Context.dsdFallbackReasonText(reason: DsdBlockReason?): String = when (reason) {
+private fun Context.dsdFallbackReasonText(reason: DsdModeDecision?): String = when (reason) {
     DsdBlockReason.DSP_ACTIVE -> getString(R.string.audio_dsd_fallback_dsp)
     DsdBlockReason.SPEED_NOT_UNITY -> getString(R.string.audio_dsd_fallback_speed)
     DsdBlockReason.SW_VOLUME -> getString(R.string.audio_dsd_fallback_volume)
-    DsdBlockReason.NO_DAC_SUPPORT -> getString(R.string.audio_dsd_fallback_no_dac)
+    DsdBlockReason.UNCONFIRMED -> getString(R.string.audio_dsd_unconfirmed)
+    DsdBlockReason.OPEN_FAILED -> getString(R.string.audio_dsd_open_failed)
     else -> getString(R.string.audio_dsd_fallback_generic)
 }
 
@@ -245,6 +232,35 @@ private fun Context.pcmDescription(encoding: Int, rate: Int, channels: Int): Str
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun pcmLabel(encoding: Int): String? = if (encoding == C.ENCODING_PCM_FLOAT) "Float32"
     else AudioSpecification.pcmDepth(encoding).takeIf { it > 0 }?.let { "$it bit" }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun Context.decodedDescription(decoded: Format, bitRate: Int): String =
+    if (bitRate > 0) {
+        "${dsdRateLabel(bitRate)} · 1 bit · ${mhz(bitRate)} MHz · ${channelLayoutLabel(decoded.channelCount)}"
+    } else pcmDescription(decoded.pcmEncoding, decoded.sampleRate, decoded.channelCount)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun Context.pcmProcessing(
+    decoded: Format,
+    dsdLabel: String?,
+    rate: Int,
+    channels: Int,
+    preset: AudioEffects.Preset?,
+    speed: Float,
+    gain: String?,
+) = buildList {
+    if (dsdLabel != null) add(getString(R.string.audio_dsd_to_pcm, dsdLabel))
+    else if (decoded.sampleRate != rate) add("${khz(decoded.sampleRate)} → ${khz(rate)} kHz")
+    if (decoded.channelCount != channels) add("${channelLayoutLabel(decoded.channelCount)} → ${channelLayoutLabel(channels)}")
+    if (preset == null) add(getString(R.string.audio_pcm_effects_pending))
+    if (preset != null && preset.equalizer.active) add(
+        if (preset.id == SoundTuning.MANUAL) getString(R.string.dsp_eq)
+        else getString(R.string.audio_pcm_eq_preset, getString(preset.label)),
+    )
+    if (preset?.concert == true) add(getString(R.string.dsp_hall))
+    if (speed != 1f) add("${speed}×")
+    if (gain != null) add(gain)
+}.joinToString(" · ")
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun AudioTrack.outputSignal(
@@ -260,18 +276,8 @@ private fun AudioTrack.outputSignal(
     routed: Boolean = routes.isNotEmpty(),
 ): OutputSignal {
     val dsdLabel = if (dsdBitRate > 0) dsdRateLabel(dsdBitRate) else null
-    val processing = buildList {
-        if (dsdLabel != null) add(context.getString(R.string.audio_dsd_to_pcm, dsdLabel))
-        else if (decoded.sampleRate != sampleRate) add("${khz(decoded.sampleRate)} → ${khz(sampleRate)} kHz")
-        if (preset == null) add(context.getString(R.string.audio_pcm_effects_pending))
-        if (preset != null && preset.equalizer.active) add(
-            if (preset.id == SoundTuning.MANUAL) context.getString(R.string.dsp_eq)
-            else context.getString(R.string.audio_pcm_eq_preset, context.getString(preset.label)),
-        )
-        if (preset?.concert == true) add(context.getString(R.string.dsp_hall))
-        if (speed != 1f) add("${speed}×")
-        if (volume != 1f) add("${context.getString(R.string.audio_pcm_gain)} ${(volume * 100).toInt()}%")
-    }
+    val gain = if (volume != 1f) "${context.getString(R.string.audio_pcm_gain)} ${(volume * 100).toInt()}%" else null
+    val processing = context.pcmProcessing(decoded, dsdLabel, sampleRate, channelCount, preset, speed, gain)
     val matched = dsdLabel == null && activeUsb?.bitPerfect == true && processing.isEmpty()
     val bluetooth = routes.any { isBluetoothAudioOutputDevice(it.type) }
     val status = when {
@@ -285,14 +291,11 @@ private fun AudioTrack.outputSignal(
         activeUsb != null && !matched -> context.getString(R.string.audio_pcm_usb_detail)
         else -> ""
     }
-    val decodedText = if (dsdLabel != null) {
-        "$dsdLabel · 1 bit · ${mhz(dsdBitRate)} MHz · ${context.channelLayoutLabel(decoded.channelCount)}"
-    } else context.pcmDescription(decoded.pcmEncoding, decoded.sampleRate, decoded.channelCount)
     val labels = routes.map { it.label(context) }
     val device = routes.singleOrNull()
     return OutputSignal(
-        decoded = decodedText,
-        processing = processing.joinToString(" · ").ifEmpty { context.getString(R.string.audio_pcm_bypass) },
+        decoded = context.decodedDescription(decoded, dsdBitRate),
+        processing = processing.ifEmpty { context.getString(R.string.audio_pcm_bypass) },
         output = context.pcmDescription(audioFormat, sampleRate, channelCount),
         device = labels.joinToString(" + ").ifEmpty { context.getString(R.string.audio_pcm_waiting) },
         status = status,
@@ -343,7 +346,7 @@ internal class PcmOutputRoute(
     private var track: AudioTrack? = null
     @Volatile private var usbOutput: UsbDirectAudioOutput? = null
     private var usbVolumeListener: (() -> Unit)? = null
-    private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
+    @Volatile private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
     private var selection: UsbPcmMixer.Selection? = null
     private var lastRoutes: List<AudioDeviceInfo> = emptyList()
     val hasUsbPreference get() = selection != null
@@ -368,7 +371,7 @@ internal class PcmOutputRoute(
         }
     @Volatile private var speed = 1f
     fun updateProcessing() {
-        if (direct || dsdDecision?.mode?.isDirect == true) return
+        if (direct || dsdDecision is DsdCarrier) return
         val preset = effects.renderedPreset
         if (appliedEffects !== preset) {
             appliedEffects = preset
@@ -405,7 +408,7 @@ internal class PcmOutputRoute(
         usbExclusiveGeneration = usbGeneration
         decodedFormat = config.format
         uid = config.trackUid()
-        appliedEffects = if (direct || dsdDecision?.mode?.isDirect == true) bypassedEffects else null
+        appliedEffects = if (direct || dsdDecision is DsdCarrier) bypassedEffects else null
         usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
     }
 
@@ -477,146 +480,70 @@ internal class PcmOutputRoute(
         if (usbOutput !== output) return
         val decoded = decodedFormat ?: return
         val bridge = output.bridge
-        val activeRate = bridge.readbackRate.takeIf { it > 0 } ?: bridge.sampleRate
-        val usbSnapshot = UsbExclusiveAudio.state.value
-        val hwVol = usbSnapshot.volume.hardware
-        val muted = hwVol.muted
-        val dsdLabel = if (dsdBitRate > 0) dsdRateLabel(dsdBitRate) else null
-        val stereo = context.channelLayoutLabel(bridge.alt.channels)
-        val decodedText = if (dsdLabel != null) {
-            "$dsdLabel · 1 bit · ${mhz(dsdBitRate)} MHz · ${context.channelLayoutLabel(decoded.channelCount)}"
-        } else context.pcmDescription(decoded.pcmEncoding, decoded.sampleRate, decoded.channelCount)
-        val deviceDetail = formatUsbExclusiveEndpointDetail(
-            context = context,
-            uacVersion = bridge.uacVersion,
-            dsdMode = bridge.dsdMode,
-            dsdLabel = dsdLabel,
-            bitResolution = bridge.alt.bitResolution,
-            subslotSize = bridge.alt.subslotSize,
-            activeRate = activeRate,
-            syncType = bridge.alt.syncType,
-            supportedBitDepths = bridge.supportedBitDepths,
-            supportedRates = bridge.supportedRates,
-            supportsDsd = bridge.supportsDsd,
-        )
-
-        if (bridge.dsdMode.isNative && dsdLabel != null) {
-            val notice = if (hwVol.supported) {
-                if (muted) context.getString(R.string.audio_pcm_usb_exclusive_hw_vol_muted)
-                else {
-                    val db = String.format(Locale.ROOT, "%.1f", hwVol.currentDbQ8 / 256.0)
-                    context.getString(R.string.audio_dsd_usb_native_hw_vol, db)
-                }
-            } else context.getString(R.string.audio_dsd_usb_native_no_hw_vol)
-            publish(
-                OutputSignal(
-                    decoded = decodedText,
-                    processing = context.getString(R.string.audio_dsd_bypass),
-                    output = context.getString(R.string.audio_dsd_output_native, dsdLabel, mhz(dsdBitRate), stereo),
-                    device = "USB · ${bridge.deviceName}",
-                    status = context.getString(R.string.audio_dsd_usb_native, dsdLabel, bridge.uacVersion),
-                    trackUid = uid,
-                    routed = true,
-                    notice = notice,
-                    routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
-                    usbExclusive = true,
-                    deviceDetail = deviceDetail,
-                ),
-            )
-            return
+        val state = UsbExclusiveAudio.state.value
+        if (!state.enabled || state.generation != usbExclusiveGeneration || bridge.isClosed || output.failed) return
+        val rate = bridge.sampleRate
+        val alt = bridge.alt
+        val mode = bridge.dsdMode
+        val channels = context.channelLayoutLabel(alt.channels)
+        val bitRate = dsdBitRate
+        val label = if (bitRate > 0) dsdRateLabel(bitRate) else null
+        val volume = state.volume
+        val hw = volume.hardware
+        val volumeNotice = when {
+            !hw.supported -> context.getString(R.string.audio_pcm_usb_exclusive_no_hw_vol)
+            hw.muted -> context.getString(R.string.audio_pcm_usb_exclusive_hw_vol_muted)
+            else -> context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, String.format(Locale.ROOT, "%.1f", hw.currentDbQ8 / 256.0))
         }
-
-        if (bridge.dsdMode.isDoP && dsdLabel != null) {
-            val notice = if (hwVol.supported) {
-                if (muted) context.getString(R.string.audio_pcm_usb_exclusive_hw_vol_muted)
-                else {
-                    val db = String.format(Locale.ROOT, "%.1f", hwVol.currentDbQ8 / 256.0)
-                    context.getString(R.string.audio_dsd_usb_dop_hw_vol, db)
-                }
-            } else context.getString(R.string.audio_dsd_usb_dop_no_hw_vol)
-            publish(
-                OutputSignal(
-                    decoded = decodedText,
-                    processing = context.getString(R.string.audio_dsd_dop_pack),
-                    output = context.getString(
-                        R.string.audio_dsd_output_dop,
-                        bridge.alt.bitResolution,
-                        khz(activeRate),
-                        dsdLabel,
-                        stereo,
-                    ),
-                    device = "USB · ${bridge.deviceName}",
-                    status = context.getString(R.string.audio_dsd_usb_dop, dsdLabel, bridge.uacVersion),
-                    trackUid = uid,
-                    routed = true,
-                    notice = notice,
-                    routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
-                    usbExclusive = true,
-                    deviceDetail = deviceDetail,
-                ),
-            )
-            return
-        }
-
-        val processing = buildList {
-            if (dsdLabel != null) add(context.getString(R.string.audio_dsd_to_pcm, dsdLabel))
-            else {
-                if (decoded.sampleRate != activeRate) add("${khz(decoded.sampleRate)} → ${khz(activeRate)} kHz")
-                if (decoded.channelCount != bridge.alt.channels) {
-                    add("${context.channelLayoutLabel(decoded.channelCount)} → $stereo")
-                }
+        val status: String
+        val processing: String
+        val format: String
+        when {
+            mode.isNative && label != null -> {
+                status = context.getString(R.string.audio_dsd_usb_native, label, bridge.uacVersion)
+                processing = context.getString(R.string.audio_dsd_bypass)
+                format = context.getString(R.string.audio_dsd_output_native, label, mhz(bitRate), mode.layout, channels)
             }
-            val preset = appliedEffects
-            if (preset == null) add(context.getString(R.string.audio_pcm_effects_pending))
-            if (preset != null && preset.equalizer.active) add(
-                if (preset.id == SoundTuning.MANUAL) context.getString(R.string.dsp_eq)
-                else context.getString(R.string.audio_pcm_eq_preset, context.getString(preset.label)),
-            )
-            if (preset?.concert == true) add(context.getString(R.string.dsp_hall))
-            if (speed != 1f) add("${speed}×")
-            if (!hwVol.supported && usbSnapshot.volume.gainQ15 < UsbAppliedVolume.UNITY_GAIN_Q15) {
-                val db = usbSnapshot.volume.softwareDb
-                add(if (db == null) context.getString(R.string.usb_exclusive_volume_muted)
-                    else context.getString(R.string.audio_usb_software_gain, String.format(Locale.ROOT, "%.1f", db)))
+            mode.isDoP && label != null -> {
+                status = context.getString(R.string.audio_dsd_usb_dop, label, bridge.uacVersion)
+                processing = context.getString(R.string.audio_dsd_dop_pack)
+                format = context.getString(R.string.audio_dsd_output_dop, alt.bitResolution, khz(rate), label, channels)
+            }
+            else -> {
+                val gain = if (hw.supported || volume.gainQ15 == UsbAppliedVolume.UNITY_GAIN_Q15) null
+                    else volume.softwareDb?.let { context.getString(R.string.audio_usb_software_gain, String.format(Locale.ROOT, "%.1f", it)) }
+                        ?: context.getString(R.string.usb_exclusive_volume_muted)
+                status = context.getString(R.string.audio_pcm_usb_exclusive, bridge.uacVersion)
+                processing = context.pcmProcessing(decoded, label, rate, alt.channels, appliedEffects, speed, gain)
+                    .ifEmpty { context.getString(R.string.audio_pcm_bypass) }
+                val bits = if (alt.bitResolution == alt.subslotSize * 8) alt.bitResolution.toString()
+                    else "${alt.bitResolution}/${alt.subslotSize * 8}"
+                format = "$bits bit · ${khz(rate)} kHz · $channels"
             }
         }
-        val baseNotice = if (hwVol.supported) {
-            if (muted) context.getString(R.string.audio_pcm_usb_exclusive_hw_vol_muted)
-            else {
-                val db = String.format(Locale.ROOT, "%.1f", hwVol.currentDbQ8 / 256.0)
-                context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, db)
-            }
-        } else {
-            context.getString(R.string.audio_pcm_usb_exclusive_no_hw_vol)
-        }
-        val notice = if (dsdLabel != null) {
-            "$baseNotice · ${context.dsdFallbackReasonText(dsdDecision?.reason)}"
-        } else baseNotice
-        val encoding = when (bridge.alt.subslotSize) {
-            2 -> C.ENCODING_PCM_16BIT
-            3 -> C.ENCODING_PCM_24BIT
-            else -> C.ENCODING_PCM_32BIT
-        }
-        val outputText = if (bridge.alt.bitResolution > 0 && bridge.alt.bitResolution != bridge.alt.subslotSize * 8) {
-            "${bridge.alt.bitResolution}/${bridge.alt.subslotSize * 8} bit · ${khz(activeRate)} kHz · $stereo"
-        } else {
-            context.pcmDescription(encoding, activeRate, bridge.alt.channels)
-        }
-        publish(
-            OutputSignal(
-                decoded = decodedText,
-                processing = processing.joinToString(" · ").ifEmpty { context.getString(R.string.audio_pcm_bypass) },
-                output = outputText,
-                device = "USB · ${bridge.deviceName}",
-                status = context.getString(R.string.audio_pcm_usb_exclusive, bridge.uacVersion),
-                trackUid = uid,
-                routed = true,
-                notice = notice,
-                routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
-                usbExclusive = true,
-                deviceDetail = deviceDetail,
+        val notice = if (label != null && !mode.isDirect) {
+            "$volumeNotice · ${context.dsdFallbackReasonText(dsdDecision)}"
+        } else volumeNotice
+        val playing = output.isPlaying
+        val signal = OutputSignal(
+            decoded = context.decodedDescription(decoded, bitRate),
+            processing = processing,
+            output = format,
+            device = "USB · ${bridge.deviceName}",
+            status = status,
+            trackUid = uid,
+            routed = playing,
+            notice = notice,
+            routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
+            usbExclusive = true,
+            usbGeneration = state.generation,
+            dsdBitRate = bitRate,
+            deviceDetail = formatUsbExclusiveEndpointDetail(
+                context, bridge.uacVersion, rate, if (playing) bridge.readbackRate else 0, alt.syncType,
+                bridge.supportedBitDepths, bridge.supportedRates,
             ),
         )
+        if (usbOutput === output) publish(signal)
     }
 
     fun detachUsbExclusive(output: UsbDirectAudioOutput) {

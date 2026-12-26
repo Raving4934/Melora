@@ -2,6 +2,7 @@ package com.leyu.melora.playback.usb
 
 import com.leyu.melora.playback.PCM_PROCESSING_RATES
 import com.leyu.melora.playback.canDecimatePcm
+import com.leyu.melora.playback.local.isValidDsdByteRate
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -41,7 +42,8 @@ internal data class UsbAudioAltSetting(
 ) {
     val isPcm: Boolean get() = (formatFlags and UsbFormatFlags.PCM) != 0
     val isIntegerPcm: Boolean get() = isPcm && subslotSize in 2..4 && bitResolution in 1..subslotSize * 8
-    val isRawData: Boolean get() = (formatFlags and UsbFormatFlags.RAW_DATA) != 0
+
+    fun declaredRates(clockRates: IntArray) = if (uacVersion == 2) clockRates else discreteRates
 
     /** Exact peak packet size check without spurious +1 for rates divisible by pps (e.g. 384k / 8k = 48). */
     fun supportsPacketRate(sampleRate: Int, isHighSpeed: Boolean): Boolean {
@@ -97,8 +99,7 @@ internal data class UsbAudioDescriptor(
         var fallback: UsbAudioAltSetting? = null
         for (alt in alts) {
             if (!alt.isIntegerPcm || alt.channels != channels) continue
-            val rateOk = if (alt.uacVersion == 2) sampleRate in clockRates else sampleRate in alt.discreteRates
-            if (!rateOk || !alt.supportsPacketRate(sampleRate, isHighSpeed)) continue
+            if (sampleRate !in alt.declaredRates(clockRates) || !alt.supportsPacketRate(sampleRate, isHighSpeed)) continue
             when {
                 alt.bitResolution == preferredBits -> {
                     if (exact == null || alt.subslotSize < exact.subslotSize) exact = alt
@@ -148,8 +149,7 @@ internal data class UsbAudioDescriptor(
         val result = sortedSetOf<Int>()
         for (alt in alts) {
             if (!alt.isIntegerPcm || (channels != null && alt.channels != channels)) continue
-            val candidates = if (alt.uacVersion == 2) clockRates else alt.discreteRates
-            for (rate in candidates) {
+            for (rate in alt.declaredRates(clockRates)) {
                 if (rate > 0 && alt.supportsPacketRate(rate, isHighSpeed)) {
                     result.add(rate)
                 }
@@ -167,20 +167,29 @@ internal data class UsbAudioDescriptor(
         .toList()
         .toIntArray()
 
-    fun supportsDirectDsd(clockRates: IntArray, isHighSpeed: Boolean): Boolean {
-        val nativeRates = intArrayOf(88_200, 96_000, 176_400, 192_000, 352_800, 384_000)
-        val dopRates = intArrayOf(176_400, 192_000, 352_800, 384_000)
-        for (alt in alts) {
-            if (alt.channels != 2) continue
-            val candidates = if (alt.uacVersion == 2) clockRates else alt.discreteRates
-            if (alt.isRawData && alt.subslotSize == 4) {
-                if (nativeRates.any { it in candidates && alt.supportsPacketRate(it, isHighSpeed) }) return true
+    // 这里只验证传输容量。PCM 载波和 RAW_DATA 均不能证明接收端会按特定 DSD 布局解包。
+    fun dsdCandidates(bitRate: Int, clockRates: IntArray, isHighSpeed: Boolean): List<DsdCarrier> {
+        if (bitRate % 8 != 0 || !isValidDsdByteRate(bitRate / 8)) return emptyList()
+        fun UsbAudioAltSetting.fits(rate: Int) = channels == 2 && rate in declaredRates(clockRates) &&
+            supportsPacketRate(rate, isHighSpeed)
+        val dopRate = bitRate / 16
+        val nativeRate = bitRate / 32
+        val pcm = alts.filter {
+            it.formatFlags == UsbFormatFlags.PCM && it.isIntegerPcm && it.bitResolution >= 24 && it.fits(dopRate)
+        }.minByOrNull { it.subslotSize }
+        val raw = alts.firstOrNull {
+            it.formatFlags == UsbFormatFlags.RAW_DATA && it.subslotSize == 4 && it.bitResolution == 32 && it.fits(nativeRate)
+        }
+        return buildList {
+            if (pcm != null) {
+                val mode = if (pcm.subslotSize == 3) DsdOutputMode.DOP_S24_3LE else DsdOutputMode.DOP_S32_LE
+                add(DsdCarrier(mode, pcm, dopRate))
             }
-            if (alt.isPcm && alt.bitResolution >= 24 && alt.subslotSize in 3..4) {
-                if (dopRates.any { it in candidates && alt.supportsPacketRate(it, isHighSpeed) }) return true
+            if (raw != null) {
+                add(DsdCarrier(DsdOutputMode.NATIVE_U32_BE, raw, nativeRate))
+                add(DsdCarrier(DsdOutputMode.NATIVE_U32_LE, raw, nativeRate))
             }
         }
-        return false
     }
 }
 
@@ -239,61 +248,32 @@ internal data class UsbHardwareVolume(
     }
 }
 
-internal enum class DsdOutputMode(val code: Int) {
-    PCM_FALLBACK(0),
-    DOP_S24_3LE(1),
-    DOP_S32_LE(2),
-    NATIVE_U32_BE(3),
-    NATIVE_U32_LE(4);
+internal enum class DsdOutputMode(val code: Int, val layout: String) {
+    PCM_FALLBACK(0, "PCM"),
+    DOP_S24_3LE(1, "DoP"),
+    DOP_S32_LE(2, "DoP"),
+    NATIVE_U32_BE(3, "Native DSD · U32 BE"),
+    NATIVE_U32_LE(4, "Native DSD · U32 LE");
 
     val isDirect: Boolean get() = this != PCM_FALLBACK
     val isNative: Boolean get() = this == NATIVE_U32_BE || this == NATIVE_U32_LE
     val isDoP: Boolean get() = this == DOP_S24_3LE || this == DOP_S32_LE
-    val subslotSize: Int
-        get() = when (this) {
-            DOP_S24_3LE -> 3
-            DOP_S32_LE, NATIVE_U32_BE, NATIVE_U32_LE -> 4
-            PCM_FALLBACK -> 0
-        }
-
-    companion object {
-        fun fromCode(code: Int): DsdOutputMode = entries.firstOrNull { it.code == code } ?: PCM_FALLBACK
-    }
 }
 
-internal enum class DsdBlockReason(val code: Int) {
-    OK(0),
-    NOT_EXCLUSIVE_USB(1),
-    DSP_ACTIVE(2),
-    SPEED_NOT_UNITY(3),
-    SW_VOLUME(4),
-    UNSUPPORTED_CHANNELS(5),
-    INVALID_RATE(6),
-    NO_DAC_SUPPORT(7);
+// 只在本次会话内持有用户确认的那一个接口与字节布局。回退原因不携带可开流参数。
+internal sealed interface DsdModeDecision
 
-    companion object {
-        fun fromCode(code: Int): DsdBlockReason = entries.firstOrNull { it.code == code } ?: NO_DAC_SUPPORT
-    }
-}
-
-internal data class DsdModeDecision(
+internal class DsdCarrier(
     val mode: DsdOutputMode,
-    val reason: DsdBlockReason,
-    val altIndex: Int = -1,
-    val usbSampleRate: Int = 0,
-    val subslotSize: Int = 0,
-)
+    val alt: UsbAudioAltSetting,
+    val usbSampleRate: Int,
+) : DsdModeDecision {
+    val bitRate get() = usbSampleRate * if (mode.isNative) 32 else 16
+}
 
-internal fun isValidDsdBitRate(rate: Int): Boolean {
-    if (rate <= 0) return false
-    for (base in intArrayOf(44_100, 48_000)) {
-        var mult = 64
-        while (mult <= 1024) {
-            if (rate == base * mult) return true
-            mult *= 2
-        }
-    }
-    return false
+internal enum class DsdBlockReason : DsdModeDecision {
+    NOT_EXCLUSIVE_USB, DSP_ACTIVE, SPEED_NOT_UNITY, SW_VOLUME, UNSUPPORTED_CHANNELS, INVALID_RATE,
+    UNCONFIRMED, OPEN_FAILED,
 }
 
 internal fun perceptualVolumeToGainQ15(
@@ -315,7 +295,6 @@ internal fun dsdRateLabel(dsdBitRate: Int): String = when {
     else -> "DSD"
 }
 
-/** 1:1 mirror of native dsd_select_output_mode: hard safety gate + Native DSD / DoP v1.1 selection. */
 internal fun selectDsdOutputMode(
     dsdBitRate: Int,
     channels: Int,
@@ -323,55 +302,16 @@ internal fun selectDsdOutputMode(
     dspOrEqActive: Boolean,
     speedIsUnity: Boolean,
     swVolumeIsUnity: Boolean,
-    dac: UsbAudioDescriptor?,
-    clockRates: IntArray,
-    isHighSpeed: Boolean,
-    allowNativeDsd: Boolean = true,
-    preferU32Le: Boolean = false,
-): DsdModeDecision {
-    fun blocked(reason: DsdBlockReason) = DsdModeDecision(DsdOutputMode.PCM_FALLBACK, reason)
-    if (dac == null) return blocked(DsdBlockReason.NO_DAC_SUPPORT)
-    if (!exclusiveUsbActive) return blocked(DsdBlockReason.NOT_EXCLUSIVE_USB)
-    if (dspOrEqActive) return blocked(DsdBlockReason.DSP_ACTIVE)
-    if (!speedIsUnity) return blocked(DsdBlockReason.SPEED_NOT_UNITY)
-    if (!swVolumeIsUnity) return blocked(DsdBlockReason.SW_VOLUME)
-    if (channels != 2) return blocked(DsdBlockReason.UNSUPPORTED_CHANNELS)
-    if (!isValidDsdBitRate(dsdBitRate)) return blocked(DsdBlockReason.INVALID_RATE)
-
-    fun rateSupported(alt: UsbAudioAltSetting, target: Int): Boolean =
-        if (alt.uacVersion == 2) target in clockRates else target in alt.discreteRates
-
-    if (allowNativeDsd) {
-        val nativeRate = dsdBitRate / 32
-        dac.alts.forEachIndexed { index, alt ->
-            if (alt.isRawData && alt.channels == 2 && alt.subslotSize == 4 &&
-                rateSupported(alt, nativeRate) && alt.supportsPacketRate(nativeRate, isHighSpeed)
-            ) {
-                val mode = if (preferU32Le) DsdOutputMode.NATIVE_U32_LE else DsdOutputMode.NATIVE_U32_BE
-                return DsdModeDecision(mode, DsdBlockReason.OK, index, nativeRate, 4)
-            }
-        }
-    }
-
-    val dopRate = dsdBitRate / 16
-    var bestS24 = -1
-    var bestS32 = -1
-    dac.alts.forEachIndexed { index, alt ->
-        if (alt.isPcm && alt.channels == 2 && alt.bitResolution >= 24 &&
-            alt.subslotSize in 3..4 &&
-            rateSupported(alt, dopRate) && alt.supportsPacketRate(dopRate, isHighSpeed)
-        ) {
-            if (alt.subslotSize == 3 && bestS24 < 0) bestS24 = index
-            if (alt.subslotSize == 4 && bestS32 < 0) bestS32 = index
-        }
-    }
-    if (bestS24 >= 0) {
-        return DsdModeDecision(DsdOutputMode.DOP_S24_3LE, DsdBlockReason.OK, bestS24, dopRate, 3)
-    }
-    if (bestS32 >= 0) {
-        return DsdModeDecision(DsdOutputMode.DOP_S32_LE, DsdBlockReason.OK, bestS32, dopRate, 4)
-    }
-    return blocked(DsdBlockReason.NO_DAC_SUPPORT)
+    confirmed: DsdCarrier?,
+): DsdModeDecision = when {
+    !exclusiveUsbActive -> DsdBlockReason.NOT_EXCLUSIVE_USB
+    channels != 2 -> DsdBlockReason.UNSUPPORTED_CHANNELS
+    dsdBitRate % 8 != 0 || !isValidDsdByteRate(dsdBitRate / 8) -> DsdBlockReason.INVALID_RATE
+    confirmed == null || confirmed.bitRate != dsdBitRate -> DsdBlockReason.UNCONFIRMED
+    dspOrEqActive -> DsdBlockReason.DSP_ACTIVE
+    !speedIsUnity -> DsdBlockReason.SPEED_NOT_UNITY
+    !swVolumeIsUnity -> DsdBlockReason.SW_VOLUME
+    else -> confirmed
 }
 
 internal data class UsbStreamStats(

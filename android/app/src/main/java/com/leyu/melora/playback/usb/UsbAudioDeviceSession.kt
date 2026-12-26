@@ -6,6 +6,8 @@ import android.hardware.usb.UsbInterface
 import android.util.Log
 import java.io.Closeable
 import java.nio.ByteBuffer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal class UsbAudioStream internal constructor(
     private val owner: UsbAudioDeviceSession,
@@ -19,7 +21,7 @@ internal class UsbAudioStream internal constructor(
         private set
     val frameBytes: Int get() = alt.channels * alt.subslotSize
 
-    fun abort() = synchronized(owner.gainLock) { isClosed = true }
+    fun abort() = synchronized(owner.stateLock) { isClosed = true }
 
     @Synchronized
     fun start(): Boolean = !isClosed && NativeUsbAudio.nativeStartStream(handle)
@@ -29,7 +31,7 @@ internal class UsbAudioStream internal constructor(
         if (!isClosed) NativeUsbAudio.nativePauseStream(handle)
     }
 
-    fun setSoftwareGainQ15(gainQ15: Int) = synchronized(owner.gainLock) {
+    fun setSoftwareGainQ15(gainQ15: Int) = synchronized(owner.stateLock) {
         if (!isClosed) NativeUsbAudio.nativeSetSoftwareGain(handle, gainQ15)
     }
 
@@ -80,10 +82,12 @@ internal class UsbAudioDeviceSession internal constructor(
     val clockRates: IntArray,
     initialVolume: UsbHardwareVolume,
 ) : Closeable {
+    private val dsdChoice = MutableStateFlow<DsdCarrier?>(null)
+    val confirmedDsd = dsdChoice.asStateFlow()
     private var closed = false
     @Volatile private var activeStream: UsbAudioStream? = null
-    // 这里只保护增益的原子写入与关流标记，不在持锁期间进行设备控制、停流或等待。
-    internal val gainLock = Any()
+    // 只串行化会话标记、直出确认和原子增益写入。阻塞的设备操作不持这把锁。
+    internal val stateLock = Any()
     private var requested = UsbVolumeRequest(0f, true, 1f)
     private var control = initialVolume
     @Volatile var volume = UsbAppliedVolume()
@@ -94,20 +98,30 @@ internal class UsbAudioDeviceSession internal constructor(
     val isHighSpeed: Boolean get() = if (busSpeed > 0) busSpeed >= 3 else descriptor.uacVersion == 2
 
     fun beginClose() {
-        isClosing = true
-        activeStream?.abort()
+        synchronized(stateLock) {
+            isClosing = true
+            dsdChoice.value = null
+            activeStream?.abort()
+        }
     }
 
     fun openPcmStream(sampleRate: Int, preferredBits: Int, channels: Int): UsbAudioStream? =
         descriptor.pcmCandidates(clockRates, isHighSpeed, sampleRate, preferredBits, channels)
             .firstNotNullOfOrNull { (alt, rate) -> openStream(alt, rate, DsdOutputMode.PCM_FALLBACK) }
 
-    fun openDsdStream(decision: DsdModeDecision): UsbAudioStream? {
-        val alt = descriptor.alts.getOrNull(decision.altIndex) ?: return null
-        if (!decision.mode.isDirect || decision.usbSampleRate <= 0 || alt.channels != 2 ||
-            alt.subslotSize != decision.mode.subslotSize
-        ) return null
-        return openStream(alt, decision.usbSampleRate, decision.mode)
+    fun dsdCandidates(bitRate: Int) = descriptor.dsdCandidates(bitRate, clockRates, isHighSpeed)
+
+    fun confirmDsd(bitRate: Int, mode: DsdOutputMode) {
+        val carrier = if (mode.isDirect) dsdCandidates(bitRate).firstOrNull { it.mode == mode } ?: return else null
+        synchronized(stateLock) { if (!isClosing) dsdChoice.value = carrier }
+    }
+
+    fun openDsdStream(carrier: DsdCarrier): UsbAudioStream? {
+        if (carrier !== dsdChoice.value) return null
+        val stream = openStream(carrier.alt, carrier.usbSampleRate, carrier.mode) ?: return null
+        if (carrier === dsdChoice.value) return stream
+        stream.close()
+        return null
     }
 
     @Synchronized
@@ -139,7 +153,7 @@ internal class UsbAudioDeviceSession internal constructor(
         )
         if (handle == 0L) return null
         val stream = UsbAudioStream(this, handle, alt, sampleRate, mode)
-        synchronized(gainLock) {
+        synchronized(stateLock) {
             activeStream = stream
             stream.setSoftwareGainQ15(if (requested.silent) 0 else volume.gainQ15)
         }
@@ -150,7 +164,7 @@ internal class UsbAudioDeviceSession internal constructor(
         return stream
     }
 
-    fun requestVolume(request: UsbVolumeRequest) = synchronized(gainLock) {
+    fun requestVolume(request: UsbVolumeRequest) = synchronized(stateLock) {
         requested = request
         // 正在等待旧硬件命令时也能立即静音。过期命令不得恢复增益。
         if (request.silent) activeStream?.setSoftwareGainQ15(0)
@@ -159,14 +173,14 @@ internal class UsbAudioDeviceSession internal constructor(
     @Synchronized
     fun applyRequestedVolume(): UsbAppliedVolume {
         if (isClosing) return volume
-        val request = synchronized(gainLock) { requested }
+        val request = synchronized(stateLock) { requested }
         if (control.supported) control = applyHardwareVolume(request)
         val gain = when {
             request.silent -> 0
             control.supported -> UsbAppliedVolume.UNITY_GAIN_Q15
             else -> request.gainQ15
         }
-        synchronized(gainLock) {
+        synchronized(stateLock) {
             if (!isClosing && requested === request) {
                 activeStream?.setSoftwareGainQ15(gain)
                 volume = UsbAppliedVolume(control, gain)
@@ -210,7 +224,7 @@ internal class UsbAudioDeviceSession internal constructor(
 
     private fun closeConnection() {
         if (closed) return
-        isClosing = true
+        beginClose()
         closed = true
         val fd = connection.fileDescriptor
         for (usbIf in claimedInterfaces.asReversed()) {

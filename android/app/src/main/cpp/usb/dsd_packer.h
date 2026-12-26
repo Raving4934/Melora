@@ -5,8 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "uac_core.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,50 +22,6 @@ typedef enum {
     DSD_OUT_NATIVE_U32_BE = 3,
     DSD_OUT_NATIVE_U32_LE = 4,
 } DsdOutputMode;
-
-typedef enum {
-    DSD_OK = 0,
-    DSD_BLOCK_NOT_EXCLUSIVE_USB = 1,
-    DSD_BLOCK_DSP_ACTIVE = 2,
-    DSD_BLOCK_SPEED_NOT_UNITY = 3,
-    DSD_BLOCK_SW_VOLUME = 4,
-    DSD_BLOCK_UNSUPPORTED_CHANNELS = 5,
-    DSD_BLOCK_INVALID_RATE = 6,
-    DSD_BLOCK_NO_DAC_SUPPORT = 7,
-} DsdBlockReason;
-
-typedef struct {
-    uint32_t dsd_bit_rate; /* e.g. 2822400 (DSD64), 5644800 (DSD128) */
-    uint8_t channels;
-} DsdSourceSpec;
-
-typedef struct {
-    bool exclusive_usb_active;
-    bool dsp_or_eq_active;
-    bool speed_is_unity;
-    bool sw_volume_is_unity;
-    bool allow_native_dsd;
-    bool prefer_u32_le;
-} DsdPlaybackState;
-
-typedef struct {
-    DsdOutputMode mode;
-    DsdBlockReason reason;
-    int alt_index;
-    uint32_t usb_sample_rate;
-    uint8_t subslot_size;
-} DsdModeDecision;
-
-DsdModeDecision dsd_select_output_mode(
-    const DsdSourceSpec *src,
-    const DsdPlaybackState *state,
-    const UacDeviceInfo *dac,
-    const uint32_t *clock_rates,
-    size_t num_clock_rates,
-    bool is_high_speed);
-
-const char *dsd_mode_name(DsdOutputMode mode);
-const char *dsd_reason_name(DsdBlockReason reason);
 
 /* Streaming stereo MSB-first DSD -> DoP / Native DSD packer. */
 typedef struct {

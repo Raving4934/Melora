@@ -159,63 +159,24 @@ class UsbAudioDriverInstrumentedTest {
         }
     }
 
-    @Test fun nativeDsdModeSelectionMatchesSafetyGate() {
-        val nicehckRaw = decodeHex(NICEHCK_HEX)
-        val nicehckRates = intArrayOf(8_000, 16_000, 32_000, 44_100, 48_000, 96_000, 192_000, 384_000)
-        val nicehckRes = NativeUsbAudio.nativeSelectDsdMode(
-            rawDesc = nicehckRaw,
-            clockRates = nicehckRates,
-            isHighSpeed = true,
-            dsdBitRate = 2_822_400,
-            channels = 2,
-            exclusiveUsbActive = true,
-            dspActive = false,
-            speedIsUnity = true,
-            swVolumeIsUnity = true,
-            allowNativeDsd = true,
-            preferU32Le = false,
-        )
-        assertNotNull(nicehckRes)
-        assertEquals(DsdOutputMode.PCM_FALLBACK.code, nicehckRes!![0])
-        assertEquals(DsdBlockReason.NO_DAC_SUPPORT.code, nicehckRes[1])
+    @Test fun parsedUsbDescriptorsOnlyOfferCarriersUntilTheLayoutIsConfirmed() {
+        val nicehck = checkNotNull(NativeUsbAudio.parseDescriptor(decodeHex(NICEHCK_HEX)))
+        val rates = intArrayOf(8_000, 16_000, 32_000, 44_100, 48_000, 96_000, 192_000, 384_000)
+        for (bitRate in listOf(2_822_400, 3_072_000, 5_644_800, 6_144_000)) {
+            val candidates = nicehck.dsdCandidates(bitRate, rates, true)
+            assertEquals(bitRate / 16 in rates, candidates.isNotEmpty())
+            assertEquals(DsdBlockReason.UNCONFIRMED, selectDsdOutputMode(bitRate, 2, true, false, true, true, null))
+        }
 
-        // Synthetic XMOS-like UAC2 descriptor: alt1 PCM 24-bit (mps 288), alt2 RAW_DATA 32-bit (mps 384).
-        val xmosRaw = buildSyntheticXmosDescriptor()
-        val xmosRates = intArrayOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000)
-        val xmosDesc = NativeUsbAudio.parseDescriptor(xmosRaw)
-        assertNotNull(xmosDesc)
-
-        // Native DSD128 -> matches Kotlin selectDsdOutputMode 1:1.
-        val nativeRes = NativeUsbAudio.nativeSelectDsdMode(
-            xmosRaw, xmosRates, true, 5_644_800, 2,
-            exclusiveUsbActive = true, dspActive = false, speedIsUnity = true,
-            swVolumeIsUnity = true, allowNativeDsd = true, preferU32Le = false,
-        )!!
-        val nativeKt = selectDsdOutputMode(
-            5_644_800, 2, true, false, true, true, xmosDesc, xmosRates, true,
-            allowNativeDsd = true, preferU32Le = false,
-        )
-        assertEquals(nativeKt.mode.code, nativeRes[0])
-        assertEquals(DsdOutputMode.NATIVE_U32_BE.code, nativeRes[0])
-        assertEquals(nativeKt.usbSampleRate, nativeRes[3])
-
-        // DoP DSD64 when Native disabled.
-        val dopRes = NativeUsbAudio.nativeSelectDsdMode(
-            xmosRaw, xmosRates, true, 2_822_400, 2,
-            exclusiveUsbActive = true, dspActive = false, speedIsUnity = true,
-            swVolumeIsUnity = true, allowNativeDsd = false, preferU32Le = false,
-        )!!
-        assertEquals(DsdOutputMode.DOP_S24_3LE.code, dopRes[0])
-        assertEquals(176_400, dopRes[3])
-
-        // Safety gate blocks DSP active.
-        val dspBlocked = NativeUsbAudio.nativeSelectDsdMode(
-            xmosRaw, xmosRates, true, 2_822_400, 2,
-            exclusiveUsbActive = true, dspActive = true, speedIsUnity = true,
-            swVolumeIsUnity = true, allowNativeDsd = true, preferU32Le = false,
-        )!!
-        assertEquals(DsdOutputMode.PCM_FALLBACK.code, dspBlocked[0])
-        assertEquals(DsdBlockReason.DSP_ACTIVE.code, dspBlocked[1])
+        val xmos = checkNotNull(NativeUsbAudio.parseDescriptor(buildSyntheticXmosDescriptor()))
+        val clocks = intArrayOf(88_200, 176_400, 352_800)
+        val native = xmos.dsdCandidates(5_644_800, clocks, true).single { it.mode == DsdOutputMode.NATIVE_U32_LE }
+        val dop = xmos.dsdCandidates(2_822_400, clocks, true).single { it.mode.isDoP }
+        for (carrier in listOf(native, dop)) {
+            assertEquals(176_400, carrier.usbSampleRate)
+            assertEquals(carrier, selectDsdOutputMode(carrier.bitRate, 2, true, false, true, true, carrier))
+            assertEquals(DsdBlockReason.DSP_ACTIVE, selectDsdOutputMode(carrier.bitRate, 2, true, true, true, true, carrier))
+        }
     }
 
     @Test fun parsesOnlyFirstConfigAndPrefersWritableClockInSelector() {

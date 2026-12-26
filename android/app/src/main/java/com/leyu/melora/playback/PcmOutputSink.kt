@@ -20,12 +20,12 @@ import com.google.common.primitives.ImmutableIntArray
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
 import com.leyu.melora.playback.local.isValidDsdByteRate
 import com.leyu.melora.playback.usb.DsdBlockReason
+import com.leyu.melora.playback.usb.DsdCarrier
 import com.leyu.melora.playback.usb.DsdModeDecision
-import com.leyu.melora.playback.usb.DsdOutputMode
-import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.playback.usb.RealUsbStreamBridge
 import com.leyu.melora.playback.usb.UsbAudioDeviceSession
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
+import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.playback.usb.selectDsdOutputMode
 import java.nio.ByteBuffer
 
@@ -47,7 +47,7 @@ internal class PcmOutputSink(
     private var releasing: Stream? = null
     private var pipeline: AudioPipeline? = null
     private var activeDsdDecision: DsdModeDecision? = null
-    private var failedDsdGeneration: Long = -1L
+    private var failedDsd: DsdCarrier? = null
     private var playing = false
     private var listener: AudioSink.Listener? = null
     private var sessionId = C.AUDIO_SESSION_ID_UNSET
@@ -71,7 +71,7 @@ internal class PcmOutputSink(
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         config = audioSinkConfig
         newTrack = true
-        failedDsdGeneration = -1L
+        failedDsd = null
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
@@ -105,9 +105,8 @@ internal class PcmOutputSink(
         format: Format, speed: PlaybackParameters, usbState: UsbExclusiveAudio.Snapshot,
     ): DsdModeDecision {
         val session = usbState.activeSession
-        if (session != null && failedDsdGeneration == usbState.generation) {
-            return DsdModeDecision(DsdOutputMode.PCM_FALLBACK, DsdBlockReason.NO_DAC_SUPPORT)
-        }
+        val confirmed = session?.confirmedDsd?.value
+        if (confirmed != null && failedDsd === confirmed) return DsdBlockReason.OPEN_FAILED
         val volume = usbState.volume
         val swVolumeUnity = volume.hardware.supported || (volume.allowsDirectDsd &&
             !usbState.userMuted && usbState.userVolumeFraction == 1f && route.volume == 1f)
@@ -118,9 +117,7 @@ internal class PcmOutputSink(
             dspOrEqActive = effects.requestedPreset.enabled,
             speedIsUnity = speed == PlaybackParameters.DEFAULT,
             swVolumeIsUnity = swVolumeUnity,
-            dac = session?.descriptor,
-            clockRates = session?.clockRates ?: IntArray(0),
-            isHighSpeed = session?.isHighSpeed ?: false,
+            confirmed = confirmed,
         )
     }
 
@@ -139,28 +136,21 @@ internal class PcmOutputSink(
         }
         val dsdDecision = if (isDsd) evaluateDsdDecision(format, speed, usb) else null
         val prevDecision = activeDsdDecision
-        val dsdModeChanged = isDsd && (prevDecision == null ||
-            prevDecision.mode != dsdDecision?.mode ||
-            prevDecision.altIndex != dsdDecision.altIndex ||
-            prevDecision.usbSampleRate != dsdDecision.usbSampleRate)
-        if (isDsd && !newTrack && !draining && !dsdModeChanged && prevDecision != dsdDecision && dsdDecision != null) {
+        val targetDirectDsd = dsdDecision as? DsdCarrier
+        val dsdModeChanged = (prevDecision as? DsdCarrier) !== targetDirectDsd
+        if (dsdDecision != null && !newTrack && !draining && !dsdModeChanged && prevDecision != dsdDecision) {
             activeDsdDecision = dsdDecision
             route.updateDsdState(format.sampleRate * 8, dsdDecision)
         }
         // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
         // Float32 可精确承载 24 位 FLAC，但无法恢复解码器已丢失的 32 位整数精度。
-        val effectiveFormat = if (isDsd) {
-            val pcmRate = if (format.sampleRate % 44_100 == 0) 88_200 else 96_000
-            format.buildUpon()
-                .setSampleMimeType(MimeTypes.AUDIO_RAW)
-                .setPcmEncoding(C.ENCODING_PCM_32BIT)
-                .setSampleRate(pcmRate)
-                .build()
-        } else format
-        val sourceEncoding = if (effectiveFormat.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24)
-            C.ENCODING_PCM_24BIT else effectiveFormat.pcmEncoding
+        val sourceEncoding = when {
+            isDsd -> C.ENCODING_PCM_32BIT
+            format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24 -> C.ENCODING_PCM_24BIT
+            else -> format.pcmEncoding
+        }
         val exact = !isDsd && request.outputChannelMapping == null &&
-            !(effectiveFormat.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits > 24)
+            !(format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits > 24)
         val changeOutput = reopen || dsdModeChanged ||
             (isDsd != (prevDecision != null)) ||
             route.needsReopen(clean && exact, sourceEncoding)
@@ -168,6 +158,12 @@ internal class PcmOutputSink(
         draining = true
         if (!drain(newTrack)) return false
         if (newTrack) processors.onDiscontinuity()
+        val effectiveFormat = if (isDsd) {
+            format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW)
+                .setPcmEncoding(sourceEncoding)
+                .setSampleRate(if (format.sampleRate % 44_100 == 0) 88_200 else 96_000)
+                .build()
+        } else format
         val encoding = when (sourceEncoding) {
             C.ENCODING_PCM_16BIT -> sourceEncoding
             C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT ->
@@ -179,7 +175,6 @@ internal class PcmOutputSink(
             .setChannelMask(if (request.outputChannelMapping == null) effectiveFormat.channelMask else Format.NO_VALUE)
             .setPcmEncoding(encoding).build()
         val previous = stream
-        val targetDirectDsd = dsdDecision?.takeIf { it.mode.isDirect }
         val targetFormat = if (targetDirectDsd != null) format else outputFormat
         if (previous != null && (changeOutput || previous.stopped || !previous.matches(targetFormat, targetDirectDsd))) {
             previous.stop()
@@ -202,9 +197,9 @@ internal class PcmOutputSink(
             activeDsdDecision = targetDirectDsd
             directStream.mark(presentationTimeUs, speed.speed)
         } else {
-            val fallbackDecision = if (isDsd && targetDirectDsd != null) {
-                failedDsdGeneration = usb.generation
-                DsdModeDecision(DsdOutputMode.PCM_FALLBACK, DsdBlockReason.NO_DAC_SUPPORT)
+            val fallbackDecision = if (targetDirectDsd != null) {
+                failedDsd = targetDirectDsd
+                DsdBlockReason.OPEN_FAILED
             } else dsdDecision
             if (fallbackDecision != dsdDecision) {
                 route.updateDsdState(dsdBitRate, fallbackDecision)
@@ -248,7 +243,7 @@ internal class PcmOutputSink(
         if (playing) current.output.play()
     }
 
-    private fun openUsb(session: UsbAudioDeviceSession, preferred: Format, dsd: DsdModeDecision? = null): Stream? {
+    private fun openUsb(session: UsbAudioDeviceSession, preferred: Format, dsd: DsdCarrier? = null): Stream? {
         val opened = if (dsd != null) session.openDsdStream(dsd) else {
             val bits = Util.getPcmFrameSize(preferred.pcmEncoding, 1) * 8
             session.openPcmStream(preferred.sampleRate, bits, preferred.channelCount)
@@ -393,7 +388,7 @@ internal class PcmOutputSink(
         playing = false
         config = null
         offsetUs = C.TIME_UNSET
-        failedDsdGeneration = -1L
+        failedDsd = null
     }
 
     override fun release() {
@@ -426,7 +421,7 @@ internal class PcmOutputSink(
         private val requested: Format,
         val format: Format,
         config: AudioOutputProvider.OutputConfig,
-        private val dsdDecision: DsdModeDecision? = null,
+        private val dsdDecision: DsdCarrier? = null,
         val usb: UsbDirectAudioOutput? = null,
     ) : AudioOutput.Listener {
         private val track = AudioSink.AudioTrackConfig(config.encoding, config.sampleRate, config.channelMask,
@@ -477,7 +472,7 @@ internal class PcmOutputSink(
         }
 
         // 同规格的下一段沿用本次协商结果。时钟和帧长仍以实际输出为准。
-        fun matches(target: Format, targetDsdDecision: DsdModeDecision?) =
+        fun matches(target: Format, targetDsdDecision: DsdCarrier?) =
             dsdDecision == targetDsdDecision &&
                 requested.sampleMimeType == target.sampleMimeType &&
                 requested.sampleRate == target.sampleRate &&

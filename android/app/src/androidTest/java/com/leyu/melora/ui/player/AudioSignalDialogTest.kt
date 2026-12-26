@@ -10,11 +10,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -38,6 +42,7 @@ import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.playback.usb.UsbSyncType
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.withDialogViewport
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,7 +135,6 @@ class AudioSignalDialogTest {
         val systemDefaultLabel = context.getString(R.string.audio_device_system_default)
         val negotiatedLabel = context.getString(R.string.audio_device_negotiated)
         val bitPerfectLabel = context.getString(R.string.audio_device_mixer_bit_perfect)
-        val activeLabel = context.getString(R.string.audio_device_active)
         val asyncLabel = context.getString(R.string.audio_usb_sync_async)
 
         val speakerDetail = formatAndroidEndpointDetail(
@@ -190,36 +194,22 @@ class AudioSignalDialogTest {
         )
         assertTrue("bluetooth=$bluetoothDetail", bluetoothDetail == "$supportedLabel · 16 bit · 44.1 kHz · $stereo")
 
-        val usbExclusivePcm = formatUsbExclusiveEndpointDetail(
+        fun detail(readback: Int) = formatUsbExclusiveEndpointDetail(
             context = context,
             uacVersion = 2,
-            dsdMode = DsdOutputMode.PCM_FALLBACK,
-            dsdLabel = null,
-            bitResolution = 24,
-            subslotSize = 3,
-            activeRate = 192_000,
+            requestedRate = 192_000,
+            readbackRate = readback,
             syncType = UsbSyncType.ASYNC,
             supportedBitDepths = intArrayOf(16, 24, 32),
             supportedRates = intArrayOf(16_000, 44_100, 48_000, 96_000, 192_000, 384_000),
-            supportsDsd = true,
         )
-        assertTrue("exPcm=$usbExclusivePcm", usbExclusivePcm.contains("$activeLabel · UAC2 · 24 bit · 192 kHz · $asyncLabel"))
-        assertTrue("exPcm=$usbExclusivePcm", usbExclusivePcm.contains("$supportedLabel · 16/24/32 bit · 16–384 kHz · DSD"))
-
-        val usbExclusiveDsd = formatUsbExclusiveEndpointDetail(
-            context = context,
-            uacVersion = 2,
-            dsdMode = DsdOutputMode.NATIVE_U32_BE,
-            dsdLabel = "DSD128",
-            bitResolution = 32,
-            subslotSize = 4,
-            activeRate = 176_400,
-            syncType = UsbSyncType.ASYNC,
-            supportedBitDepths = intArrayOf(16, 24, 32),
-            supportedRates = intArrayOf(44_100, 48_000, 176_400, 384_000),
-            supportsDsd = true,
-        )
-        assertTrue("exDsd=$usbExclusiveDsd", usbExclusiveDsd.contains("Native DSD128 (32 bit RAW)"))
+        val usbExclusivePcm = detail(192_000)
+        val readback = context.getString(R.string.audio_usb_clock_readback, "192")
+        val requested = context.getString(R.string.audio_usb_clock_requested, "192")
+        val pcmCaps = context.getString(R.string.audio_usb_pcm_capabilities, "16/24/32 bit · 16–384 kHz")
+        assertTrue(usbExclusivePcm == "UAC2 · $asyncLabel · $readback\n$pcmCaps")
+        assertTrue(detail(0) == "UAC2 · $asyncLabel · $requested\n$pcmCaps")
+        assertFalse(usbExclusivePcm.contains("DSD"))
 
         val signals = MutableStateFlow<OutputSignal?>(output.copy(deviceDetail = usbExclusivePcm))
         val shown = mutableStateOf(true)
@@ -419,6 +409,14 @@ class AudioSignalDialogTest {
                         "size=${layout.size} lineR=${layout.getLineRight(0)} maxL=${layout.layoutInput.maxLines} soft=${layout.layoutInput.softWrap}",
                     layout.hasVisualOverflow,
                 )
+                compose.runOnIdle { usbState.value = usbState.value.copy(generation = 2) }
+                slider.assertDoesNotExist()
+                compose.onNodeWithText(context.getString(R.string.audio_signal_pending)).performScrollTo().assertIsDisplayed()
+                compose.runOnIdle { signals.value = signals.value?.copy(usbGeneration = 2) }
+                slider.performScrollTo().assertIsDisplayed()
+                compose.runOnIdle { usbState.value = UsbExclusiveAudio.Snapshot(generation = 3) }
+                slider.assertDoesNotExist()
+                toggle.assertDoesNotExist()
             }
         } finally {
             compose.runOnIdle { shown.value = false }
@@ -426,20 +424,76 @@ class AudioSignalDialogTest {
     }
 
     @Test
+    fun dsdOutputRequiresConfirmationInAShortLargeFontDialog() {
+        val modes = listOf(DsdOutputMode.DOP_S24_3LE, DsdOutputMode.NATIVE_U32_BE, DsdOutputMode.NATIVE_U32_LE)
+        val shown = mutableStateOf(true)
+        val dark = mutableStateOf(false)
+        var confirmed: DsdOutputMode? = null
+        val originalInk = MeloraSettings.eInkMode.value
+        val originalAppearance = MeloraAppearance.mode
+        try {
+            compose.setContent {
+                MeloraTheme {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                        PlayerAppearanceProvider(dark = dark.value) {
+                            WithMeloraSheetTheme(darkTheme = dark.value) {
+                                if (shown.value) DsdOutputDialog("DSD128", modes, DsdOutputMode.PCM_FALLBACK,
+                                    onDismiss = { shown.value = false }) { confirmed = it; shown.value = false }
+                            }
+                        }
+                    }
+                }
+            }
+            val title = context.getString(R.string.audio_dsd_output_title, "DSD128")
+            val ok = compose.onNodeWithText(context.getString(android.R.string.ok))
+            for (appearance in 0..2) {
+                compose.runOnIdle {
+                    dark.value = appearance == 1
+                    MeloraSettings.eInkMode.value = appearance == 2
+                    shown.value = true
+                }
+                compose.waitUntil(5_000) { MeloraAppearance.isEInk == (appearance == 2) }
+                compose.awaitStable(compose.onNodeWithText(title))
+                compose.withDialogViewport(300, 220) {
+                    compose.onNodeWithText(context.getString(R.string.audio_dsd_output_warning)).performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText("PCM").performScrollTo().assertIsSelected()
+                    ok.performScrollTo().assertIsNotEnabled()
+                    for (mode in modes) {
+                        compose.onNodeWithText(mode.layout).performScrollTo().assertIsDisplayed()
+                            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+                            .performClick().assertIsSelected()
+                    }
+                    assertTrue(confirmed == null)
+                    if (appearance < 2) compose.onNodeWithText(context.getString(android.R.string.cancel)).performScrollTo().performClick()
+                    else ok.performScrollTo().assertIsDisplayed().performClick()
+                }
+                compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+                assertTrue(confirmed == if (appearance < 2) null else modes.last())
+            }
+        } finally {
+            compose.runOnIdle {
+                shown.value = false
+                MeloraSettings.eInkMode.value = originalInk
+                MeloraAppearance.mode = originalAppearance
+            }
+        }
+    }
+
+    @Test
     fun displaysDsdDirectAndFallbackSignalsInShortWindow() {
         val nativeStatus = context.getString(R.string.audio_dsd_usb_native, "DSD128", 2)
         val dopStatus = context.getString(R.string.audio_dsd_usb_dop, "DSD64", 2)
-        val fallbackNotice = context.getString(R.string.audio_dsd_fallback_no_dac)
+        val fallbackNotice = context.getString(R.string.audio_dsd_unconfirmed)
         val signals = MutableStateFlow<OutputSignal?>(
             OutputSignal(
                 decoded = "DSD128 · 1 bit · 5.6448 MHz · Stereo",
                 processing = context.getString(R.string.audio_dsd_bypass),
-                output = context.getString(R.string.audio_dsd_output_native, "DSD128", "5.6448", "Stereo"),
+                output = context.getString(R.string.audio_dsd_output_native, "DSD128", "5.6448", "U32 BE", "Stereo"),
                 device = "USB · XMOS DAC",
                 status = nativeStatus,
                 trackUid = current,
                 routed = true,
-                notice = context.getString(R.string.audio_dsd_usb_native_hw_vol, "-3.0"),
+                notice = context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, "-3.0"),
                 routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
                 usbExclusive = true,
             ),

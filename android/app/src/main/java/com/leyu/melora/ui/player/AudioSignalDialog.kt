@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -57,9 +61,13 @@ import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.BluetoothPlaybackCodecs
 import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.isBluetoothAudioOutputDevice
+import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
+import com.leyu.melora.playback.usb.dsdRateLabel
 import com.leyu.melora.ui.common.DuotoneIcons
+import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.theme.LightSheetFrost
@@ -84,7 +92,10 @@ internal fun AudioSignalDialog(
     val snapshot by signals.collectAsStateWithLifecycle()
     val codecByDevice by codecs.collectAsStateWithLifecycle()
     val usbSnapshot by usbExclusive.collectAsStateWithLifecycle()
-    val signal = snapshot?.takeIf { trackUid != null && it.trackUid == trackUid }
+    val signal = snapshot?.takeIf {
+        trackUid != null && it.trackUid == trackUid &&
+            (!it.usbExclusive || (usbSnapshot.enabled && it.usbGeneration == usbSnapshot.generation))
+    }
     val colors = LocalPlayerColors.current
     val sheet = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     WithMeloraSheetTheme(darkTheme = colors.isDark) {
@@ -204,7 +215,7 @@ private fun AudioSignalChain(
                     BluetoothCodecLine(route, bluetoothCodec)
                 }
                 if (label == R.string.audio_signal_device &&
-                    (usbSnapshot.connectedDevice != null || signal?.usbExclusive == true)
+                    (usbSnapshot.connectedDevice != null || usbSnapshot.enabled)
                 ) {
                     UsbExclusiveLine(signal, usbSnapshot)
                 }
@@ -221,7 +232,7 @@ private fun UsbExclusiveLine(
 ) {
     val context = LocalContext.current
     val palette = currentMeloraSheetPalette()
-    val active = usbSnapshot.enabled || signal?.usbExclusive == true
+    val active = usbSnapshot.enabled
     val textRes = if (active) R.string.usb_exclusive_disable else R.string.usb_exclusive_enable
     Column(Modifier.fillMaxWidth()) {
         if (active && signal?.usbExclusive == true) {
@@ -269,29 +280,88 @@ private fun UsbExclusiveLine(
                     inactiveTrackColor = if (palette.isEInk) palette.divider else palette.softFill,
                 ),
             )
+            val session = usbSnapshot.activeSession
+            val bitRate = signal.dsdBitRate
+            if (session != null && bitRate > 0) {
+                val modes = remember(session, bitRate) { session.dsdCandidates(bitRate).map { it.mode } }
+                if (modes.isNotEmpty()) {
+                    val confirmed by session.confirmedDsd.collectAsStateWithLifecycle()
+                    val selected = confirmed?.takeIf { it.bitRate == bitRate }?.mode ?: DsdOutputMode.PCM_FALLBACK
+                    var choosing by remember(session, bitRate, signal.trackUid) { mutableStateOf(false) }
+                    val label = dsdRateLabel(bitRate)
+                    UsbAction(stringResource(R.string.audio_dsd_output_choice, label, selected.layout)) { choosing = true }
+                    if (choosing) DsdOutputDialog(label, modes, selected, onDismiss = { choosing = false }) { mode ->
+                        choosing = false
+                        session.confirmDsd(bitRate, mode)
+                    }
+                }
+            }
         }
-        TextButton(
-            onClick = {
-                if (active) UsbExclusiveAudio.disable()
-                else UsbExclusiveAudio.requestEnable(context)
-            },
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        ) {
-            Text(
-                stringResource(textRes),
-                modifier = Modifier.fillMaxWidth(),
-                color = palette.titleAction,
-                softWrap = true,
-                maxLines = Int.MAX_VALUE,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                    lineBreak = LineBreak.Paragraph,
-                ),
-            )
+        UsbAction(stringResource(textRes)) {
+            if (active) UsbExclusiveAudio.disable() else UsbExclusiveAudio.requestEnable(context)
         }
     }
+}
+
+@Composable
+private fun UsbAction(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Text(
+            label, Modifier.fillMaxWidth(), color = currentMeloraSheetPalette().titleAction,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, lineBreak = LineBreak.Paragraph),
+        )
+    }
+}
+
+@Composable
+internal fun DsdOutputDialog(
+    label: String,
+    modes: List<DsdOutputMode>,
+    selected: DsdOutputMode,
+    onDismiss: () -> Unit,
+    onConfirm: (DsdOutputMode) -> Unit,
+) {
+    val colors = LocalPlayerColors.current
+    val palette = currentMeloraSheetPalette()
+    var choice by remember(selected) { mutableStateOf(selected) }
+    MeloraAlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.sheetBackground,
+        title = { Text(stringResource(R.string.audio_dsd_output_title, label), color = colors.textPrimary) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.audio_dsd_output_warning), color = colors.textSecondary)
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup()) {
+                    for (mode in listOf(DsdOutputMode.PCM_FALLBACK) + modes) {
+                        val checked = choice == mode
+                        Row(
+                            Modifier.fillMaxWidth().selectable(checked, role = Role.RadioButton) { choice = mode }
+                                .heightIn(min = 48.dp).padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(mode.layout, Modifier.weight(1f), color = if (checked) palette.titleAction else colors.textPrimary)
+                            Box(Modifier.size(20.dp)) {
+                                if (checked) Icon(MeloraIcons.Check, null, tint = palette.titleAction)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = choice != selected, onClick = { onConfirm(choice) }) {
+                Text(stringResource(android.R.string.ok), color = if (choice == selected) colors.textSecondary else palette.titleAction)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel), color = colors.textSecondary) }
+        },
+    )
 }
 
 @Composable

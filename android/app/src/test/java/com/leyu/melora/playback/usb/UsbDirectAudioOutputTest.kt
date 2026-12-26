@@ -210,17 +210,17 @@ class UsbDirectAudioOutputTest {
         val rates = intArrayOf(44_100, 48_000, 96_000, 176_400, 192_000, 384_000)
         assertTrue(pcmOnly16.supportedPcmRates(rates, true).contentEquals(intArrayOf(44_100, 48_000, 96_000, 176_400, 192_000, 384_000)))
         assertTrue(pcmOnly16.supportedPcmBitDepths().contentEquals(intArrayOf(16)))
-        assertFalse(pcmOnly16.supportsDirectDsd(rates, true))
+        assertTrue(pcmOnly16.dsdCandidates(2_822_400, rates, true).isEmpty())
 
-        val dopCapable = pcmOnly16.copy(
+        val pcmCarrier = pcmOnly16.copy(
             alts = listOf(
                 UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1),
                 UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1),
                 UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.SYNC, 384, 1),
             ),
         )
-        assertTrue(dopCapable.supportedPcmBitDepths().contentEquals(intArrayOf(16, 24, 32)))
-        assertTrue(dopCapable.supportsDirectDsd(rates, true))
+        assertTrue(pcmCarrier.supportedPcmBitDepths().contentEquals(intArrayOf(16, 24, 32)))
+        assertEquals(DsdOutputMode.DOP_S24_3LE, pcmCarrier.dsdCandidates(2_822_400, rates, true).single().mode)
 
         val nativeOnly = pcmOnly16.copy(
             alts = listOf(
@@ -228,8 +228,8 @@ class UsbDirectAudioOutputTest {
             ),
         )
         assertTrue(nativeOnly.supportedPcmRates(rates, true).isEmpty())
-        assertTrue(nativeOnly.supportsDirectDsd(intArrayOf(88_200, 176_400), true))
-        assertFalse(nativeOnly.supportsDirectDsd(intArrayOf(44_100, 48_000), true))
+        assertEquals(2, nativeOnly.dsdCandidates(2_822_400, intArrayOf(88_200, 176_400), true).size)
+        assertTrue(nativeOnly.dsdCandidates(2_822_400, intArrayOf(44_100, 48_000), true).isEmpty())
     }
 
     @Test fun intentionalCloseLeavesUnacceptedBytesAndDoesNotSignalFailure() {

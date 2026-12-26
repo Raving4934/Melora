@@ -96,51 +96,53 @@ class UsbAudioModelsTest {
         assertTrue(UsbAppliedVolume(gainQ15 = duck.copy(playerGain = 1f).gainQ15).allowsDirectDsd)
     }
 
-    @Test fun selectDsdOutputModeEnforcesSafetyGateAndHardwareCaps() {
-        val nicehckRates = intArrayOf(8_000, 16_000, 32_000, 44_100, 48_000, 96_000, 192_000, 384_000)
-        // NICEHCK lacks RAW_DATA and 176.4/352.8 kHz clocks -> always PCM_FALLBACK.
-        for (rate in intArrayOf(2_822_400, 5_644_800, 11_289_600)) {
-            val d = selectDsdOutputMode(rate, 2, true, false, true, true, nicehck, nicehckRates, true)
-            assertEquals(DsdOutputMode.PCM_FALLBACK, d.mode)
-            assertEquals(DsdBlockReason.NO_DAC_SUPPORT, d.reason)
+    @Test fun pcmClocksAndRawFlagsAloneNeverEnableDsd() {
+        val rates = intArrayOf(44_100, 48_000, 96_000, 192_000, 384_000)
+        for (rate in listOf(2_822_400, 3_072_000, 5_644_800, 6_144_000, 11_289_600)) {
+            val candidates = nicehck.dsdCandidates(rate, rates, true)
+            assertEquals(rate / 16 in rates, candidates.isNotEmpty())
+            assertEquals(DsdBlockReason.UNCONFIRMED, selectDsdOutputMode(rate, 2, true, false, true, true, null))
         }
+        val raw = nicehck.alts.last().copy(formatFlags = UsbFormatFlags.RAW_DATA)
+        val xmos = nicehck.copy(alts = nicehck.alts + raw)
+        val clocks = intArrayOf(88_200, 176_400, 352_800)
+        val modes = xmos.dsdCandidates(5_644_800, clocks, true)
+        assertEquals(listOf(DsdOutputMode.DOP_S24_3LE, DsdOutputMode.NATIVE_U32_BE, DsdOutputMode.NATIVE_U32_LE),
+            modes.map { it.mode })
+        assertEquals(listOf(352_800, 176_400, 176_400), modes.map { it.usbSampleRate })
+        for (mode in modes) {
+            assertEquals(5_644_800, mode.bitRate)
+            assertTrue(mode.alt === if (mode.mode.isNative) raw else nicehck.alts[1])
+            assertEquals(mode, selectDsdOutputMode(mode.bitRate, 2, true, false, true, true, mode))
+            assertEquals(DsdBlockReason.UNCONFIRMED, selectDsdOutputMode(6_144_000, 2, true, false, true, true, mode))
+        }
+    }
 
-        val xmos = nicehck.copy(
-            alts = listOf(
-                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.ASYNC, 288, 1),
-                UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.ASYNC, 384, 1),
-                UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.RAW_DATA, 2, 4, 32, 0x01, UsbSyncType.ASYNC, 384, 1),
-            ),
-        )
-        val xmosRates = intArrayOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000)
+    @Test fun dsdCandidatesUseOnlyUnambiguousStereoLayoutsAndRealAltRates() {
+        val pcm = nicehck.alts.last()
+        val raw = pcm.copy(formatFlags = UsbFormatFlags.RAW_DATA)
+        val continuous = pcm.copy(uacVersion = 1, discreteRates = intArrayOf(176_400))
+        fun choices(alt: UsbAudioAltSetting, highSpeed: Boolean = true) = nicehck.copy(alts = listOf(alt))
+            .dsdCandidates(2_822_400, intArrayOf(88_200, 176_400), highSpeed)
+        assertEquals(DsdOutputMode.DOP_S32_LE, choices(continuous).single().mode)
+        assertTrue(choices(continuous.copy(discreteRates = intArrayOf(48_000))).isEmpty())
+        assertTrue(choices(pcm, highSpeed = false).isEmpty())
+        for (alt in listOf(pcm.copy(channels = 1), pcm.copy(bitResolution = 20),
+            pcm.copy(subslotSize = 3), raw.copy(bitResolution = 24), raw.copy(channels = 6),
+            raw.copy(formatFlags = UsbFormatFlags.PCM or UsbFormatFlags.RAW_DATA))) {
+            assertTrue(choices(alt).isEmpty())
+        }
+        assertTrue(nicehck.dsdCandidates(2_822_401, intArrayOf(176_400), true).isEmpty())
+    }
 
-        // Prefers Native DSD (RAW_DATA) at dsd_rate / 32.
-        val native = selectDsdOutputMode(5_644_800, 2, true, false, true, true, xmos, xmosRates, true)
-        assertEquals(DsdOutputMode.NATIVE_U32_BE, native.mode)
-        assertEquals(DsdBlockReason.OK, native.reason)
-        assertEquals(2, native.altIndex)
-        assertEquals(176_400, native.usbSampleRate)
-
-        // Falls back to DoP S24_3LE at dsd_rate / 16 when Native DSD disabled.
-        val dop = selectDsdOutputMode(2_822_400, 2, true, false, true, true, xmos, xmosRates, true, allowNativeDsd = false)
-        assertEquals(DsdOutputMode.DOP_S24_3LE, dop.mode)
-        assertEquals(DsdBlockReason.OK, dop.reason)
-        assertEquals(0, dop.altIndex)
-        assertEquals(176_400, dop.usbSampleRate)
-
-        // All 5 hard safety gates block individually.
-        assertEquals(DsdBlockReason.NOT_EXCLUSIVE_USB,
-            selectDsdOutputMode(2_822_400, 2, false, false, true, true, xmos, xmosRates, true).reason)
-        assertEquals(DsdBlockReason.DSP_ACTIVE,
-            selectDsdOutputMode(2_822_400, 2, true, true, true, true, xmos, xmosRates, true).reason)
-        assertEquals(DsdBlockReason.SPEED_NOT_UNITY,
-            selectDsdOutputMode(2_822_400, 2, true, false, false, true, xmos, xmosRates, true).reason)
-        assertEquals(DsdBlockReason.SW_VOLUME,
-            selectDsdOutputMode(2_822_400, 2, true, false, true, false, xmos, xmosRates, true).reason)
-        assertEquals(DsdBlockReason.UNSUPPORTED_CHANNELS,
-            selectDsdOutputMode(2_822_400, 1, true, false, true, true, xmos, xmosRates, true).reason)
-        assertEquals(DsdBlockReason.INVALID_RATE,
-            selectDsdOutputMode(44_100, 2, true, false, true, true, xmos, xmosRates, true).reason)
+    @Test fun confirmedDsdStillRequiresTheEntireProcessingPathToBeCompatible() {
+        val mode = nicehck.dsdCandidates(2_822_400, intArrayOf(176_400), true).single()
+        assertEquals(DsdBlockReason.NOT_EXCLUSIVE_USB, selectDsdOutputMode(mode.bitRate, 2, false, false, true, true, mode))
+        assertEquals(DsdBlockReason.DSP_ACTIVE, selectDsdOutputMode(mode.bitRate, 2, true, true, true, true, mode))
+        assertEquals(DsdBlockReason.SPEED_NOT_UNITY, selectDsdOutputMode(mode.bitRate, 2, true, false, false, true, mode))
+        assertEquals(DsdBlockReason.SW_VOLUME, selectDsdOutputMode(mode.bitRate, 2, true, false, true, false, mode))
+        assertEquals(DsdBlockReason.UNSUPPORTED_CHANNELS, selectDsdOutputMode(mode.bitRate, 1, true, false, true, true, mode))
+        assertEquals(DsdBlockReason.INVALID_RATE, selectDsdOutputMode(44_100, 2, true, false, true, true, mode))
 
         // DSD rate labels
         assertEquals("DSD64", dsdRateLabel(2_822_400))

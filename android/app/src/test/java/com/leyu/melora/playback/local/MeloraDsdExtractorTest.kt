@@ -20,6 +20,17 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class MeloraDsdExtractorTest {
+    @Test fun acceptsOnlyStandardDsdByteRatesFromBothFamilies() {
+        for (base in listOf(44_100, 48_000)) {
+            for (multiple in 0..256) {
+                val rate = base * multiple
+                assertEquals(multiple in listOf(8, 16, 32, 64, 128), isValidDsdByteRate(rate))
+                assertFalse(isValidDsdByteRate(rate + 1))
+            }
+        }
+        assertFalse(isValidDsdByteRate(-352_800))
+    }
+
     private class MemoryExtractorInput(private val data: ByteArray) : ExtractorInput {
         private var readPos = 0
         private var peekPos = 0

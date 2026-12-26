@@ -19,15 +19,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 internal fun isValidDsdByteRate(byteRate: Int): Boolean {
-    if (byteRate <= 0) return false
-    for (base in intArrayOf(44_100, 48_000)) {
-        var mult = 8
-        while (mult <= 128) {
-            if (byteRate == base * mult) return true
-            mult *= 2
-        }
+    val multiple = when {
+        byteRate % 44_100 == 0 -> byteRate / 44_100
+        byteRate % 48_000 == 0 -> byteRate / 48_000
+        else -> return false
     }
-    return false
+    return multiple in 8..128 && Integer.bitCount(multiple) == 1
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

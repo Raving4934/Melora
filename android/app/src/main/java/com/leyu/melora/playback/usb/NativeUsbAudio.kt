@@ -65,20 +65,6 @@ internal object NativeUsbAudio {
     // false 表示仍有内核持有的请求，必须关闭连接后才能释放。
     external fun nativeCloseStream(handle: Long, connectionClosed: Boolean): Boolean
 
-    external fun nativeSelectDsdMode(
-        rawDesc: ByteArray,
-        clockRates: IntArray,
-        isHighSpeed: Boolean,
-        dsdBitRate: Int,
-        channels: Int,
-        exclusiveUsbActive: Boolean,
-        dspActive: Boolean,
-        speedIsUnity: Boolean,
-        swVolumeIsUnity: Boolean,
-        allowNativeDsd: Boolean,
-        preferU32Le: Boolean,
-    ): IntArray?
-
     fun parseDescriptor(rawDesc: ByteArray): UsbAudioDescriptor? {
         val header = nativeParseHeader(rawDesc) ?: return null
         if (header.size < 10) return null

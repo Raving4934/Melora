@@ -23,7 +23,6 @@ internal interface UsbStreamBridge : Closeable {
     val isClosed: Boolean get() = false
     val supportedRates: IntArray get() = IntArray(0)
     val supportedBitDepths: IntArray get() = IntArray(0)
-    val supportsDsd: Boolean get() = false
     fun start(): Boolean
     fun pause()
     fun write(buffer: ByteBuffer): Int
@@ -47,12 +46,8 @@ internal class RealUsbStreamBridge(
     override val readbackRate: Int = stream.stats()?.readbackRate ?: 0
     override val dsdMode: DsdOutputMode get() = stream.dsdMode
     override val isClosed: Boolean get() = stream.isClosed || session.isClosing
-    override val supportedRates: IntArray
-        get() = session.descriptor.supportedPcmRates(session.clockRates, session.isHighSpeed)
-    override val supportedBitDepths: IntArray
-        get() = session.descriptor.supportedPcmBitDepths()
-    override val supportsDsd: Boolean
-        get() = session.descriptor.supportsDirectDsd(session.clockRates, session.isHighSpeed)
+    override val supportedRates = session.descriptor.supportedPcmRates(session.clockRates, session.isHighSpeed)
+    override val supportedBitDepths = session.descriptor.supportedPcmBitDepths()
 
     override fun start(): Boolean = stream.start()
     override fun pause() = stream.pause()

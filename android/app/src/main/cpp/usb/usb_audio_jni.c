@@ -1022,49 +1022,6 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSi
     }
 }
 
-JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSelectDsdMode(
-    JNIEnv *env, jobject thiz, jbyteArray raw_desc, jintArray clock_rates_arr, jboolean is_high_speed,
-    jint dsd_bit_rate, jint channels, jboolean exclusive_usb_active, jboolean dsp_active,
-    jboolean speed_is_unity, jboolean sw_volume_is_unity, jboolean allow_native_dsd, jboolean prefer_u32_le) {
-    (void)thiz;
-    UacDeviceInfo info;
-    if (!parse_from_java(env, raw_desc, &info)) return NULL;
-    uint32_t *clock_rates = NULL;
-    size_t num_rates = 0;
-    if (clock_rates_arr) {
-        jsize n = (*env)->GetArrayLength(env, clock_rates_arr);
-        if (n > 0) {
-            jint *elems = (*env)->GetIntArrayElements(env, clock_rates_arr, NULL);
-            if (elems) {
-                clock_rates = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
-                if (clock_rates) {
-                    for (jsize i = 0; i < n; i++) clock_rates[i] = (uint32_t)elems[i];
-                    num_rates = (size_t)n;
-                }
-                (*env)->ReleaseIntArrayElements(env, clock_rates_arr, elems, JNI_ABORT);
-            }
-        }
-    }
-    DsdSourceSpec src = {
-        .dsd_bit_rate = dsd_bit_rate > 0 ? (uint32_t)dsd_bit_rate : 0u,
-        .channels = (channels > 0 && channels <= 255) ? (uint8_t)channels : 0u,
-    };
-    DsdPlaybackState state = {
-        .exclusive_usb_active = exclusive_usb_active == JNI_TRUE,
-        .dsp_or_eq_active = dsp_active == JNI_TRUE,
-        .speed_is_unity = speed_is_unity == JNI_TRUE,
-        .sw_volume_is_unity = sw_volume_is_unity == JNI_TRUE,
-        .allow_native_dsd = allow_native_dsd == JNI_TRUE,
-        .prefer_u32_le = prefer_u32_le == JNI_TRUE,
-    };
-    DsdModeDecision d = dsd_select_output_mode(&src, &state, &info, clock_rates, num_rates, is_high_speed == JNI_TRUE);
-    free(clock_rates);
-    jint out[5] = { (jint)d.mode, (jint)d.reason, d.alt_index, (jint)d.usb_sample_rate, d.subslot_size };
-    jintArray arr = (*env)->NewIntArray(env, 5);
-    if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 5, out);
-    return arr;
-}
-
 JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeFlush(
     JNIEnv *env, jobject thiz, jlong handle) {
     (void)env;
