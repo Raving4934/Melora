@@ -50,6 +50,12 @@ class PcmOutputInstrumentedTest {
     }
     private fun <T> main(block: () -> T) = runBlocking(Dispatchers.Main) { block() }
 
+    private fun File.writeSilence(rate: Int, width: Int, seconds: Int = 6) = outputStream().use { out ->
+        out.write(pcmHeader(rate, 2, width, rate.toLong() * seconds))
+        val second = ByteArray(rate * 2 * width)
+        repeat(seconds) { out.write(second) }
+    }
+
     @Test
     fun inputSignalFollowsTheFileAndOccurrenceAcrossReopens() {
         val uid = "tx_signal_" + System.nanoTime()
@@ -122,11 +128,7 @@ class PcmOutputInstrumentedTest {
         }
         try {
             for (rate in listOf(44_100, 48_000, 88_200, 96_000, 176_400, 192_000)) for (bytes in 2..4) {
-                file.outputStream().use {
-                    it.write(pcmHeader(rate, 2, bytes, rate * 6L))
-                    val second = ByteArray(rate * 2 * bytes)
-                    repeat(6) { _ -> it.write(second) }
-                }
+                file.writeSilence(rate, bytes)
                 main {
                     player.setMediaItem(MediaItem.Builder().setMediaId("dac-$rate-$bytes").setUri(Uri.fromFile(file)).build())
                     player.prepare()
@@ -202,10 +204,7 @@ class PcmOutputInstrumentedTest {
             }
         }
         try {
-            file.outputStream().use {
-                it.write(pcmHeader(rate, 2, width, rate.toLong()))
-                it.write(ByteArray(rate * 2 * width))
-            }
+            file.writeSilence(rate, width, seconds = 1)
             main {
                 player.volume = 0f
                 player.setPlaybackSpeed(1.25f)
@@ -244,13 +243,7 @@ class PcmOutputInstrumentedTest {
     @Test(timeout = 60_000)
     fun widePcmSeekDspAndQueueUseActualTrackFormats() {
         val files = listOf(3, 4, 2).map { bytes ->
-            File.createTempFile("pcm-$bytes-", ".wav", context.cacheDir).apply {
-                outputStream().use {
-                    it.write(pcmHeader(96_000, 2, bytes, 96_000 * 6L))
-                    val samples = ByteArray(96_000 * 2 * bytes)
-                    repeat(6) { _ -> it.write(samples) }
-                }
-            }
+            File.createTempFile("pcm-$bytes-", ".wav", context.cacheDir).apply { writeSilence(96_000, bytes) }
         }
         val flac = File.createTempFile("pcm-", ".flac", context.cacheDir)
         instrumentation.context.assets.open("audio/scheduling-12s-24.flac").use { flac.writeBytes(it.readBytes()) }
@@ -290,9 +283,12 @@ class PcmOutputInstrumentedTest {
             val first = await(0) { it.decoded.startsWith("24 bit") }
             assertTrue(first.output, first.output.startsWith("24 bit") || first.output.startsWith("Float32"))
             assertTrue(first.output.contains(" · 96 kHz · "))
+            val opened = tracks.get()
             main { player.pause(); player.seekTo(1300); player.play() }
             await(0) { main { player.currentPosition >= 1450 } }
-            val opened = tracks.get()
+            main { player.seekTo(300) }
+            await(0) { main { player.currentPosition in 450L..1250L } }
+            assertEquals("同曲快进和回拖不应重建音轨", opened, tracks.get())
             val hall = context.getString(R.string.dsp_hall)
             val eq = context.getString(R.string.audio_pcm_eq)
             val pending = context.getString(R.string.audio_pcm_effects_pending)

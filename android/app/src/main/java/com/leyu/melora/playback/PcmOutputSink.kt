@@ -418,10 +418,9 @@ internal class PcmOutputSink(
         pipeline?.reset()
         pipeline = null
         probe.reset()
-        // 同曲跳转时渲染器已暂停。保留已协商的 USB 输出，避免清除、重新申请混音格式。
+        // 定位时渲染器已暂停。清空旧帧，下一包仍按实际格式和路由决定是否换轨。
         val current = stream
-        val reusable = current?.usb?.let { !it.failed && !it.bridge.isClosed } ?: route.hasUsbPreference
-        if (reusable && !playing && current?.stopped == false) current.flush()
+        if (!playing && current?.canFlush == true) current.flush()
         else releaseStream()
         writing = false
         draining = false
@@ -506,6 +505,7 @@ internal class PcmOutputSink(
         var stopped = false
             private set
         var timeUs = 0L
+        val canFlush get() = !stopped && (usb == null || !usb.failed && !usb.bridge.isClosed)
         val pending get(): Boolean {
             if (usb?.bridge?.isClosed == true) return false
             val head = output.positionUs
