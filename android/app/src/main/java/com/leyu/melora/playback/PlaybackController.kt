@@ -2242,15 +2242,20 @@ internal fun playbackQueueFingerprint(tracks: List<UiTrack>, index: Int): String
         }
     }
 
+internal data class NotificationLyricCue(val text: String?, val nextBoundaryMs: Long?)
+
 /** 只使用当前歌曲的歌词；切歌时旧歌词尚未清空也不能写入新歌曲。 */
-internal fun notificationLyricLine(
+internal fun notificationLyricCue(
     enabled: Boolean,
     currentUid: String?,
     positionMs: Long,
     lyric: PlayerLyric?,
-): String? {
+    cachedTimeline: LyricTimeline? = null,
+): NotificationLyricCue? {
     if (!enabled || currentUid == null || lyric?.uid != currentUid) return null
-    return lyric.lines.getOrNull(lyricIndexAt(lyric.lines, positionMs))?.text?.takeIf { it.isNotBlank() }
+    val timeline = cachedTimeline?.takeIf { it.lines === lyric.lines } ?: LyricTimeline(lyric.lines)
+    val text = timeline.foregroundLineAt(positionMs)?.text?.takeIf { it.isNotBlank() }
+    return NotificationLyricCue(text, timeline.nextBoundaryAfter(positionMs))
 }
 
 /** 单曲队列策略：按 uid 去重，不把来源列表隐式变成播放队列。 */

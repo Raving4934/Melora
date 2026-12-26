@@ -118,6 +118,40 @@ class NotificationMetadataTest {
     }
 
     @Test
+    fun bluetoothExplicitGapRestoresTitleWhenARepeatedItemBecomesCurrent() {
+        val queue = Queue("a", "a")
+        val lines = lyric("a").copy(lines = listOf(
+            LyricLine(20, "Harmony", endMs = 90, isBackground = true),
+            LyricLine(100, "Short", endMs = 180),
+            LyricLine(400, "Last", endMs = 600),
+        ))
+        queue.positionMs = 100
+        assertEquals(180L, syncNotificationMetadata(queue.player, lines, false, false, bluetoothLyricsActive = true))
+        assertEquals("Short", queue.items[0].mediaMetadata.title)
+        assertEquals("Title a", queue.items[1].mediaMetadata.title)
+
+        queue.mode = PlayMode.Single
+        queue.currentIndex = 1
+        queue.positionMs = 180
+        assertEquals(400L, syncNotificationMetadata(queue.player, lines, false, false, bluetoothLyricsActive = true))
+        assertEquals(listOf("Title a", "Title a"), queue.items.map { it.mediaMetadata.title })
+
+        queue.positionMs = 400
+        assertEquals(600L, syncNotificationMetadata(
+            queue.player, lines, false, false, currentOnly = true, bluetoothLyricsActive = true,
+        ))
+        assertEquals(listOf("Title a", "Last"), queue.items.map { it.mediaMetadata.title })
+        queue.positionMs = 600
+        assertEquals(null, syncNotificationMetadata(
+            queue.player, lines, false, false, currentOnly = true, bluetoothLyricsActive = true,
+        ))
+        assertEquals(listOf("Title a", "Title a"), queue.items.map { it.mediaMetadata.title })
+        assertEquals(1, queue.currentIndex)
+        assertEquals(600L, queue.positionMs)
+        assertEquals(PlayMode.Single, queue.mode)
+    }
+
+    @Test
     fun changingTrackRestoresPreviousArtistAndRejectsLateLyrics() {
         val queue = Queue("a", "b")
         queue.positionMs = 500

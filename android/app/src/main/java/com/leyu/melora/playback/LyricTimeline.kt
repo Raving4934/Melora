@@ -15,8 +15,10 @@ internal fun lyricPositionAt(state: PlayerUiState, nowMs: Long): Long {
 
 /** 显示下界可能暂时领先；按采样位置等待真实时钟到达句界。 */
 internal fun PlayerUiState.lyricDelayUntil(boundaryMs: Long, nowMs: Long): Long =
-    kotlin.math.ceil((boundaryMs - projectedPositionAt(nowMs)) / positionSampleSpeed.toDouble())
-        .toLong().coerceAtLeast(1L)
+    lyricBoundaryDelayMs(boundaryMs, projectedPositionAt(nowMs), positionSampleSpeed)
+
+internal fun lyricBoundaryDelayMs(boundaryMs: Long, positionMs: Long, speed: Float): Long =
+    kotlin.math.ceil((boundaryMs - positionMs) / speed.toDouble()).toLong().coerceAtLeast(1L)
 
 /** 发布事件和周期采样共用同一校时规则；Seek/切歌等真正不连续事件必须立即重锚。 */
 internal fun PlayerUiState.samplePosition(
@@ -45,7 +47,7 @@ internal fun lyricIndexAt(lines: List<LyricLine>, positionMs: Long, includeBackg
         if (lines[middle].startMs <= positionMs) low = middle + 1 else high = middle
     }
     var index = low - 1
-    if (!includeBackground) while (index > 0 && lines[index].isBackground) index--
+    if (!includeBackground) while (index >= 0 && lines[index].isBackground) index--
     return index
 }
 
@@ -96,6 +98,9 @@ internal class LyricTimeline(val lines: List<LyricLine>) {
         lastTime = timeMs
         return frame
     }
+
+    fun foregroundLineAt(timeMs: Long): LyricLine? =
+        at(timeMs).activeIndices.asSequence().filterNot { lines[it].isBackground }.maxOrNull()?.let(lines::get)
 
     fun nextBoundaryAfter(timeMs: Long): Long? =
         events.getOrNull(eventIndexAfter(timeMs))?.time?.takeUnless { it == Long.MAX_VALUE }

@@ -52,7 +52,7 @@ class LyricCacheInstrumentedTest {
             val lyric = checkNotNull(LyricRepository.observe(context, track, null).first())
             assertEquals(song.name, lyric.lines.single().text)
             assertEquals(song.audioUid, lyric.uid)
-            assertEquals(song.name, notificationLyricLine(true, track.audioUid, 100L, lyric))
+            assertEquals(song.name, notificationLyricCue(true, track.audioUid, 100L, lyric)?.text)
         }
         val selected = PlayerLyric(music.uid, "歌", "歌手", listOf(
             LyricLine(0, "唱词", endMs = 500, words = listOf(LyricWord("唱词", 0, 500))),

@@ -35,6 +35,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -59,6 +60,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var bluetoothOutput: StateFlow<Boolean>
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val notificationId = notificationIds.incrementAndGet()
+    private var notificationLyricTimeline: LyricTimeline? = null
+    private var notificationLyricWakeup: Job? = null
 
     private val artworkListener: (String, String) -> Unit = { _, _ ->
         serviceScope.launch { refreshNotificationMetadata() }
@@ -112,11 +115,6 @@ class PlaybackService : MediaSessionService() {
             while (isActive) {
                 delay(500)
                 audioOutputMonitor?.check()
-                if (MeloraSettings.notificationLyrics.value ||
-                    (MeloraSettings.bluetoothLyrics.value && bluetoothOutput.value)
-                ) {
-                    refreshNotificationMetadata(currentOnly = true)
-                }
             }
         }
         player.followAudioFocusSettings(serviceScope)
@@ -178,7 +176,16 @@ class PlaybackService : MediaSessionService() {
                     })
                 }
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) refreshCustomLayout()
-                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshNotificationMetadata()
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    refreshNotificationMetadata()
+                } else if (events.containsAny(
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                    )
+                ) {
+                    refreshNotificationMetadata(currentOnly = true)
+                }
             }
         })
         serviceScope.launch { UserLibrary.favoriteUids.collectLatest { refreshCustomLayout() } }
@@ -214,14 +221,30 @@ class PlaybackService : MediaSessionService() {
 
     private fun refreshNotificationMetadata(currentOnly: Boolean = false) {
         val player = mediaSession?.player ?: return
-        syncNotificationMetadata(
+        val lyricsEnabled = MeloraSettings.notificationLyrics.value
+        val bluetoothLyricsActive = MeloraSettings.bluetoothLyrics.value && bluetoothOutput.value
+        val lyric = PlaybackController.lyric.value.takeIf { lyricsEnabled || bluetoothLyricsActive }
+        val timeline = notificationLyricTimeline?.takeIf { it.lines === lyric?.lines }
+            ?: lyric?.lines?.let(::LyricTimeline)
+        notificationLyricTimeline = timeline
+        val boundaryMs = syncNotificationMetadata(
             player,
-            PlaybackController.lyric.value,
-            MeloraSettings.notificationLyrics.value,
+            lyric,
+            lyricsEnabled,
             MeloraSettings.showNotificationCover.value,
             currentOnly,
-            bluetoothLyricsActive = MeloraSettings.bluetoothLyrics.value && bluetoothOutput.value,
+            bluetoothLyricsActive = bluetoothLyricsActive,
+            cachedTimeline = timeline,
         )
+        notificationLyricWakeup?.cancel()
+        notificationLyricWakeup = boundaryMs?.takeIf { player.isPlaying }?.let { boundary ->
+            val delayMs = lyricBoundaryDelayMs(boundary, player.currentPosition, player.playbackParameters.speed)
+            serviceScope.launch {
+                delay(delayMs)
+                notificationLyricWakeup = null
+                refreshNotificationMetadata(currentOnly = true)
+            }
+        }
     }
 
     // ---------- 系统控制中心按钮 ----------
@@ -501,17 +524,21 @@ internal fun syncNotificationMetadata(
     coverEnabled: Boolean,
     currentOnly: Boolean = false,
     bluetoothLyricsActive: Boolean = false,
-) {
+    cachedTimeline: LyricTimeline? = null,
+): Long? {
     val currentIndex = player.currentMediaItemIndex
     val positionMs = player.currentPosition
     val indices = 0 until player.mediaItemCount
-    if (currentOnly && currentIndex !in indices) return
+    if (currentOnly && currentIndex !in indices) return null
+    var nextBoundary: Long? = null
     for (index in if (currentOnly) currentIndex..currentIndex else indices) {
         val item = player.getMediaItemAt(index)
         val track = TrackRegistry.get(item.mediaId) ?: continue
         val current = index == currentIndex
         val lyricLine = if (current) {
-            notificationLyricLine(lyricsEnabled || bluetoothLyricsActive, track.audioUid, positionMs, lyric)
+            val cue = notificationLyricCue(lyricsEnabled || bluetoothLyricsActive, track.audioUid, positionMs, lyric, cachedTimeline)
+            nextBoundary = cue?.nextBoundaryMs
+            cue?.text
         } else null
         val bluetoothTitle = lyricLine.takeIf { bluetoothLyricsActive }
         val title = bluetoothTitle ?: track.title
@@ -543,6 +570,7 @@ internal fun syncNotificationMetadata(
             ).build(),
         )
     }
+    return nextBoundary
 }
 
 /** 对外提供标准媒体控制；用户库修改和退出等私有命令只允许本应用/系统信任的控制器。 */
