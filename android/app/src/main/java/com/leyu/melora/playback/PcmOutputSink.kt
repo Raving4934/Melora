@@ -176,6 +176,8 @@ internal class PcmOutputSink(
             (isDsd != (prevDecision != null)) ||
             route.needsReopen(clean && exact, sourceEncoding)
         if (!newTrack && !draining && !changeOutput && applied == speed) return true
+        // 下一块输入才确定切速。此前撤回请求时不能把自然曲尾当作变速尾包。
+        if (!newTrack) processors.onSpeedChangeRequested(speed)
         draining = true
         if (!drain(newTrack)) return false
         if (newTrack) processors.onDiscontinuity()
@@ -379,7 +381,6 @@ internal class PcmOutputSink(
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
         parameters = playbackParameters
         retireInvalidUsb()
-        processors.onSpeedChangeRequested(parameters)
     }
 
     override fun getPlaybackParameters(): PlaybackParameters = parameters

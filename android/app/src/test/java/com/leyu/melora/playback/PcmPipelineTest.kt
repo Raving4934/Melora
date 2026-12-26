@@ -272,6 +272,24 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun cancelledSpeedRequestDoesNotSmoothTheNaturalSonicTail() {
+        fun render(revert: Boolean) = RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val speed = PlaybackParameters(1.25f)
+            playback.sink.setPlaybackParameters(speed)
+            repeat(10) { block ->
+                val input = data(9_600).apply { repeat(4_800) { putShort(10_000) }; flip() }
+                playback.write(input, block * 100_000L)
+                if (block == 2 && revert) {
+                    playback.sink.setPlaybackParameters(PlaybackParameters.DEFAULT)
+                    playback.sink.setPlaybackParameters(speed)
+                }
+            }
+            playback.finish()
+            playback.bytes.toByteArray()
+        }
+        assertArrayEquals(render(false), render(true))
+    }
+
     @Test fun sinkKeepsTheFadeFromSonicToRawPcmAcrossShortWrites() {
         RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             playback.sink.setPlaybackParameters(PlaybackParameters(1.5f))
