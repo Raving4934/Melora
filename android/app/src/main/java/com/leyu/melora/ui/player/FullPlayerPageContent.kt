@@ -323,6 +323,7 @@ internal fun FullPlayerPageContent(
 ) {
     val track = state.current
     val autoSwitch by MeloraSettings.autoSwitchSource.collectAsStateWithLifecycle()
+    val playbackSource = playbackSourceInfo(state, autoSwitch)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val playerColors = LocalPlayerColors.current
@@ -672,7 +673,7 @@ internal fun FullPlayerPageContent(
                             twoPanes = twoPanes,
                             track = track,
                             audioSpec = state.audioSpec,
-                            source = playbackSourceInfo(state, autoSwitch),
+                            source = playbackSource,
                             lyricSource = lyricSource,
                             onOpenAudioSignal = { showAudioSignal = true },
                             onOpenAlbum = { album ->
@@ -1048,7 +1049,7 @@ internal fun FullPlayerPageContent(
 
     if (showAudioSignal && isVisible && !isCollapsed) {
         AudioSignalDialog(state.signalKey, state.audioSpec, onDismiss = { showAudioSignal = false },
-            sourceName = track?.let { sourceAliasDisplay(it.source.orEmpty(), platformLabel(it.source)) })
+            sourceName = playbackSource.name.takeIf { track != null })
     }
 
     if (showCoverPicker) {

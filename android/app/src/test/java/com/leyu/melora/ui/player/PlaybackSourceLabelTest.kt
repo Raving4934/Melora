@@ -48,6 +48,16 @@ class PlaybackSourceLabelTest {
         assertEquals("播放源：缓存", playbackSourceInfo(pending.copy(resolving = false), false).summary)
     }
 
+    @Test fun signalOriginDescribesTheSelectedFileAndKeepsPlatformSeparate() {
+        val song = UiTrack("tx_track", "歌曲", "歌手", "专辑", source = "tx")
+        val local = state("local").copy(current = song)
+        assertEquals("QQ 音乐", platformLabel(song.source))
+        assertEquals("本地下载", playbackSourceInfo(local, true).name)
+        assertEquals("缓存", playbackSourceInfo(local.copy(fromCompleteCache = true), true).name)
+        val network = local.copy(resolvedBy = "lx:fixture.js:hash")
+        assertEquals("fixture", playbackSourceInfo(network, true).name)
+    }
+
     @Test fun switchingBackToNetworkDoesNotKeepTheCacheLabel() {
         val cached = state("lx:label-test.js:hash", "tx").copy(fromCompleteCache = true)
         assertEquals("播放源：缓存", playbackSourceInfo(cached, true).summary)
