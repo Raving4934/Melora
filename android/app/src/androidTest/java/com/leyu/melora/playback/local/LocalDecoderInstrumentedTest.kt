@@ -205,6 +205,9 @@ class LocalDecoderInstrumentedTest {
         DownloadMetadataWriter.write(file, ".dsf", "", "", "", null, lyric)
         assertEquals(lyric, LocalTagReader.embeddedLyrics(context, spec.uri.toString()))
         assertArrayEquals(before, read(spec))
+        // 文件总长能覆盖伪造采样数，但 ID3 不能补齐缺失的双声道帧。
+        file.writeBytes(file.readBytes().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putLong(64, 32_776) })
+        assertNull(DecodedAudio.open(context, spec.uri, playback = true)?.use { it.metadata })
     }
 
     @Test fun dsdPcmSpeedHandoffDrainsAllConverterSamplesEvenWithShortWrites() {

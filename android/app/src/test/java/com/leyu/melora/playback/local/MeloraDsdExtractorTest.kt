@@ -15,6 +15,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -152,6 +153,20 @@ class MeloraDsdExtractorTest {
         assertTrue(extractor.sniff(MemoryExtractorInput(dsdHeader(352_800, 2, 1024L, 4))))
         assertFalse(extractor.sniff(MemoryExtractorInput(pcmHeader(44_100, 2, 2, 1024L))))
         assertFalse(extractor.sniff(MemoryExtractorInput(byteArrayOf('M'.code.toByte(), 'D'.code.toByte()))))
+    }
+
+    @Test fun truncatedHeaderOrStereoPayloadNeverReportsACleanEnd() {
+        val stream = dsdHeader(352_800, 2, 8_193, 4) + ByteArray(16_386)
+        for (length in listOf(0, 31, 32, stream.size - 2, stream.size - 1)) {
+            val input = MemoryExtractorInput(stream.copyOf(length))
+            val extractor = MeloraDsdExtractor().apply { init(CapturingOutput()) }
+            assertThrows(java.io.EOFException::class.java) {
+                val position = PositionHolder()
+                while (extractor.read(input, position) == Extractor.RESULT_CONTINUE) {
+                    // 等待被截断的末帧。
+                }
+            }
+        }
     }
 
     @Test fun extractsRawDsdFramesAndSeeksToExactByteFrameBoundary() {

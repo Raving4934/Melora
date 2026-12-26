@@ -50,7 +50,6 @@ internal class MeloraDsdExtractor : Extractor {
     private var payloadBytes = 0L
     private var positionBytes = 0L
     private val readBuffer = ByteArray(CHUNK_BYTES)
-    private var hasCarry = false
 
     override fun sniff(input: ExtractorInput): Boolean {
         val magic = ByteArray(4)
@@ -66,7 +65,7 @@ internal class MeloraDsdExtractor : Extractor {
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
         if (!headerParsed) {
             val header = ByteArray(MELORA_DSD_HEADER_SIZE)
-            if (!input.readFully(header, 0, header.size, true)) return Extractor.RESULT_END_OF_INPUT
+            input.readFully(header, 0, header.size)
             parseHeader(header)
             headerParsed = true
             val out = checkNotNull(output)
@@ -79,54 +78,32 @@ internal class MeloraDsdExtractor : Extractor {
                     .setSampleRate(dsdByteRate)
                     .setChannelCount(channels)
                     .setAverageBitrate(dsdByteRate * channels * 8)
-                    .setMaxInputSize(CHUNK_BYTES + channels)
+                    .setMaxInputSize(CHUNK_BYTES)
                     .build(),
             )
             return Extractor.RESULT_CONTINUE
         }
 
         if (positionBytes >= payloadBytes) return Extractor.RESULT_END_OF_INPUT
-        val remaining = payloadBytes - positionBytes
-        val prefix = if (hasCarry) 1 else 0
-        val toRead = minOf(CHUNK_BYTES.toLong() - prefix, remaining).toInt()
-        val read = input.read(readBuffer, prefix, toRead)
-        if (read == C.RESULT_END_OF_INPUT) return Extractor.RESULT_END_OF_INPUT
-        if (read <= 0) return Extractor.RESULT_CONTINUE
-
-        val available = prefix + read
-        val aligned = (available / channels) * channels
-        if (aligned == 0) {
-            // Only possible for stereo when transport returns a single byte.
-            hasCarry = available == 1
-            return Extractor.RESULT_CONTINUE
-        }
-
+        // 块长和总长度都按双声道字节帧对齐。短读由 ExtractorInput 补齐，提前 EOF 必须上报。
+        val size = minOf(CHUNK_BYTES.toLong(), payloadBytes - positionBytes).toInt()
+        input.readFully(readBuffer, 0, size)
         val frameIndex = positionBytes / channels
         val timeUs = Util.scaleLargeTimestamp(frameIndex, C.MICROS_PER_SECOND, dsdByteRate.toLong())
         val track = checkNotNull(trackOutput)
-        track.sampleData(ParsableByteArray(readBuffer, aligned), aligned)
-        track.sampleMetadata(timeUs, C.BUFFER_FLAG_KEY_FRAME, aligned, 0, null)
-        positionBytes += aligned
-
-        val leftover = available - aligned
-        if (leftover > 0) {
-            readBuffer[0] = readBuffer[aligned]
-            hasCarry = true
-        } else {
-            hasCarry = false
-        }
+        track.sampleData(ParsableByteArray(readBuffer, size), size)
+        track.sampleMetadata(timeUs, C.BUFFER_FLAG_KEY_FRAME, size, 0, null)
+        positionBytes += size
         return Extractor.RESULT_CONTINUE
     }
 
     override fun seek(position: Long, timeUs: Long) {
         if (!headerParsed || channels <= 0) {
             positionBytes = 0L
-            hasCarry = false
             return
         }
         val rawOffset = (position - MELORA_DSD_HEADER_SIZE).coerceIn(0L, payloadBytes)
         positionBytes = (rawOffset / channels) * channels
-        hasCarry = false
     }
 
     override fun release() = Unit
@@ -148,7 +125,6 @@ internal class MeloraDsdExtractor : Extractor {
         totalFrames = frames
         payloadBytes = frames * ch
         positionBytes = 0L
-        hasCarry = false
     }
 
     private class DsdSeekMap(

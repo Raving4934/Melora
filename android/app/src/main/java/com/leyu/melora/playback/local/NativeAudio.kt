@@ -71,7 +71,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
         val skip = (payload % frameSize).toInt()
         if (skip > 0) {
             val read = NativeAudio.read(handle, ByteArray(skip), 0, skip)
-            if (read != 0 && read != skip) throw IOException("音频帧不完整")
+            if (read != skip && (isRawDsd || read != 0)) throw IOException("音频帧不完整")
         }
         position = bytes
     }
@@ -88,7 +88,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
         } else {
             NativeAudio.read(handle, buffer, offset, minOf(size.toLong(), length - position).toInt())
         }
-        if (count < 0) throw IOException("本地音频解码失败")
+        if (count < 0 || (count == 0 && isRawDsd)) throw IOException("本地音频解码失败")
         if (count == 0) return -1
         position += count
         return count

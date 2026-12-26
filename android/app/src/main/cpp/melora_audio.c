@@ -234,15 +234,20 @@ static int source_bit_depth(const MeloraAudio *audio)
 static int64_t duration_frames(const MeloraAudio *audio)
 {
     const AVRational output_time_base = {1, audio->output_rate};
-    /* DSF 的 fmt 块从第 28 字节开始，偏移 64 为每声道的 DSD 采样数。
-     * 按文件长度估算会把尾部 ID3 也算作声音，改写歌词后时长会变化。 */
-    if (audio->codec == CODEC_DSF && audio->length >= 92) {
-        uint8_t count[8];
-        if (pread(audio->fd, count, sizeof(count), audio->start_offset + 64) == sizeof(count)) {
-            const uint64_t samples = AV_RL64(count) / 8;
-            if (samples > 0 && samples <= (uint64_t)(audio->length - 92) / audio->decoder->ch_layout.nb_channels)
-                return av_rescale_rnd(samples, audio->output_rate, audio->decoder->sample_rate, AV_ROUND_UP);
-        }
+    /* DSF 采样数只由 data 块承载；块末的对齐填充和后附 ID3 都不能增加时长。 */
+    if (audio->codec == CODEC_DSF) {
+        uint8_t header[92];
+        if (audio->length < (int64_t)sizeof(header) ||
+            pread(audio->fd, header, sizeof(header), audio->start_offset) != sizeof(header))
+            return -1;
+        const uint64_t tag = AV_RL64(header + 20);
+        const uint64_t samples = AV_RL64(header + 64) / 8;
+        const uint64_t data_size = AV_RL64(header + 84);
+        if (data_size < 12 || data_size > (uint64_t)audio->length - 80 ||
+            (tag && tag < 80 + data_size) ||
+            !samples || samples > (data_size - 12) / audio->decoder->ch_layout.nb_channels)
+            return -1;
+        return av_rescale_rnd(samples, audio->output_rate, audio->decoder->sample_rate, AV_ROUND_UP);
     }
     int64_t frames = -1;
     if (audio->stream->duration > 0)
@@ -543,7 +548,7 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
         audio->frame_bytes = av_get_bytes_per_sample(audio->output_format) * audio->output_channels;
     }
     audio->total_frames = duration_frames(audio);
-    if (fill_pcm(audio) <= 0)
+    if (audio->total_frames <= 0 || fill_pcm(audio) <= 0)
         goto failed;
     audio->deadline = 0;
     return audio;
