@@ -1926,7 +1926,7 @@ object PlaybackController {
     private const val PREFS_QUEUE = "melora-queue"
     internal const val PREFS_QUEUE_POSITION = "melora-queue-position"
     private const val KEY_QUEUE = "queue"
-    private const val KEY_QUEUE_INDEX = "index"
+    internal const val KEY_QUEUE_INDEX = "index"
     private const val KEY_REMOVED_SOURCE_UIDS = "removedSourceUids"
     private const val KEY_RECOMMENDATION_SOURCE_UIDS = "recommendationSourceUids"
     internal const val KEY_QUEUE_POSITION = "positionMs"
@@ -2137,9 +2137,7 @@ object PlaybackController {
             collectionSource = restoredCollectionSource(queueId, tracks, values)
         }
         val items = tracks.map(::buildItem)
-        val next = remapNextTrack(values[KEY_QUEUE_NEXT], index.takeIf { sameSelection && book == null }) { savedNext ->
-            entries.indexOfFirst { it.first == savedNext }
-        }
+        val next = if (book == null) values.remapNextTrack(index) { slot -> entries.indexOfFirst { it.first == slot } } else null
         pinnedNext = next?.let { NextTrackPin(items[index], items[it], restoring = true) }
         player.setMediaItems(items, index, position)
         if (book != null) bookQueue?.start(book, player)

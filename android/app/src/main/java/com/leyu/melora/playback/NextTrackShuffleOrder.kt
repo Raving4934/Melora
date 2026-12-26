@@ -10,9 +10,11 @@ import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import java.util.Random
 
 /** 同步裁剪或载入旧快照时都只接受仍在同一队列的两个不同槽位。 */
-internal inline fun remapNextTrack(saved: Any?, current: Int?, remap: (Int) -> Int): Int? {
-    if (saved !is Int || current == null) return null
-    return remap(saved).takeIf { it >= 0 && it != current }
+internal inline fun Map<String, *>.remapNextTrack(current: Int, remap: (Int) -> Int): Int? {
+    val next = get(PlaybackController.KEY_QUEUE_NEXT) as? Int ?: return null
+    val from = get(PlaybackController.KEY_QUEUE_INDEX) as? Int ?: return null
+    if (from == next || remap(from) != current) return null
+    return remap(next).takeIf { it >= 0 }
 }
 
 /** 落盘只记当前快照中的索引，运行中用播放槽跟踪插入、移位和同曲重复项。 */

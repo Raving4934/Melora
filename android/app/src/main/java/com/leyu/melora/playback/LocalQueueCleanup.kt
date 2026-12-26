@@ -47,7 +47,7 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
     val values = prefs.all
     val json = values["queue"] as? String ?: return false
     val array = runCatching { JSONArray(json) }.getOrNull() ?: return false
-    val storedIndex = values["index"]
+    val storedIndex = values[PlaybackController.KEY_QUEUE_INDEX]
     val oldIndex = (storedIndex as? Int ?: 0).coerceIn(0, (array.length() - 1).coerceAtLeast(0))
     val kept = (0 until array.length()).filter { index ->
         val item = array.optJSONObject(index) ?: return@filter true
@@ -59,9 +59,9 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
     prefs.edit {
         if (kept.isEmpty()) clear() else {
             putString("queue", JSONArray().apply { kept.forEach { put(array.get(it)) } }.toString())
-            putInt("index", newIndex)
+            putInt(PlaybackController.KEY_QUEUE_INDEX, newIndex)
             val sameSelection = kept[newIndex] == oldIndex && (storedIndex == null || storedIndex is Int)
-            val next = remapNextTrack(values[PlaybackController.KEY_QUEUE_NEXT], newIndex.takeIf { sameSelection }, kept::indexOf)
+            val next = values.remapNextTrack(newIndex, kept::indexOf)
             if (next != null) putInt(PlaybackController.KEY_QUEUE_NEXT, next)
             else remove(PlaybackController.KEY_QUEUE_NEXT)
             if (!sameSelection) {

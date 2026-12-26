@@ -116,6 +116,16 @@ class LocalQueueCleanupTest {
         assertEquals(kept.tracks.map(UiTrack::uid), kept.collectionUids)
     }
 
+    @Test fun missingIndexKeepsLegacyPositionButCannotOwnANewNextSlot() {
+        val saved = saved(listOf(local("a"), local("b"), local("c")), 1)
+        saved.values.remove("index")
+        saved.values[PlaybackController.KEY_QUEUE_NEXT] = 2
+        assertTrue(pruneSavedLocalQueue(saved.prefs, DeletedLocalFiles(setOf("b"), emptySet())))
+        assertEquals(0, saved.values["index"])
+        assertEquals(95_000L, saved.values["positionMs"])
+        assertFalse(saved.values.containsKey(PlaybackController.KEY_QUEUE_NEXT))
+    }
+
     @Test fun savedQueueWithInvalidSelectionDropsTheUnownedPositionWhenPruned() {
         val saved = saved(listOf(local("a"), local("b")), 1)
         saved.values["index"] = "bad"
