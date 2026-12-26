@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertRangeInfoEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -40,7 +42,9 @@ import com.leyu.melora.playback.formatAndroidEndpointDetail
 import com.leyu.melora.playback.formatUsbExclusiveEndpointDetail
 import com.leyu.melora.playback.UsbPcmMixer
 import com.leyu.melora.playback.usb.DsdOutputMode
+import com.leyu.melora.playback.usb.UsbAppliedVolume
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
+import com.leyu.melora.playback.usb.UsbHardwareVolume
 import com.leyu.melora.playback.usb.UsbSyncType
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -345,7 +349,7 @@ class AudioSignalDialogTest {
             output.copy(
                 output = "24 bit · 96 kHz · Stereo",
                 status = context.getString(R.string.audio_pcm_usb_exclusive, 2),
-                notice = context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, "-6.0"),
+                notice = "",
                 routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
                 usbExclusive = true,
             ),
@@ -353,6 +357,7 @@ class AudioSignalDialogTest {
         val usbState = MutableStateFlow(
             UsbExclusiveAudio.Snapshot(
                 phase = UsbExclusiveAudio.Phase.EXCLUSIVE,
+                volume = UsbAppliedVolume(gainQ15 = 4096),
                 userVolumeFraction = 0.5f,
                 userMuted = false,
             ),
@@ -386,7 +391,7 @@ class AudioSignalDialogTest {
                 compose.onNodeWithText(context.getString(R.string.audio_pcm_usb_exclusive, 2))
                     .performScrollTo()
                     .assertIsDisplayed()
-                val volumeLabel = context.getString(R.string.usb_exclusive_volume_label)
+                val volumeLabel = context.getString(R.string.usb_exclusive_software_volume)
                 val mutedText = context.getString(R.string.usb_exclusive_volume_muted)
                 compose.onNodeWithText(volumeLabel).performScrollTo().assertIsDisplayed()
                 val slider = compose.onNodeWithContentDescription(volumeLabel)
@@ -394,12 +399,27 @@ class AudioSignalDialogTest {
                     .assertIsDisplayed()
                     .assertRangeInfoEquals(ProgressBarRangeInfo(0.5f, 0f..1f))
                     .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+                    .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+                val bounds = slider.getUnclippedBoundsInRoot()
+                assertTrue("触控区 $bounds", bounds.bottom - bounds.top >= 47.5.dp && bounds.right - bounds.left > 230.dp)
                 compose.runOnIdle { usbState.value = usbState.value.copy(userMuted = true) }
                 slider.assertRangeInfoEquals(ProgressBarRangeInfo(0f, 0f..1f))
                     .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, mutedText))
                 compose.runOnIdle { usbState.value = usbState.value.copy(userMuted = false, userVolumeFraction = 0.75f) }
                 slider.assertRangeInfoEquals(ProgressBarRangeInfo(0.75f, 0f..1f))
                     .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "75%"))
+                assertTrue(bounds == slider.getUnclippedBoundsInRoot())
+                val hw = UsbHardwareVolume.UNSUPPORTED.copy(supported = true, currentDbQ8 = -30 * 256)
+                val applied = UsbAppliedVolume(hw, UsbAppliedVolume.UNITY_GAIN_Q15)
+                compose.runOnIdle { usbState.value = usbState.value.copy(volume = applied) }
+                val hardware = compose.onNodeWithContentDescription(context.getString(R.string.usb_exclusive_hardware_volume))
+                slider.assertDoesNotExist()
+                hardware.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "-30.0 dB"))
+                compose.onNodeWithText("-30.0 dB", substring = true).performScrollTo().assertIsDisplayed()
+                compose.runOnIdle { usbState.value = usbState.value.copy(volume = applied.copy(hardware = hw.copy(mutedChannels = 1))) }
+                hardware.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, mutedText))
+                compose.onNodeWithText("-30.0 dB", substring = true).assertDoesNotExist()
+                compose.onNodeWithText(context.getString(R.string.usb_exclusive_mixer_bypassed)).performScrollTo().assertIsDisplayed()
                 val toggle = compose.onNodeWithText(context.getString(R.string.usb_exclusive_disable))
                 val layouts = mutableListOf<TextLayoutResult>()
                 toggle.performScrollTo()
@@ -412,10 +432,10 @@ class AudioSignalDialogTest {
                     layout.hasVisualOverflow,
                 )
                 compose.runOnIdle { usbState.value = usbState.value.copy(generation = 2) }
-                slider.assertDoesNotExist()
+                hardware.assertDoesNotExist()
                 compose.onNodeWithText(context.getString(R.string.audio_signal_pending)).performScrollTo().assertIsDisplayed()
                 compose.runOnIdle { signals.value = signals.value?.copy(usbGeneration = 2) }
-                slider.performScrollTo().assertIsDisplayed()
+                hardware.performScrollTo().assertIsDisplayed()
                 val transitions = mapOf(
                     UsbExclusiveAudio.Phase.RELEASING to R.string.usb_exclusive_releasing,
                     UsbExclusiveAudio.Phase.PERMISSION to R.string.usb_exclusive_permission,
@@ -424,11 +444,11 @@ class AudioSignalDialogTest {
                 for ((phase, label) in transitions) {
                     compose.runOnIdle { usbState.value = UsbExclusiveAudio.Snapshot(phase = phase, generation = 3) }
                     compose.onNodeWithText(context.getString(label)).performScrollTo().assertIsDisplayed().assertIsNotEnabled()
-                    slider.assertDoesNotExist()
+                    hardware.assertDoesNotExist()
                 }
                 compose.runOnIdle { usbState.value = UsbExclusiveAudio.Snapshot(generation = 3) }
                 compose.onNodeWithText(context.getString(R.string.usb_exclusive_claiming)).assertDoesNotExist()
-                slider.assertDoesNotExist()
+                hardware.assertDoesNotExist()
                 toggle.assertDoesNotExist()
             }
         } finally {
@@ -505,7 +525,6 @@ class AudioSignalDialogTest {
                 status = nativeStatus,
                 key = current,
                 routed = true,
-                notice = context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, "-3.0"),
                 routeType = AudioDeviceInfo.TYPE_USB_DEVICE,
                 usbExclusive = true,
             ),

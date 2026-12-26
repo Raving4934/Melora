@@ -523,13 +523,6 @@ internal class PcmOutputRoute(
         val bitRate = source.dsdBitRate
         val label = if (bitRate > 0) dsdRateLabel(bitRate) else null
         val volume = state.volume
-        val hw = volume.hardware
-        val volumeNotice = when {
-            hw.muted -> context.getString(R.string.audio_pcm_usb_exclusive_hw_vol_muted)
-            volume.gainQ15 == 0 -> context.getString(R.string.usb_exclusive_volume_muted)
-            !hw.supported -> context.getString(R.string.audio_pcm_usb_exclusive_no_hw_vol)
-            else -> context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, String.format(Locale.ROOT, "%.1f", hw.currentDbQ8 / 256.0))
-        }
         val status: String
         val processing: String
         val format: String
@@ -557,8 +550,8 @@ internal class PcmOutputRoute(
             }
         }
         val notice = if (label != null && !mode.isDirect) {
-            "$volumeNotice · ${context.dsdFallbackReasonText(dsdDecision)}"
-        } else volumeNotice
+            context.dsdFallbackReasonText(dsdDecision)
+        } else ""
         val playing = output.isPlaying
         val signal = OutputSignal(
             decoded = context.decodedDescription(source.format, bitRate),

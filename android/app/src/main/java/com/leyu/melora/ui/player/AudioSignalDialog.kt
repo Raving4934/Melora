@@ -7,24 +7,31 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -50,6 +58,7 @@ import androidx.compose.ui.semantics.stateDescription
 import java.util.Locale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +79,7 @@ import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraIcons
+import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.theme.LightSheetFrost
@@ -114,8 +124,10 @@ internal fun AudioSignalDialog(
                 AudioSignalChain(
                     specification, signal, sourceName,
                     signal?.bluetoothDeviceKey?.let(codecByDevice::get),
-                    usbSnapshot,
                 )
+                if (usbSnapshot.connectedDevice != null || usbSnapshot.phase != Phase.SYSTEM) {
+                    UsbExclusiveControls(signal, usbSnapshot)
+                }
                 signal?.notice?.takeIf(String::isNotBlank)?.let { notice ->
                     Text(
                         notice, Modifier.fillMaxWidth().background(palette.softFill, RoundedCornerShape(14.dp))
@@ -146,7 +158,6 @@ private fun AudioSignalChain(
     signal: OutputSignal?,
     sourceName: String?,
     bluetoothCodec: String?,
-    usbSnapshot: UsbExclusiveAudio.Snapshot,
 ) {
     val palette = currentMeloraSheetPalette()
     val unknown = stringResource(R.string.audio_signal_unknown)
@@ -213,100 +224,108 @@ private fun AudioSignalChain(
                 if (label == R.string.audio_signal_device && route != null && isBluetoothAudioOutputDevice(route)) {
                     BluetoothCodecLine(route, bluetoothCodec)
                 }
-                if (label == R.string.audio_signal_device &&
-                    (usbSnapshot.connectedDevice != null || usbSnapshot.phase != Phase.SYSTEM)
-                ) {
-                    UsbExclusiveLine(signal, usbSnapshot)
-                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UsbExclusiveLine(
-    signal: OutputSignal?,
-    usbSnapshot: UsbExclusiveAudio.Snapshot,
-) {
+private fun UsbExclusiveControls(signal: OutputSignal?, usb: UsbExclusiveAudio.Snapshot) {
     val context = LocalContext.current
     val palette = currentMeloraSheetPalette()
-    val active = usbSnapshot.enabled
-    val textRes = when (usbSnapshot.phase) {
+    val textRes = when (usb.phase) {
         Phase.SYSTEM -> R.string.usb_exclusive_enable
         Phase.PERMISSION -> R.string.usb_exclusive_permission
         Phase.CLAIMING -> R.string.usb_exclusive_claiming
         Phase.EXCLUSIVE -> R.string.usb_exclusive_disable
         Phase.RELEASING -> R.string.usb_exclusive_releasing
     }
-    Column(Modifier.fillMaxWidth()) {
-        if (active && signal?.usbExclusive == true) {
-            val volumeLabel = stringResource(R.string.usb_exclusive_volume_label)
-            val mutedText = stringResource(R.string.usb_exclusive_volume_muted)
-            val sliderValue = if (usbSnapshot.userMuted) 0f else usbSnapshot.userVolumeFraction.coerceIn(0f, 1f)
-            val slider = remember { SliderState(value = sliderValue) }
-            SideEffect { slider.value = sliderValue }
-            val valueText = when {
-                usbSnapshot.userMuted || sliderValue <= 0f || usbSnapshot.volume.hardware.muted -> mutedText
-                usbSnapshot.volume.hardware.supported ->
-                    "${String.format(Locale.ROOT, "%.1f", usbSnapshot.volume.hardware.currentDbQ8 / 256.0)} dB"
-                else -> "${(sliderValue * 100).toInt()}%"
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    volumeLabel,
-                    modifier = Modifier.weight(1f),
-                    color = palette.textSub,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                Text(
-                    valueText,
-                    color = palette.textMain,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = "tnum",
-                    ),
-                )
-            }
-            Slider(
-                state = slider,
-                onValueChange = { next -> UsbExclusiveAudio.setUserVolume(next, next <= 0f) },
-                modifier = Modifier.fillMaxWidth().semantics {
-                    contentDescription = volumeLabel
-                    stateDescription = valueText
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = palette.titleAction,
-                    activeTrackColor = palette.titleAction,
-                    inactiveTrackColor = if (palette.isEInk) palette.divider else palette.softFill,
-                ),
-            )
-            val session = usbSnapshot.activeSession
-            val bitRate = signal.dsdBitRate
-            val key = signal.key
-            if (session != null && bitRate > 0 && key != null) {
-                val modes = remember(session, bitRate) { session.dsdCandidates(bitRate).map { it.mode } }
-                if (modes.isNotEmpty()) {
-                    val confirmed by session.confirmedDsd.collectAsStateWithLifecycle()
-                    val selected = confirmed?.takeIf { it.bitRate == bitRate }?.mode ?: DsdOutputMode.PCM_FALLBACK
-                    var choosing by remember(session, bitRate, key) { mutableStateOf(false) }
-                    val label = dsdRateLabel(bitRate)
-                    UsbAction(stringResource(R.string.audio_dsd_output_choice, label, selected.layout)) { choosing = true }
-                    if (choosing) DsdOutputDialog(label, modes, selected, onDismiss = { choosing = false }) { mode ->
-                        choosing = false
-                        UsbExclusiveAudio.selectDsd(session, key, bitRate, mode)
-                    }
+    if (signal?.usbExclusive == true) {
+        SheetActionDivider()
+        UsbVolume(usb)
+        val session = usb.activeSession
+        val bitRate = signal.dsdBitRate
+        val key = signal.key
+        if (session != null && bitRate > 0 && key != null) {
+            val modes = remember(session, bitRate) { session.dsdCandidates(bitRate).map { it.mode } }
+            if (modes.isNotEmpty()) {
+                val confirmed by session.confirmedDsd.collectAsStateWithLifecycle()
+                val selected = confirmed?.takeIf { it.bitRate == bitRate }?.mode ?: DsdOutputMode.PCM_FALLBACK
+                var choosing by remember(session, bitRate, key) { mutableStateOf(false) }
+                val label = dsdRateLabel(bitRate)
+                UsbAction(stringResource(R.string.audio_dsd_output_choice, label, selected.layout)) { choosing = true }
+                if (choosing) DsdOutputDialog(label, modes, selected, onDismiss = { choosing = false }) { mode ->
+                    choosing = false
+                    UsbExclusiveAudio.selectDsd(session, key, bitRate, mode)
                 }
             }
         }
-        UsbAction(stringResource(textRes), enabled = usbSnapshot.canChange) {
-            if (active) UsbExclusiveAudio.disable() else UsbExclusiveAudio.requestEnable(context)
+    }
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (signal?.usbExclusive == true) {
+            Text(
+                stringResource(R.string.usb_exclusive_mixer_bypassed), Modifier.padding(end = 12.dp),
+                color = palette.textSub, style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        UsbAction(stringResource(textRes), enabled = usb.canChange) {
+            if (usb.enabled) UsbExclusiveAudio.disable() else UsbExclusiveAudio.requestEnable(context)
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsbVolume(usb: UsbExclusiveAudio.Snapshot) {
+    val palette = currentMeloraSheetPalette()
+    val hardware = usb.volume.hardware
+    val label = stringResource(
+        if (hardware.supported) R.string.usb_exclusive_hardware_volume else R.string.usb_exclusive_software_volume,
+    )
+    val fraction = if (usb.userMuted) 0f else usb.userVolumeFraction.coerceIn(0f, 1f)
+    val value = when {
+        fraction == 0f || hardware.muted || usb.volume.gainQ15 == 0 -> stringResource(R.string.usb_exclusive_volume_muted)
+        hardware.supported -> String.format(Locale.ROOT, "%.1f dB", hardware.currentDbQ8 / 256.0)
+        else -> "${(fraction * 100).toInt()}%"
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = palette.textMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            value, Modifier.weight(1f), color = palette.textMain, textAlign = TextAlign.End,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+        )
+    }
+    val slider = remember { SliderState(value = fraction) }
+    SideEffect { slider.value = fraction }
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val rail = palette.textMain.copy(alpha = if (palette.isEInk) 0.44f else 0.24f)
+    Slider(
+        state = slider,
+        onValueChange = { UsbExclusiveAudio.setUserVolume(it) },
+        interactionSource = interactions,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = label
+            stateDescription = value
+        },
+        thumb = {
+            // 保留滑杆的触控和读屏范围，圆点只占中间 14 dp。
+            Box(Modifier.size(14.dp, 48.dp).drawBehind {
+                if (focused) drawCircle(palette.brand, 10.dp.toPx(), style = Stroke(1.25.dp.toPx()))
+                drawCircle(palette.brand)
+            })
+        },
+        track = {
+            Box(Modifier.fillMaxWidth().height(3.dp).background(rail, CircleShape)) {
+                Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(palette.brand, CircleShape))
+            }
+        },
+    )
 }
 
 @Composable
@@ -315,12 +334,12 @@ private fun UsbAction(label: String, enabled: Boolean = true, onClick: () -> Uni
         enabled = enabled,
         onClick = onClick,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        shape = SignalIconShape,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Text(
-            label, Modifier.fillMaxWidth(),
+            label, Modifier.width(IntrinsicSize.Max),
             color = if (enabled) currentMeloraSheetPalette().titleAction else Color.Unspecified,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, lineBreak = LineBreak.Paragraph),
         )
     }
