@@ -726,6 +726,42 @@ class PlaybackQueueAppendInstrumentedTest {
         } finally { main { MeloraSettings.updateMusicPlayMode(previousMode) } }
     }
 
+    @Test fun coldShuffleRestoresOnlyTheRequestedNextSlotAndConsumesItOnce() = withPlayer { player, controller ->
+        setShuffleFixture(player, controller, current = 0, order = intArrayOf(0, 2, 1, 3))
+        val observer = object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                PlaybackController.onPlaybackTimelineChanged(player, timeline)
+            }
+        }
+        try {
+            main {
+                player.addListener(observer)
+                PlaybackController.applyQueueNext(player, "d")
+                assertEquals(1, prefs.getInt(PlaybackController.KEY_QUEUE_NEXT, -1))
+                controller.stop()
+                controller.clearMediaItems()
+                field("lastSavedQueue").set(PlaybackController, null)
+                field("pinnedNext").set(PlaybackController, null)
+            }
+            await { player.mediaItemCount == 0 && controller.mediaItemCount == 0 }
+            assertEquals(QueueRestoreResult.Restored, restoreQueue(controller, autoPlay = false))
+            await { player.mediaItemCount == 4 && player.nextMediaItemIndex == 1 }
+            main {
+                assertEquals("a", player.currentMediaItem?.mediaId)
+                assertEquals("d", player.getMediaItemAt(player.nextMediaItemIndex).mediaId)
+                assertFalse(player.playWhenReady)
+                player.seekToNextMediaItem()
+                PlaybackController.saveQueue(player = player)
+                assertFalse(prefs.contains(PlaybackController.KEY_QUEUE_NEXT))
+            }
+        } finally {
+            main {
+                player.removeListener(observer)
+                PlaybackController.clearPresentationMetadata(player)
+            }
+        }
+    }
+
     @Test fun shuffleNextMovesEarlierTrackAndPreservesOthersThroughAutomaticTransition() = withPlayer { player, controller ->
         setShuffleFixture(player, controller, current = 2, order = intArrayOf(0, 3, 1, 2))
         main { repeat(3) { PlaybackController.addToQueueNext(testContext, track("a")) } }
@@ -2082,7 +2118,7 @@ class PlaybackQueueAppendInstrumentedTest {
                 .buildAsync()
         }.get(5, TimeUnit.SECONDS)
         val fields = listOf(
-            "controller", "controllerFuture", "bookQueue", "appContext", "lastSavedQueue", "detailUid",
+            "controller", "controllerFuture", "bookQueue", "appContext", "lastSavedQueue", "pinnedNext", "detailUid",
             "currentQueueId", "collectionSource", "playbackPreflight", "queueLoadJob", "pendingPlayback", "lyricJob", "positionJob",
             "lyricPrefetchUid", "lyricPrefetchJob",
         ).associateWith(::field)

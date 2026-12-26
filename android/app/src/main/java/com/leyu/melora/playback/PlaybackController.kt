@@ -183,6 +183,7 @@ object PlaybackController {
         val owner: String? = null, val published: List<UiTrack>? = null,
     )
     private var lastSavedQueue: SavedQueueSelection? = null
+    private var pinnedNext: NextTrackPin? = null
     private val pendingNextTracks = mutableMapOf<String, Int>()
     internal val sleepTimer = PlaybackSleepTimer(scope, onStopRequested = ::cancelPendingPlayback)
     private var collectionSource: CollectionQueueSource? = null
@@ -191,6 +192,7 @@ object PlaybackController {
         set(value) {
             field = value
             collectionSource = null
+            pinnedNext = null
         }
     val sleepRemaining: StateFlow<Int?> = sleepTimer.remaining
 
@@ -447,7 +449,10 @@ object PlaybackController {
         presentation.writing = null
         presentation.written = change?.takeIf { it.matches(timeline, verifyWindows = true) }
         val queueChanged = presentation.written == null
-        if (queueChanged) presentation.queueIdentity = Any()
+        if (queueChanged) {
+            presentation.queueIdentity = Any()
+            if (player is ExoPlayer) pinnedNext?.restoreOn(player)
+        }
         return queueChanged
     }
 
@@ -1529,7 +1534,11 @@ object PlaybackController {
         } else null
         if (target.fromIndex < 0) player.addMediaItem(target.toIndex, buildItem(checkNotNull(TrackRegistry.get(uid))))
         else if (target.fromIndex != target.toIndex) player.moveMediaItem(target.fromIndex, target.toIndex)
-        if (shuffleOrder != null) player.setShuffleOrder(shuffleWithNextTrack(shuffleOrder.toIntArray(), target.toIndex))
+        pinnedNext = shuffleOrder?.let { order ->
+            player.setShuffleOrder(shuffleWithNextTrack(order.toIntArray(), target.toIndex))
+            player.currentMediaItem?.takeIf { player.currentMediaItemIndex != target.toIndex }
+                ?.let { NextTrackPin(it, player.getMediaItemAt(target.toIndex)) }
+        }
         saveQueue(force = true, player = player)
         return "已设为下一首播放"
     }
@@ -1939,6 +1948,7 @@ object PlaybackController {
     private const val KEY_RECOMMENDATION_SOURCE_UIDS = "recommendationSourceUids"
     internal const val KEY_QUEUE_POSITION = "positionMs"
     internal const val KEY_QUEUE_CHECKPOINT = "checkpointId"
+    internal const val KEY_QUEUE_NEXT = "nextIndex"
     private const val MAX_SAVED_QUEUE = 200
     private const val DAILY_RECOMMENDATION_QUEUE_ID = "discover.daily"
     private val recommendationQueueIds = setOf(DAILY_RECOMMENDATION_QUEUE_ID, "discover.guess", "discover.new")
@@ -2008,7 +2018,9 @@ object PlaybackController {
         val index = player.currentMediaItemIndex.coerceAtLeast(0)
         val queueId = currentQueueId
         val bookId = (bookQueue?.album ?: player.bookAlbumRef(queueId, TrackRegistry::get))?.id
-        val owner = "${bookId}:${queueId}:"
+        val next = pinnedNext?.indexIn(player)
+        if (next == null) pinnedNext = null
+        val owner = "$bookId:$queueId:$next:"
         val saved = lastSavedQueue
         if (!force && publishedQueue != null && saved != null && saved.published === publishedQueue && saved.index == index && saved.owner == owner) {
             checkpointQueuePosition(player)
@@ -2051,6 +2063,8 @@ object PlaybackController {
             putString(KEY_RECOMMENDATION_SOURCE_UIDS, recommendationSource?.let { JSONArray(it).toString() })
             putString(KEY_QUEUE, array.toString())
             putInt(KEY_QUEUE_INDEX, (index - window.first).coerceAtLeast(0))
+            if (next != null && next in window.first until window.second) putInt(KEY_QUEUE_NEXT, next - window.first)
+            else remove(KEY_QUEUE_NEXT)
             putLong(KEY_QUEUE_POSITION, position)
             putString(KEY_QUEUE_CHECKPOINT, checkpointId)
             putString("bookId", bookId)
@@ -2081,6 +2095,17 @@ object PlaybackController {
         queuePrefs()?.edit { clear() }
         queuePositionPrefs()?.edit { clear() }
         lastSavedQueue = null
+    }
+
+    private fun restoredCollectionSource(queueId: String, tracks: List<UiTrack>, values: Map<String, *>): CollectionQueueSource {
+        if (queueId in recommendationQueueIds) {
+            savedRecommendationSource(values[KEY_RECOMMENDATION_SOURCE_UIDS])?.let { return CollectionQueueSource(it) }
+        }
+        val uids = tracks.map(UiTrack::audioUid)
+        val removed = savedQueueArray(values[KEY_REMOVED_SOURCE_UIDS])
+        val known = if (removed == null) uids else uids +
+            (0 until removed.length()).mapNotNull { removed.opt(it) as? String }
+        return CollectionQueueSource(uids, known, hasOriginalOrder = false)
     }
 
     /** 冷启动恢复上次队列（不自动播放时保持暂停，仅让 mini 播放条出现）。 */
@@ -2123,23 +2148,17 @@ object PlaybackController {
         val position = point?.positionMs ?: queuePosition
         TrackRegistry.registerAll(tracks)
         currentQueueId = savedQueueId ?: book?.queueId
-        if (currentQueueId != null) {
+        currentQueueId?.let { queueId ->
             // 旧听书快照缺少来源，只补这个字段，保留原队列、索引和断点。
             if (savedQueueId == null) prefs.edit { putString("queueId", currentQueueId) }
-            val recommendationSource = if (savedQueueId != null && savedQueueId in recommendationQueueIds) {
-                savedRecommendationSource(values[KEY_RECOMMENDATION_SOURCE_UIDS])
-            } else null
-            collectionSource = if (recommendationSource != null) {
-                CollectionQueueSource(recommendationSource)
-            } else {
-                val windowUids = tracks.map(UiTrack::audioUid)
-                val removed = savedQueueArray(values[KEY_REMOVED_SOURCE_UIDS])
-                val known = if (removed == null) windowUids else windowUids +
-                    (0 until removed.length()).mapNotNull { removed.opt(it) as? String }
-                CollectionQueueSource(windowUids, known, hasOriginalOrder = false)
-            }
+            collectionSource = restoredCollectionSource(queueId, tracks, values)
         }
-        player.setMediaItems(tracks.map(::buildItem), index, position)
+        val items = tracks.map(::buildItem)
+        val next = remapNextTrack(values[KEY_QUEUE_NEXT], index.takeIf { sameSelection && book == null }) { savedNext ->
+            entries.indexOfFirst { it.first == savedNext }
+        }
+        pinnedNext = next?.let { NextTrackPin(items[index], items[it], restoring = true) }
+        player.setMediaItems(items, index, position)
         if (book != null) bookQueue?.start(book, player)
         // 设定媒体项时可能同步触发队列保存。此处沿用最新快照的身份，避免检查点仍引用旧快照。
         val stored = prefs.all
@@ -2154,10 +2173,10 @@ object PlaybackController {
             }
         }
         lastSavedQueue = SavedQueueSelection(
-            "${bookQueue?.album?.id}:${currentQueueId}:" + playbackQueueFingerprint(tracks, index), tracks[index].audioUid, index, checkpointId,
+            "${bookQueue?.album?.id}:$currentQueueId:$next:" + playbackQueueFingerprint(tracks, index), tracks[index].audioUid, index, checkpointId,
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
-        if (entries.size != array.length() || !sameSelection || target != null || position != queuePosition) {
+        if (entries.size != array.length() || !sameSelection || target != null || position != queuePosition || values[KEY_QUEUE_NEXT] != next) {
             saveQueue(force = true, player = player)
         }
         Log.d(TAG, "已恢复上次播放队列：${tracks.size} 首，当前第 ${index + 1} 首")

@@ -60,7 +60,11 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
         if (kept.isEmpty()) clear() else {
             putString("queue", JSONArray().apply { kept.forEach { put(array.get(it)) } }.toString())
             putInt("index", newIndex)
-            if (kept[newIndex] != oldIndex || (storedIndex != null && storedIndex !is Int)) {
+            val sameSelection = kept[newIndex] == oldIndex && (storedIndex == null || storedIndex is Int)
+            val next = remapNextTrack(values[PlaybackController.KEY_QUEUE_NEXT], newIndex.takeIf { sameSelection }, kept::indexOf)
+            if (next != null) putInt(PlaybackController.KEY_QUEUE_NEXT, next)
+            else remove(PlaybackController.KEY_QUEUE_NEXT)
+            if (!sameSelection) {
                 remove(PlaybackController.KEY_QUEUE_POSITION)
                 remove(PlaybackController.KEY_QUEUE_CHECKPOINT)
             }

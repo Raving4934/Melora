@@ -1,10 +1,45 @@
 package com.leyu.melora.playback
 
 import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import java.util.Random
+
+/** 同步裁剪或载入旧快照时都只接受仍在同一队列的两个不同槽位。 */
+internal inline fun remapNextTrack(saved: Any?, current: Int?, remap: (Int) -> Int): Int? {
+    if (saved !is Int || current == null) return null
+    return remap(saved).takeIf { it >= 0 && it != current }
+}
+
+/** 落盘只记当前快照中的索引，运行中用播放槽跟踪插入、移位和同曲重复项。 */
+@OptIn(UnstableApi::class)
+internal class NextTrackPin(current: MediaItem, next: MediaItem, private var restoring: Boolean = false) {
+    private val from = current.playbackSlotKey()
+    private val to = next.playbackSlotKey()
+
+    fun indexIn(player: Player): Int? {
+        if (player.currentMediaItem?.playbackSlotKey() != from) return null
+        val current = player.currentMediaItemIndex
+        fun matches(index: Int) = index != current && player.getMediaItemAt(index).playbackSlotKey() == to
+        // 正常点选时目标就在原始下一槽。只有队列又被编辑过才需重新找位置。
+        if (current + 1 < player.mediaItemCount && matches(current + 1)) return current + 1
+        return (0 until player.mediaItemCount).firstOrNull(::matches)
+    }
+
+    fun restoreOn(player: ExoPlayer) {
+        if (!restoring) return
+        val next = indexIn(player) ?: return
+        restoring = false
+        // 控制器装载队列时可能还没启用随机，直接调整真实播放器的随机时间线。
+        val order = nextTrackShuffleOrder(player.playbackQueueOrder(shuffled = true),
+            player.currentMediaItemIndex, NextTrackQueueTarget(next, next))
+        player.setShuffleOrder(shuffleWithNextTrack(order.toIntArray(), next))
+    }
+}
 
 @OptIn(UnstableApi::class)
 internal fun shuffleWithNextTrack(order: IntArray, next: Int, seed: Long = System.nanoTime()): ShuffleOrder {

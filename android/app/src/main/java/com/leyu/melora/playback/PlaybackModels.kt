@@ -47,16 +47,16 @@ internal fun Player.applyPlayMode(mode: PlayMode) {
 }
 
 /** 从播放器导出的时间线读取当前引擎顺序；固定关闭重复，避免单曲循环造成遍历不终止。 */
-internal fun Player.playbackQueueOrder(): List<Int> {
+internal fun Player.playbackQueueOrder(shuffled: Boolean = shuffleModeEnabled): List<Int> {
     val timeline = currentTimeline
     val windowCount = timeline.windowCount
     if (windowCount == 0) return emptyList()
 
     val order = ArrayList<Int>(windowCount)
-    var index = timeline.getFirstWindowIndex(shuffleModeEnabled)
+    var index = timeline.getFirstWindowIndex(shuffled)
     while (index != C.INDEX_UNSET && order.size < windowCount) {
         order += index
-        index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffleModeEnabled)
+        index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffled)
     }
     return order
 }

@@ -63,6 +63,21 @@ class LocalQueueCleanupTest {
         assertNull("已删除曲目的断点不能传给下一首", prefs.values["positionMs"])
     }
 
+    @Test fun savedNextFollowsTheSameSlotsOrIsClearedWhenEitherSlotDisappears() {
+        val key = PlaybackController.KEY_QUEUE_NEXT
+        val prefs = saved(listOf(local("before"), local("a"), local("b"), local("c")), 1)
+        prefs.values[key] = 2
+        fun remove(id: String) = pruneSavedLocalQueue(prefs.prefs, DeletedLocalFiles(setOf(id), emptySet()))
+        assertTrue(remove("before"))
+        assertEquals(0, prefs.values["index"])
+        assertEquals(1, prefs.values[key])
+        assertTrue(remove("b"))
+        assertFalse(prefs.values.containsKey(key))
+        prefs.values[key] = 1
+        assertTrue(remove("a"))
+        assertFalse(prefs.values.containsKey(key))
+    }
+
     @Test fun savedLastDeletionFallsBackToFirstSurvivor() {
         val prefs = saved((0..2).map { local("$it") }, index = 2)
         pruneSavedLocalQueue(prefs.prefs, DeletedLocalFiles(setOf("2"), emptySet()))
