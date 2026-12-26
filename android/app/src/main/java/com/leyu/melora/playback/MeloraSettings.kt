@@ -133,6 +133,9 @@ object MeloraSettings {
     internal val bookPlaybackSpeed = MutableStateFlow(1f)
     val playerLyrics = MutableStateFlow(LyricsUiConfig())
     internal val soundTuning = MutableStateFlow(SoundTuning())
+    private class TuningEdit(val value: SoundTuning, var previous: SoundTuning)
+    private val tuningLock = Any()
+    private var pendingTuning: TuningEdit? = null
     val showNotificationCover = MutableStateFlow(true)
     val playQualityWifi = MutableStateFlow("320k")
     val playQualityMobile = MutableStateFlow("128k")
@@ -239,9 +242,10 @@ object MeloraSettings {
         playerLyrics.value = runCatching {
             LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
-        soundTuning.value = string(KEY_SOUND_TUNING)?.let { raw ->
+        val restoredTuning = string(KEY_SOUND_TUNING)?.let { raw ->
             runCatching { SoundTuning.decode(JSONObject(raw)) }.getOrNull()
         } ?: SoundTuning()
+        publishCommittedTuning(restoredTuning)
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移为 WiFi 音质
         playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
@@ -356,11 +360,48 @@ object MeloraSettings {
         state.value = normalized
         persist { putFloat(key, normalized) }
     }
-    internal fun updateSoundTuning(value: SoundTuning) = update {
-        if (value == soundTuning.value) return@update
-        soundTuning.value = value
-        persist { putString(KEY_SOUND_TUNING, value.encode().toString()) }
+    internal fun committedSoundTuning(): SoundTuning = synchronized(tuningLock) {
+        pendingTuning?.previous ?: soundTuning.value
     }
+
+    internal fun publishCommittedTuning(value: SoundTuning) = synchronized(tuningLock) {
+        val pending = pendingTuning
+        if (pending == null) soundTuning.value = value else pending.previous = value
+    }
+
+    internal fun updateSoundTuning(value: SoundTuning) {
+        synchronized(tuningLock) {
+            if (BackupRestoreTransaction.failure.value != null || value == soundTuning.value) return
+            val edit = TuningEdit(value, committedSoundTuning())
+            pendingTuning = edit
+            soundTuning.value = value
+            UserLibrary.enqueueWrite { persistTuning(edit) }
+        }
+    }
+
+    private fun persistTuning(edit: TuningEdit) = synchronized(BackupStateLock.monitor) write@{
+        if (synchronized(tuningLock) { pendingTuning !== edit }) return@write
+        val saved = try {
+            if (BackupRestoreTransaction.failure.value != null) false else {
+                persist { putString(KEY_SOUND_TUNING, edit.value.encode().toString()) }
+                true
+            }
+        } catch (error: Exception) {
+            reportPlaybackFailure("保存音效设置", error)
+            false
+        }
+        synchronized(tuningLock) {
+            val pending = pendingTuning
+            if (pending === edit) {
+                pendingTuning = null
+                if (!saved) soundTuning.value = edit.previous
+            } else if (saved) {
+                // 写盘期间还能拖动，保留更新的试听值，同时推进可用于备份和回滚的断点。
+                pending?.previous = edit.value
+            }
+        }
+    }
+
     fun updateNotificationCover(value: Boolean) = update { showNotificationCover.value = value; persist { putBoolean(KEY_NOTIFICATION_COVER, value) } }
     fun updatePlayQualityWifi(value: String) = update { playQualityWifi.value = value; persist { putString(KEY_QUALITY_WIFI, value) } }
     fun updatePlayQualityMobile(value: String) = update { playQualityMobile.value = value; persist { putString(KEY_QUALITY_MOBILE, value) } }

@@ -11,22 +11,22 @@ import org.json.JSONObject
 /** 同一字段表负责v1导出、预校验、批量持久化与内存发布，避免收集/恢复两份字段清单漂移。 */
 internal object BackupSettings {
     private class Field<T : Any>(
-        val name: String, val key: String, val state: MutableStateFlow<T>,
-        val decode: (Any) -> T, val encode: (T) -> Any,
+        val name: String, val key: String, val read: () -> T,
+        val decode: (Any) -> T, val encode: (T) -> Any, val publish: (T) -> Unit,
     ) {
-        fun current(): Any = encode(state.value)
+        fun current(): Any = encode(read())
         fun normalize(value: Any): Any = encode(decode(value))
         fun stage(raw: Any, values: MutableMap<String, Any>): () -> Unit {
             val decoded = decode(raw)
             val value = encode(decoded)
             values[key] = if (value is JSONArray || value is JSONObject) value.toString() else value
-            return { state.value = decoded }
+            return { publish(decoded) }
         }
     }
     private fun <T : Any> field(
         name: String, key: String, state: MutableStateFlow<T>,
         decode: (Any) -> T, encode: (T) -> Any = { it },
-    ) = Field(name, key, state, decode, encode)
+    ) = Field(name, key, { state.value }, decode, encode) { state.value = it }
 
     private val fields = listOf(
         field("autoPlayOnStart", MeloraSettings.KEY_AUTO_PLAY, MeloraSettings.autoPlayOnStart, ::backupBoolean),
@@ -56,9 +56,9 @@ internal object BackupSettings {
         field("autoClearPlayed", MeloraSettings.KEY_AUTO_CLEAR_PLAYED, MeloraSettings.autoClearPlayed, ::backupBoolean),
         field("pauseOnOtherAudio", MeloraSettings.KEY_PAUSE_OTHER_AUDIO, MeloraSettings.pauseOnOtherAudio, ::backupBoolean),
         field("simulateWordLyrics", MeloraSettings.KEY_SIMULATE_WORD_LYRICS, MeloraSettings.simulateWordLyrics, ::backupBoolean),
-        field("soundTuning", MeloraSettings.KEY_SOUND_TUNING, MeloraSettings.soundTuning, {
+        Field("soundTuning", MeloraSettings.KEY_SOUND_TUNING, MeloraSettings::committedSoundTuning, {
             SoundTuning.decode(it as? JSONObject ?: error("音效设置无效"))
-        }, SoundTuning::encode),
+        }, SoundTuning::encode, MeloraSettings::publishCommittedTuning),
         field("playerThemeMode", MeloraSettings.KEY_PLAYER_THEME_MODE, MeloraSettings.playerThemeMode, { ThemeMode.restore(backupEnumText(it), null, MeloraSettings.playerThemeMode.value) }, ThemeMode::storageValue),
         field("keepScreenAwake", MeloraSettings.KEY_KEEP_SCREEN_AWAKE, MeloraSettings.keepScreenAwake, ::backupBoolean),
         field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),

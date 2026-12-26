@@ -63,26 +63,32 @@ class BackupRoundTripTest {
         private val previousFlows = mutableListOf<Pair<MutableStateFlow<Any?>, Any?>>()
 
         // init是生产进程的单次绑定；测试临时目录必须独占绑定，并在删除前归还。
-        @BeforeClass @JvmStatic fun isolateFixture() = synchronized(BackupStateLock.monitor) {
-            previousFile = libraryFile.get(UserLibrary)
-            previousPrefs = settingsPrefs.get(MeloraSettings)
-            previousInitialized = settingsInitialized.getBoolean(MeloraSettings)
-            for (owner in listOf(UserLibrary, MeloraSettings)) {
-                for (field in owner.javaClass.declaredFields) {
-                    if (!MutableStateFlow::class.java.isAssignableFrom(field.type)) continue
-                    field.isAccessible = true
-                    @Suppress("UNCHECKED_CAST")
-                    val flow = field.get(owner) as MutableStateFlow<Any?>
-                    previousFlows += flow to flow.value
+        @BeforeClass @JvmStatic fun isolateFixture() {
+            runBlocking { UserLibrary.enqueueWrite { }.await() }
+            synchronized(BackupStateLock.monitor) {
+                previousFile = libraryFile.get(UserLibrary)
+                previousPrefs = settingsPrefs.get(MeloraSettings)
+                previousInitialized = settingsInitialized.getBoolean(MeloraSettings)
+                for (owner in listOf(UserLibrary, MeloraSettings)) {
+                    for (field in owner.javaClass.declaredFields) {
+                        if (!MutableStateFlow::class.java.isAssignableFrom(field.type)) continue
+                        field.isAccessible = true
+                        @Suppress("UNCHECKED_CAST")
+                        val flow = field.get(owner) as MutableStateFlow<Any?>
+                        previousFlows += flow to flow.value
+                    }
                 }
+                libraryFile.set(UserLibrary, null)
+                settingsPrefs.set(MeloraSettings, null)
+                settingsInitialized.setBoolean(MeloraSettings, false)
             }
-            libraryFile.set(UserLibrary, null)
-            settingsPrefs.set(MeloraSettings, null)
-            settingsInitialized.setBoolean(MeloraSettings, false)
         }
 
         @AfterClass @JvmStatic fun cleanupFixture() {
-            runBlocking { releaseAudioCacheFixture() }
+            runBlocking {
+                UserLibrary.enqueueWrite { }.await()
+                releaseAudioCacheFixture()
+            }
             context.commitAction = null
             BackupRestoreTransaction.recover(context)
             synchronized(BackupStateLock.monitor) {
@@ -102,7 +108,10 @@ class BackupRoundTripTest {
         context.resetPreferenceFailureModel()
         BackupManager.recoverInterruptedRestore(context)
         // 恢复设置会异步裁剪音频缓存，先归还实例再删除它所在的测试目录。
-        runBlocking { releaseAudioCacheFixture() }
+        runBlocking {
+            UserLibrary.enqueueWrite { }.await()
+            releaseAudioCacheFixture()
+        }
         context.filesDir.deleteRecursively(); context.filesDir.mkdirs()
         context.cacheDir.deleteRecursively(); context.cacheDir.mkdirs()
         for (name in fixturePreferences) {
@@ -471,6 +480,7 @@ class BackupRoundTripTest {
     @Test fun tuningPersistsAndSurvivesBackupRestore() = runBlocking<Unit> {
         val tuning = SoundTuning("warm", GraphicEq(List(10) { it / 10f }), concert = true)
         MeloraSettings.updateSoundTuning(tuning)
+        UserLibrary.enqueueWrite { }.await()
         MeloraSettings.soundTuning.value = SoundTuning()
         MeloraSettings.reloadAfterRestore()
         assertEquals(tuning, MeloraSettings.soundTuning.value)
@@ -483,6 +493,43 @@ class BackupRoundTripTest {
         BackupManager.restore(context, legacy.encodeUtf8())
         assertEquals(tuning, MeloraSettings.soundTuning.value)
         assertEquals(1.3f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+    }
+
+    @Test fun tuningPreviewDoesNotWaitForBackupAndItsLatestEditWins() = runBlocking<Unit> {
+        val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
+        val original = prefs.getString(MeloraSettings.KEY_SOUND_TUNING, null)
+        val latest = SoundTuning(SoundTuning.MANUAL, GraphicEq(List(10) { it / 4f }), concert = true)
+        val restored = SoundTuning("vocal")
+        val writing = CountDownLatch(1)
+        val finishWrite = CountDownLatch(1)
+        val backup = async(Dispatchers.IO) {
+            BackupStateLock.withPlaybackDeferred {
+                writing.countDown()
+                check(finishWrite.await(8, TimeUnit.SECONDS))
+                BackupSettings.apply(JSONObject().put("soundTuning", restored.encode()))
+                assertEquals(restored, MeloraSettings.committedSoundTuning())
+                assertEquals(latest, MeloraSettings.soundTuning.value)
+            }
+        }
+        try {
+            assertTrue(writing.await(2, TimeUnit.SECONDS))
+            val preview = withTimeoutOrNull(3_000) {
+                withContext(Dispatchers.Main) {
+                    MeloraSettings.updateSoundTuning(SoundTuning("rock"))
+                    MeloraSettings.updateSoundTuning(latest)
+                    MeloraSettings.soundTuning.value
+                }
+            }
+            assertEquals(latest, preview)
+            assertEquals(original, prefs.getString(MeloraSettings.KEY_SOUND_TUNING, null))
+        } finally {
+            finishWrite.countDown()
+        }
+        backup.await()
+        UserLibrary.enqueueWrite { }.await()
+        val saved = checkNotNull(prefs.getString(MeloraSettings.KEY_SOUND_TUNING, null))
+        assertEquals(latest, SoundTuning.decode(JSONObject(saved)))
+        assertEquals(latest, MeloraSettings.committedSoundTuning())
     }
 
     @Test fun restoresLiveAudioSettingsOnlyAfterAllSectionsCommit() = runBlocking<Unit> {
