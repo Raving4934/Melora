@@ -330,15 +330,18 @@ private fun AudioDeviceInfo.label(context: Context): String {
 
 /** 记录 AudioTrack 实际输出。新建音轨时的系统偏好不能替代观察结果。 */
 internal class AndroidTrackRoute {
-    private var observed: Int? = null
-    private var configured: Int? = null
-    val changed get() = observed != configured
+    private class Observation(val deviceId: Int?, val connection: UsbDirectOutput.Endpoint?)
+
+    private var observed: Observation? = null
+    private var configured: Observation? = null
+    val changed get() = observed?.deviceId != configured?.deviceId ||
+        observed?.connection?.let { it !== configured?.connection } == true
     var wired: Boolean? = null
         private set
 
-    fun observe(deviceId: Int?, wired: Boolean) {
+    fun observe(deviceId: Int?, wired: Boolean, connection: UsbDirectOutput.Endpoint? = null) {
         this.wired = wired
-        val routed = deviceId ?: C.INDEX_UNSET
+        val routed = Observation(deviceId, connection)
         if (observed == null) configured = routed
         observed = routed
     }
@@ -492,13 +495,14 @@ internal class PcmOutputRoute(
     private fun refreshAndroid(value: AudioTrack) {
         val decoded = decodedFormat ?: return
         val liveDevices = value.activeRoutes()
-        val liveUsb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
+        val device = liveDevices.singleOrNull()
+        val liveUsb = device?.takeIf { it.isUsbOutput() }
         if (liveDevices.isNotEmpty()) {
-            androidRoute.observe(liveUsb, liveDevices.singleOrNull()?.isWiredOutput() == true)
+            androidRoute.observe(liveUsb?.id, device?.isWiredOutput() == true, liveUsb?.let(mixer::observedConnection))
             lastRoutes = liveDevices
         }
         val displayDevices = if (value.playState == AudioTrack.PLAYSTATE_PAUSED) lastRoutes else liveDevices
-        val activeUsb = selection?.takeIf { it.deviceId == liveUsb && mixer.isActive(value, it) }
+        val activeUsb = selection?.takeIf { it.deviceId == liveUsb?.id && mixer.isActive(value, it) }
         publish(
             value.outputSignal(
                 context, decoded, uid, displayDevices, activeUsb,

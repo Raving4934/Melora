@@ -88,6 +88,34 @@ class AudioOutputRouteTest {
         assertFalse(route.changed)
     }
 
+    @Test fun sameUsbIdAfterReconnectRequiresOneNewConfiguration() {
+        val device = UsbDirectOutput.Endpoint(7001, AudioDeviceInfo.TYPE_USB_DEVICE, "fixture")
+        val route = AndroidTrackRoute()
+        UsbDirectOutput.added(device)
+        try {
+            val first = checkNotNull(UsbDirectOutput.connection(device))
+            route.observe(device.id, wired = false, connection = first)
+            route.configure()
+            route.observe(device.id, wired = false, connection = first)
+            assertFalse(route.changed)
+
+            UsbDirectOutput.removed(device.id)
+            route.observe(device.id, wired = false)
+            assertFalse(route.changed)
+            UsbDirectOutput.added(device.copy())
+            val reconnected = checkNotNull(UsbDirectOutput.connection(device))
+            route.observe(device.id, wired = false, connection = reconnected)
+            assertTrue(route.changed)
+
+            route.configure()
+            UsbDirectOutput.added(device.copy())
+            route.observe(device.id, wired = false, connection = UsbDirectOutput.connection(device))
+            assertFalse(route.changed)
+        } finally {
+            UsbDirectOutput.removed(device.id)
+        }
+    }
+
     @Test fun callbacksFromReleasedAndReplacedTracksCannotChangeTheCurrentRoute() {
         val bluetooth = listOf(AudioDeviceInfo.TYPE_HEARING_AID)
         val first = Output(bluetooth)

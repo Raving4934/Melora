@@ -102,8 +102,11 @@ internal class UsbPcmMixer(context: Context) {
 
     fun needsReopen(clean: Boolean, encoding: Int) = Build.VERSION.SDK_INT >= 34 && platform?.needsReopen(clean, encoding) == true
 
-    fun watchOutput(handler: Handler, onMixerChanged: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= 34) platform?.watchOutput(handler, onMixerChanged)
+    fun observedConnection(device: AudioDeviceInfo): UsbDirectOutput.Endpoint? =
+        if (Build.VERSION.SDK_INT >= 34) device.usbEndpoint()?.let(UsbDirectOutput::connection) else null
+
+    fun watchOutput(handler: Handler, onOutputChanged: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 34) platform?.watchOutput(handler, onOutputChanged)
     }
 
     fun release() {
@@ -141,12 +144,13 @@ internal class UsbPcmMixer(context: Context) {
         private var directEncoding = AudioFormat.ENCODING_INVALID
         private var requestedDirect = false
 
-        fun watchOutput(handler: Handler, onMixerChanged: () -> Unit) {
+        fun watchOutput(handler: Handler, onOutputChanged: () -> Unit) {
             if (deviceCallback != null) return
             val callback = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                     if (deviceCallback !== this) return
                     addedDevices.forEach { it.usbEndpoint()?.let(UsbDirectOutput::added) }
+                    onOutputChanged()
                 }
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
@@ -156,6 +160,7 @@ internal class UsbPcmMixer(context: Context) {
                         UsbDirectOutput.removed(endpoint.id)
                         if (pendingClear?.endpoint?.id == endpoint.id) pendingClear = null
                     }
+                    onOutputChanged()
                 }
             }
             deviceCallback = callback
@@ -183,7 +188,7 @@ internal class UsbPcmMixer(context: Context) {
                         current.endpoint != device.usbEndpoint()
                     ) return
                     if (pendingClear === current) forgetIfReplaced(current)
-                    onMixerChanged()
+                    onOutputChanged()
                 }
             }
             try {
