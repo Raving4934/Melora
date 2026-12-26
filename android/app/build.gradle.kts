@@ -4,6 +4,7 @@ import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
@@ -164,17 +165,9 @@ abstract class BuildMeloraUsbAudio @Inject constructor(private val execOperation
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val ndkInfo: RegularFileProperty
 
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val uacCoreSource: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val dsdPackerSource: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val jniSource: RegularFileProperty
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: DirectoryProperty
 
     @get:OutputDirectory
     abstract val jniLibsDirectory: DirectoryProperty
@@ -190,6 +183,7 @@ abstract class BuildMeloraUsbAudio @Inject constructor(private val execOperation
         val clang = toolsDir.resolve("$target${minApi.get()}-clang")
         val strip = toolsDir.resolve("llvm-strip")
         val outSo = jniLibsDirectory.get().asFile.resolve("${abi.get()}/libmelora_usb_audio.so")
+        val src = sources.get().asFile
         outSo.parentFile.mkdirs()
         execOperations.exec {
             commandLine(
@@ -205,10 +199,9 @@ abstract class BuildMeloraUsbAudio @Inject constructor(private val execOperation
                 "-shared",
                 "-Wl,--no-undefined,--gc-sections,--pack-dyn-relocs=android,-Bsymbolic-functions,-z,max-page-size=16384",
                 "-Wl,-soname,libmelora_usb_audio.so",
-                "-I${uacCoreSource.get().asFile.parentFile.absolutePath}",
-                uacCoreSource.get().asFile.absolutePath,
-                dsdPackerSource.get().asFile.absolutePath,
-                jniSource.get().asFile.absolutePath,
+                src.resolve("uac_core.c"),
+                src.resolve("dsd_packer.c"),
+                src.resolve("usb_audio_jni.c"),
                 "-lm",
                 "-llog",
                 "-o",
@@ -244,9 +237,7 @@ androidComponents.onVariants { variant ->
         abi.set(variantAbi)
         minApi.set(variant.minSdk.apiLevel)
         ndkInfo.set(androidNdkInfo)
-        uacCoreSource.set(layout.projectDirectory.file("src/main/cpp/usb/uac_core.c"))
-        dsdPackerSource.set(layout.projectDirectory.file("src/main/cpp/usb/dsd_packer.c"))
-        jniSource.set(layout.projectDirectory.file("src/main/cpp/usb/usb_audio_jni.c"))
+        sources.set(layout.projectDirectory.dir("src/main/cpp/usb"))
         jniLibsDirectory.set(layout.buildDirectory.dir("generated/meloraUsbAudio/$variantName/$variantAbi"))
     }
     variant.sources.jniLibs?.addGeneratedSourceDirectory(buildUsbAudio, BuildMeloraUsbAudio::jniLibsDirectory)
