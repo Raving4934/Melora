@@ -3,8 +3,13 @@ package com.leyu.melora.playback
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.local.LocalSong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -38,6 +43,10 @@ object DownloadCenter {
     ) {
         /** 封面只以歌曲快照为唯一数据源，避免记录字段与 song.img 长期不一致。 */
         val img: String? get() = song?.img
+
+        /** 异步补图不会改变正在读的下载文件和对应任务。 */
+        internal fun sameDownloadStateAs(other: Record): Boolean =
+            this == other || (song?.audioUid == other.song?.audioUid && copy(song = other.song) == other)
     }
 
     private const val MAX_FINISHED_RECORDS = 200
@@ -46,6 +55,10 @@ object DownloadCenter {
     private val lock = Any()
     private val _records = MutableStateFlow<List<Record>>(emptyList())
     val records: StateFlow<List<Record>> = _records
+    private val artworkWriter = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val artworkLock = Any()
+    private data class ArtworkTarget(val recordId: String, val audioUid: String)
+    private var pendingArtwork = mutableMapOf<ArtworkTarget, String>()
 
     internal fun init(directory: File) = synchronized(lock) {
         if (::file.isInitialized) return@synchronized
@@ -156,7 +169,7 @@ object DownloadCenter {
     /** 下载任务可以标记自身失败；播放只可标记仍指向原资源的已完成记录。 */
     fun failed(id: String, message: String, expectedSaved: Record? = null) = update(persist = true) { list ->
         list.recordTerminalChanges { record ->
-            if (record.id != id || expectedSaved != null && (record != expectedSaved || record.status != Status.Done)) {
+            if (record.id != id || expectedSaved != null && (record.status != Status.Done || !record.sameDownloadStateAs(expectedSaved))) {
                 return@recordTerminalChanges record
             }
             record.copy(status = Status.Failed, percent = 0, detail = message, updatedAt = System.currentTimeMillis())
@@ -193,15 +206,38 @@ object DownloadCenter {
         }
     }
 
-    /** 将懒加载得到的封面写回歌曲快照；历史缺图记录下次进入时可直接显示。 */
-    fun updateArtwork(id: String, url: String) = update(persist = true) { list ->
-        list.map { record -> if (record.id == id) withArtwork(record, url) else record }
+    /** 合并可见行和下载器补回的封面，提交时只修改仍是同一首歌且缺图的记录。 */
+    internal fun updateArtwork(id: String, song: OnlineSong, url: String) {
+        val artwork = validArtworkUrl(url) ?: return
+        val target = ArtworkTarget(id, song.audioUid)
+        val schedule = synchronized(artworkLock) {
+            if (_records.value.none { it.id == id && it.song?.audioUid == target.audioUid && it.img == null }) return
+            val first = pendingArtwork.isEmpty()
+            pendingArtwork.putIfAbsent(target, artwork)
+            first
+        }
+        if (schedule) artworkWriter.launch {
+            delay(80)
+            val batch = synchronized(artworkLock) {
+                pendingArtwork.also {
+                    pendingArtwork = mutableMapOf()
+                }
+            }
+            // 与完成、暂停和删除持有同一把锁，按当前记录提交，避免旧列表覆盖新状态。
+            update(persist = true) { list ->
+                list.map { record ->
+                    val artworkUrl = record.song?.let { batch[ArtworkTarget(record.id, it.audioUid)] }
+                    if (artworkUrl == null) record else withArtwork(record, artworkUrl)
+                }
+            }
+        }
     }
 
     /** 预检与完整文件规格不一致时撤销本次任务，保留此前仍有效的历史资源。 */
     internal fun restoreRecord(id: String, previous: Record?) = update(persist = true) { list ->
+        val index = list.indexOfFirst { it.id == id }
         list.filterNot { it.id == id }.toMutableList().apply {
-            if (previous != null) add(list.indexOfFirst { it.id == id }.coerceIn(0, size), previous)
+            if (previous != null) add(index.coerceIn(0, size), previous.carryArtworkFrom(list.getOrNull(index)))
         }
     }
 
@@ -214,7 +250,7 @@ object DownloadCenter {
             previous?.takeIf {
                 it.status == Status.Done && it.hasSavedResource &&
                     sameResourceAddress(current.fileName, current.savedUri, it.fileName, it.savedUri)
-            } ?: record.copy(
+            }?.carryArtworkFrom(current) ?: record.copy(
                 status = Status.Done,
                 percent = 100,
                 detail = "已保留下载文件：${record.fileName ?: record.name}",
@@ -365,6 +401,11 @@ object DownloadCenter {
         if (song.img != null) return record
         val enrichedRaw = JSONObject(song.raw.toString()).put("img", artwork)
         return record.copy(song = OnlineSong(enrichedRaw))
+    }
+
+    private fun Record.carryArtworkFrom(current: Record?): Record {
+        val artwork = current?.img ?: return this
+        return if (song?.audioUid == current.song?.audioUid) withArtwork(this, artwork) else this
     }
 
     private fun hasResourceAddress(fileName: String?, savedUri: String?): Boolean =

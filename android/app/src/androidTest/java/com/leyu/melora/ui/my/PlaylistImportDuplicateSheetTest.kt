@@ -254,13 +254,27 @@ class PlaylistImportDuplicateSheetTest {
         assertEquals(copyBounds.top, updateBounds.top, 1f)
         assertActionTextFits("另存已获取的 1 首")
         importControl("playlist-import-submit").performClick()
-        compose.awaitStable("playlist-sync-submit")
-        compose.onNodeWithTag("playlist-sync-submit").performClick()
+        compose.awaitStable("playlist-sync-sheet")
+        val list = compose.onNodeWithTag("playlist-sync-content")
+        val submit = compose.onNodeWithTag("playlist-sync-submit")
+        if (!submit.isDisplayed()) list.performScrollToNode(hasTestTag("playlist-sync-submit"))
+        compose.awaitStable(submit)
+        submit.assertIsEnabled().performClick()
+
+        // 短窗需要滚回详情卡，使异步预览所在的列表项进入组合。
+        list.performScrollToNode(hasTestTag("playlist-sync-summary"))
+        val preview = compose.onNodeWithTag("playlist-sync-preview")
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-sync-preview").fetchSemanticsNodes().isNotEmpty() }
+        if (!preview.isDisplayed()) list.performScrollToNode(hasTestTag("playlist-sync-preview"))
+        compose.awaitStable(preview)
         compose.onNodeWithTag("playlist-sync-error").assertDoesNotExist()
-        compose.onNodeWithText("确认部分更新").assertIsEnabled()
+
+        val confirm = compose.onNodeWithText("确认部分更新")
+        if (!confirm.isDisplayed()) list.performScrollToNode(hasTestTag("playlist-sync-submit"))
+        compose.awaitStable(confirm)
+        confirm.assertIsEnabled()
         assertEquals(0, commits.get()); assertEquals(0, creates.get())
-        compose.onNodeWithText("确认部分更新").performClick()
+        confirm.performClick()
         compose.waitUntil(5_000) { updates.get() == 1 }
         assertEquals(1, commits.get()); assertEquals(0, imports.get()); assertEquals(0, creates.get())
     }
