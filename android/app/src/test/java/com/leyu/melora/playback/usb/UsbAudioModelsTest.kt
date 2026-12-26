@@ -24,6 +24,22 @@ class UsbAudioModelsTest {
         ),
     )
 
+    @Test fun routeRebaseDoesNotRaiseUsbVolumeOrSwallowMute() {
+        val speaker = SystemVolume(14, 0, 16, muted = false)
+        assertNull(speaker.usbFraction(0.25f, 4, rebase = true))
+        assertEquals(0.25f, speaker.usbFraction(0.25f, 14, rebase = false))
+        assertEquals(0.25f, speaker.copy(muted = true).usbFraction(0.25f, 4, rebase = true))
+        assertEquals(0.25f, SystemVolume(0, 0, 16, true).usbFraction(0.25f, 14, rebase = false))
+    }
+
+    @Test fun systemButtonsKeepDirectionWhenUsbAndSpeakerLevelsDiffer() {
+        val current = SystemVolume(9, 1, 17, muted = false)
+        assertEquals(0.5f, current.usbFraction(0.4f, 8, rebase = false))
+        assertEquals(0.1875f, current.usbFraction(0.25f, 10, rebase = false))
+        assertEquals(0.8125f, current.usbFraction(0.75f, 8, rebase = false))
+        assertEquals(0f, current.usbFraction(0.01f, 10, rebase = false))
+    }
+
     @Test fun supportsPacketRateUsesExactCeiling() {
         val alt32 = nicehck.alts[2]
         // 384000 / 8000 = 48 exact -> 48 * 2 * 4 = 384 <= 384

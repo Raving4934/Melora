@@ -193,6 +193,21 @@ internal data class UsbAudioDescriptor(
     }
 }
 
+internal data class SystemVolume(val step: Int, val min: Int, val max: Int, val muted: Boolean) {
+    val fraction get() = (step - min).toFloat() / (max - min)
+
+    // 接管时系统音量可能跳到扬声器档位。只更新参照档，静音必须立即生效。
+    fun usbFraction(user: Float, previous: Int?, rebase: Boolean): Float? = when {
+        muted -> user
+        rebase -> null
+        previous == null -> fraction
+        step == previous && user > 0f -> user
+        step < previous && fraction > user -> (user - 1f / (max - min)).coerceAtLeast(0f)
+        step > previous && fraction < user -> (user + 1f / (max - min)).coerceAtMost(1f)
+        else -> fraction
+    }
+}
+
 internal data class UsbVolumeRequest(val fraction: Float, val muted: Boolean, val playerGain: Float) {
     val silent get() = muted || fraction <= 0f || playerGain <= 0f
     val gainQ15 get() = perceptualVolumeToGainQ15(fraction, muted, playerGain)

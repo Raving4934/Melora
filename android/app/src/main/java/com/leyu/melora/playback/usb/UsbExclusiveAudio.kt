@@ -52,8 +52,7 @@ internal object UsbExclusiveAudio {
     private var opSeq: Long = 0L
     private var currentPlayerGain: Float = 1f
     private var detachSettleUntilMs: Long = 0L
-    private var lastSystemStep: Int = -1
-    private var lastSystemMuted: Boolean = false
+    private var lastSystemVolume: SystemVolume? = null
     private var pendingVolume: UsbAudioDeviceSession? = null
     private var pendingPermission: Int? = null
     private var pendingFailure: UsbAudioDeviceSession? = null
@@ -132,23 +131,12 @@ internal object UsbExclusiveAudio {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
                 if (streamType != AudioManager.STREAM_MUSIC) return
-                when (intent.action) {
-                    ACTION_STREAM_DEVICES_CHANGED -> {
-                        val current = readSystemMusicVolume(appContext)
-                        synchronized(lock) {
-                            lastSystemStep = current.step
-                            lastSystemMuted = current.muted
-                        }
-                    }
-                    ACTION_VOLUME_CHANGED -> {
-                        val prevHint = intent.getIntExtra(EXTRA_VOLUME_STREAM_PREV_VALUE, -1)
-                        val curHint = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
-                        onSystemMusicVolumeChanged(appContext, prevHint, curHint)
-                    }
-                    ACTION_STREAM_MUTE_CHANGED -> {
-                        onSystemMusicVolumeChanged(appContext, -1, -1)
-                    }
-                }
+                onSystemMusicVolumeChanged(
+                    appContext,
+                    intent.getIntExtra(EXTRA_VOLUME_STREAM_PREV_VALUE, -1),
+                    intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1),
+                    routeChanged = intent.action == ACTION_STREAM_DEVICES_CHANGED,
+                )
             }
         }
         val volumeFilter = IntentFilter().apply {
@@ -160,7 +148,7 @@ internal object UsbExclusiveAudio {
 
         val volumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
-                onSystemMusicVolumeChanged(appContext, -1, -1)
+                onSystemMusicVolumeChanged(appContext)
             }
         }
         try {
@@ -203,13 +191,12 @@ internal object UsbExclusiveAudio {
 
     private fun readSystemMusicVolume(context: Context): SystemVolume {
         val am = context.getSystemService(AudioManager::class.java)
-            ?: return SystemVolume(step = 7, min = 0, max = 15, muted = false, fraction = 0.5f)
+            ?: return SystemVolume(step = 1, min = 0, max = 2, muted = false)
         val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(AudioManager.STREAM_MUSIC) else 0
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(min + 1)
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(min, max)
         val muted = am.isStreamMute(AudioManager.STREAM_MUSIC) || cur <= min
-        val fraction = ((cur - min).toFloat() / (max - min).toFloat()).coerceIn(0f, 1f)
-        return SystemVolume(step = cur, min = min, max = max, muted = muted, fraction = fraction)
+        return SystemVolume(cur, min, max, muted)
     }
 
     private fun activateSession(context: Context, device: UsbDevice, seq: Long) {
@@ -233,15 +220,18 @@ internal object UsbExclusiveAudio {
             if (seq != opSeq) return@synchronized true
             val prev = mutableState.value
             detachSettleUntilMs = SystemClock.elapsedRealtime() + DETACH_SETTLE_MS
-            lastSystemStep = postClaim.step
-            lastSystemMuted = postClaim.muted
+            lastSystemVolume = postClaim
+            val muted = initial.muted || postClaim.muted
+            if (postClaim.muted && !initial.muted) {
+                session?.requestVolume(UsbVolumeRequest(initial.fraction, true, currentPlayerGain))
+            }
             mutableState.value = Snapshot(
                 connectedDevice = device,
                 enabled = session != null,
                 activeSession = session,
                 volume = session?.volume ?: UsbAppliedVolume(),
                 userVolumeFraction = initial.fraction,
-                userMuted = initial.muted,
+                userMuted = muted,
                 generation = prev.generation + 1L,
             )
             false
@@ -254,38 +244,27 @@ internal object UsbExclusiveAudio {
         if (session == null) stopOnFailure(seq) else notifyVolumeListeners()
     }
 
-    private fun onSystemMusicVolumeChanged(context: Context, prevHint: Int, curHint: Int) {
+    private fun onSystemMusicVolumeChanged(
+        context: Context,
+        prevHint: Int = -1,
+        curHint: Int = -1,
+        routeChanged: Boolean = false,
+    ) {
+        val session = state.value.activeSession ?: return
         val current = readSystemMusicVolume(context)
-        val now = SystemClock.elapsedRealtime()
-        val next: Pair<Float, Boolean>? = synchronized(lock) {
-            val prev = mutableState.value
-            if (!prev.enabled || prev.activeSession == null || now < detachSettleUntilMs) {
-                lastSystemStep = current.step
-                lastSystemMuted = current.muted
-                return@synchronized null
-            }
-            val effectiveStep = if (curHint >= 0) curHint.coerceIn(current.min, current.max) else current.step
-            val effectivePrev = if (prevHint >= 0) prevHint else lastSystemStep
-            if (effectiveStep == lastSystemStep && current.muted == lastSystemMuted) {
-                return@synchronized null
-            }
-            lastSystemStep = effectiveStep
-            lastSystemMuted = current.muted
-            val span = (current.max - current.min).coerceAtLeast(1).toFloat()
-            val stepDelta = 1f / span
-            var targetFraction = ((effectiveStep - current.min).toFloat() / span).coerceIn(0f, 1f)
-            if (effectivePrev >= 0) {
-                if (effectiveStep < effectivePrev && targetFraction > prev.userVolumeFraction) {
-                    targetFraction = (prev.userVolumeFraction - stepDelta).coerceAtLeast(0f)
-                } else if (effectiveStep > effectivePrev && targetFraction < prev.userVolumeFraction) {
-                    targetFraction = (prev.userVolumeFraction + stepDelta).coerceAtMost(1f)
-                }
-            }
-            val targetMuted = current.muted || effectiveStep <= current.min || targetFraction <= 0f
-            targetFraction to targetMuted
-        }
-        if (next != null) {
-            setUserVolume(next.first, next.second)
+        val step = if (routeChanged || curHint < 0) current.step else curHint.coerceIn(current.min, current.max)
+        val observed = current.copy(step = step, muted = current.muted || step == current.min)
+        synchronized(lock) {
+            val snapshot = mutableState.value
+            val previous = lastSystemVolume
+            if (snapshot.activeSession !== session || observed == previous) return
+            lastSystemVolume = observed
+            val next = observed.usbFraction(
+                snapshot.userVolumeFraction,
+                if (prevHint >= 0) prevHint else previous?.step,
+                rebase = routeChanged || SystemClock.elapsedRealtime() < detachSettleUntilMs,
+            ) ?: return
+            setUserVolume(next, observed.muted)
         }
     }
 
@@ -382,12 +361,4 @@ internal object UsbExclusiveAudio {
     private fun notifyVolumeListeners() {
         volumeListeners.forEach { it() }
     }
-
-    private data class SystemVolume(
-        val step: Int,
-        val min: Int,
-        val max: Int,
-        val muted: Boolean,
-        val fraction: Float,
-    )
 }
