@@ -332,6 +332,9 @@ class SettingsContentWidthInstrumentedTest {
             showSettings(fontScale = 1.5f)
             compose.onNodeWithText("播放设置").performClick()
 
+            val focus = hasContentDescription("其他应用播放时自动避让")
+            compose.onNode(hasScrollAction()).performScrollToNode(focus)
+            compose.onNode(focus).assertIsDisplayed()
             val toggle = hasContentDescription("模拟逐字歌词")
             compose.onNode(hasScrollAction()).performScrollToNode(toggle)
             val row = compose.onNode(toggle)

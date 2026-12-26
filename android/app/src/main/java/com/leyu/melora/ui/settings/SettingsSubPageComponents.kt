@@ -415,9 +415,8 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
                 SwitchItem("自动清空已播放列表", "单曲播完后从待播队列移除", autoClearPlayed) { MeloraSettings.updateAutoClearPlayed(it) }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
-                SwitchItem("其他应用发声时自动暂停", "音频焦点冲突时主动避让暂停", pauseOnOtherAudio) {
-                    MeloraSettings.updatePauseOnOtherAudio(it)
-                }
+                SwitchItem("其他应用播放时自动避让", "根据系统请求暂停或降低音量", pauseOnOtherAudio,
+                    onCheckedChange = MeloraSettings::updatePauseOnOtherAudio)
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
                 SwitchItem("模拟逐字歌词", "普通歌词按句长和文本估算高亮进度，优先使用原有逐字时间", simulateWordLyrics) {
