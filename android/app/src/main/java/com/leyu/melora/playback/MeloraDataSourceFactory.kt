@@ -379,10 +379,11 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return null
         slot.requirePeriod(period)
         SourceResolver.invalidateUrl(url)
+        val preferred = current.requestedQuality ?: resource.sourceQuality ?: resource.actualQuality
         val source = runBlocking {
             recoverableOrNull {
                 SourceResolver.resolve(
-                    appContext, song, current.requestedQuality ?: resource.sourceQuality ?: resource.actualQuality,
+                    appContext, song, preferred,
                     allowSwitch = MeloraSettings.autoSwitchSource.value,
                     excludedUrls = setOf(url),
                     requiredResourceId = id,
@@ -391,7 +392,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         } ?: return null
         slot.requirePeriod(period)
         val refreshed = current.copy(
-            cacheResource = AudioCacheStore.updatePlaybackUrl(appContext, resource, source.url),
+            cacheResource = AudioCacheStore.registerResolved(appContext, song.uid, preferred, source, current = resource),
             fromCompleteCache = false,
             networkPlayback = current.networkPlayback ?: source.playbackConfirmation?.let { TrackRegistry.NetworkPlayback(it) },
         )

@@ -197,28 +197,15 @@ object AudioCacheStore {
         return legacyPlaybackResource(appContext, legacyKey, preferredQuality)
     }
 
-    /** 记录一次真实解析，并返回不会与其它音源/实际音质混写的物理资源。 */
+    /** 首次解析与同一文件刷新签名共用一次登记，刷新始终沿用已选的物理资源。 */
     internal fun registerResolved(
         context: Context,
         uid: String,
         preferredQuality: String,
         resolved: SourceResolver.Resolved,
-    ): AudioCacheResource {
-        return synchronized(metadataLock) {
-            cacheIndex(context.applicationContext).register(uid, preferredQuality, resolved)
-        }
-    }
-
-    /** 同一文件的签名更新只改地址，保留已读的分片、档位和物理 key。 */
-    internal fun updatePlaybackUrl(context: Context, resource: AudioCacheResource, url: String): AudioCacheResource {
-        synchronized(metadataLock) {
-            runCatching {
-                obtainCache(context.applicationContext).applyContentMetadataMutations(
-                    resource.key, ContentMetadataMutations().set(META_SOURCE_URL, url),
-                )
-            }.onFailure { Log.d(TAG, "缓存地址更新失败", it) }
-        }
-        return resource.copy(sourceUrl = url)
+        current: AudioCacheResource? = null,
+    ): AudioCacheResource = synchronized(metadataLock) {
+        cacheIndex(context.applicationContext).register(uid, preferredQuality, resolved, current)
     }
 
     /** 普通歌曲形成有效播放记录后，在非计费网络后台补齐当前实际资源。 */
@@ -624,8 +611,7 @@ internal class AudioCacheIndex(val cache: Cache) {
         return recordingsByTitle[SourceResolver.recordingTextKey(title)].orEmpty()
     }
 
-    @Synchronized
-    fun register(uid: String, preferredQuality: String, resolved: SourceResolver.Resolved): AudioCacheResource {
+    private fun newResource(uid: String, resolved: SourceResolver.Resolved): AudioCacheResource {
         val quality = SourceResolver.observedQuality(resolved.resourceId) ?: resolved.quality
         val chapter = resolved.song.isBookChapter
         val keys = cache.keys
@@ -645,12 +631,20 @@ internal class AudioCacheIndex(val cache: Cache) {
         val sourceQuality = SourceResolver.verifiedSourceQuality(
             quality, resolved.sourceQuality ?: cache.getContentMetadata(key).string(META_SOURCE_QUALITY),
         )
-        val resource = AudioCacheResource(key, resolved.url, resolved.song.uid, quality, sourceQuality)
+        return AudioCacheResource(key, resolved.url, resolved.song.uid, quality, sourceQuality)
+    }
+
+    @Synchronized
+    fun register(
+        uid: String, preferredQuality: String, resolved: SourceResolver.Resolved, current: AudioCacheResource? = null,
+    ): AudioCacheResource {
+        // 首次 open 失败释放写锁时，SimpleCache 会连同无分片的条目删除元数据。
+        val resource = current?.copy(sourceUrl = resolved.url) ?: newResource(uid, resolved)
         val metadata = ContentMetadataMutations()
             .set(META_SOURCE_URL, resolved.url)
-            .set(META_SOURCE_IDENTITY, resolved.song.uid)
-            .set(META_ACTUAL_QUALITY, quality)
-            .apply { if (sourceQuality != null) set(META_SOURCE_QUALITY, sourceQuality) else remove(META_SOURCE_QUALITY) }
+            .set(META_SOURCE_IDENTITY, resource.sourceIdentity)
+            .set(META_ACTUAL_QUALITY, resource.actualQuality)
+            .apply { if (resource.sourceQuality != null) set(META_SOURCE_QUALITY, resource.sourceQuality) else remove(META_SOURCE_QUALITY) }
             .set(META_RECORDING, JSONObject().apply {
                 // 保存实际文件对应的录音，而不是请求曲目；旧元数据缺失不推测回填。
                 val song = resolved.song
@@ -663,13 +657,12 @@ internal class AudioCacheIndex(val cache: Cache) {
                 put("isBookChapter", song.isBookChapter)
             }.toString())
         runCatching {
-            cache.applyContentMetadataMutations(key, metadata)
+            cache.applyContentMetadataMutations(resource.key, metadata)
             indexedKeys = emptySet()
             recordingsByTitle = emptyMap()
-            cache.applyContentMetadataMutations(audioCacheKey(uid, preferredQuality), ContentMetadataMutations()
-                .remove(META_VERIFIED_QUALITY)
-                .set(META_ALIAS_RESOURCE, key))
-        }.onFailure { Log.d("AudioCacheStore", "缓存元数据写入失败：$key", it) }
+            if (current == null) cache.applyContentMetadataMutations(audioCacheKey(uid, preferredQuality),
+                ContentMetadataMutations().remove(META_VERIFIED_QUALITY).set(META_ALIAS_RESOURCE, resource.key))
+        }.onFailure { Log.d("AudioCacheStore", "缓存元数据写入失败：${resource.key}", it) }
         return resource
     }
 

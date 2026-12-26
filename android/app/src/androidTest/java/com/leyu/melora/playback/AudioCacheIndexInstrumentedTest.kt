@@ -185,6 +185,12 @@ class AudioCacheIndexInstrumentedTest {
         } finally {
             current.releaseHoleSpan(hole)
         }
+        index.register(original.uid, "320k", resolved(original).copy(resourceId = "fixture:new"))
+        val selected = current.getContentMetadata(audioCacheKey(original.uid, "320k"))
+        val renewed = resolved(original).copy(url = "https://fixture.invalid/renewed.mp3")
+        assertEquals(resource.copy(sourceUrl = renewed.url), index.register(original.uid, "320k", renewed, current = resource))
+        assertEquals("旧请求续传不能覆盖新选择", selected, current.getContentMetadata(audioCacheKey(original.uid, "320k")))
+        assertTrue(current.isCached(resource.key, 0, 4096))
         assertNull(index.find(song("tx"), "320k", online = true))
         write(current, resource, bytes)
         index.recordObservedQuality("fixture:file", "320k")

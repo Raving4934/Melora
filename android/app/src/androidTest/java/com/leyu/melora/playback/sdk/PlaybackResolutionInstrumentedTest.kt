@@ -18,10 +18,10 @@ import com.leyu.melora.playback.PlaybackSlotKey
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -748,21 +748,10 @@ class PlaybackResolutionInstrumentedTest {
         LxScriptPool.reload(context)
         TrackRegistry.register(UiTrack.fromOnline(chapter))
         val uri = TrackRegistry.songUri(chapter.audioUid)
-        val factory = AudioCacheStore.playbackDataSourceFactory(context)
 
-        suspend fun drain(): Int = withContext(Dispatchers.IO) {
-            val data = factory.createDataSource()
-            try {
-                data.open(DataSpec(uri))
-                val buffer = ByteArray(32_768)
-                var total = 0
-                while (true) {
-                    val count = data.read(buffer, 0, buffer.size)
-                    if (count == C.RESULT_END_OF_INPUT) break
-                    total += count
-                }
-                total
-            } finally { data.close() }
+        suspend fun readAudio() = withContext(Dispatchers.IO) {
+            val data = AudioCacheStore.playbackDataSourceFactory(context).createDataSource()
+            DataSourceInputStream(data, DataSpec(uri)).use { it.readBytes() }
         }
 
         try {
@@ -770,8 +759,8 @@ class PlaybackResolutionInstrumentedTest {
                 val original = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = false)
                 assertEquals("${media.url}/expired-playback-link.flac", original.url)
                 val physical = AudioCacheStore.registerResolved(context, chapter.uid, "flac24bit", original)
-                val bytes = drain()
-                assertTrue(bytes > 0)
+                val bytes = readAudio()
+                assertTrue(bytes.isNotEmpty())
                 val current = checkNotNull(TrackRegistry.resolved(chapter.audioUid, uri))
                 assertEquals(original.resourceId, current.resourceId)
                 assertEquals(physical.key, current.cacheResource?.key)
@@ -782,9 +771,19 @@ class PlaybackResolutionInstrumentedTest {
 
                 store.setEnabled(script.id, false)
                 LxScriptPool.reload(context)
-                assertEquals(bytes, drain())
-                assertTrue(TrackRegistry.resolved(chapter.audioUid, uri)?.fromCompleteCache == true)
-                assertEquals(2, media.requests.size)
+                // 分别核实当前缓存和仅凭磁盘索引重开的缓存，禁用音源后不应再访问网络。
+                repeat(2) { pass ->
+                    if (pass == 1) {
+                        releaseAudioCacheFixture()
+                        SourceResolver.clearCache()
+                    }
+                    assertArrayEquals(bytes, readAudio())
+                    val cached = checkNotNull(TrackRegistry.resolved(chapter.audioUid, uri))
+                    assertTrue(cached.fromCompleteCache)
+                    assertEquals(physical.key, cached.cacheResource?.key)
+                    assertEquals(original.resourceId, cached.resourceId)
+                    assertEquals(2, media.requests.size)
+                }
             }
         } finally {
             TrackRegistry.forget(listOf(chapter.audioUid))
