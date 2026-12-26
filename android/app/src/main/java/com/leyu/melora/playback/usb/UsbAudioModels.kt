@@ -202,6 +202,13 @@ internal data class UsbAppliedVolume(
     val hardware: UsbHardwareVolume = UsbHardwareVolume.UNSUPPORTED,
     val gainQ15: Int = 0,
 ) {
+    // 硬件命令尚在排队时，新流和已缓存帧也必须遵守静音及音频焦点降幅。
+    fun pendingGain(request: UsbVolumeRequest): Int = when {
+        request.silent -> 0
+        !hardware.supported -> request.gainQ15
+        else -> minOf(gainQ15, (request.playerGain * UNITY_GAIN_Q15).roundToInt())
+    }
+
     val allowsDirectDsd get() = hardware.supported || gainQ15 == UNITY_GAIN_Q15
     val softwareDb get() = if (gainQ15 > 0) 20.0 * log10(gainQ15.toDouble() / UNITY_GAIN_Q15) else null
 
@@ -217,8 +224,10 @@ internal data class UsbHardwareVolume(
     val minDbQ8: Int,
     val maxDbQ8: Int,
     val stepDbQ8: Int,
-    val muted: Boolean,
+    val muteChannel: Int = -1,
 ) {
+    val muted get() = muteChannel >= 0
+
     fun fractionToDbQ8(fraction: Float, playerGain: Float = 1f): Int {
         if (!supported || maxDbQ8 <= minDbQ8) return currentDbQ8
         val clamped = fraction.coerceIn(0f, 1f)
@@ -243,7 +252,6 @@ internal data class UsbHardwareVolume(
             minDbQ8 = 0,
             maxDbQ8 = 0,
             stepDbQ8 = 0,
-            muted = false,
         )
     }
 }

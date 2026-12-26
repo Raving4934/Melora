@@ -23,15 +23,15 @@ internal object NativeUsbAudio {
         featureId: Int,
         channel: Int,
         volQ8: Int,
+        previousQ8: Int,
     ): Boolean
 
-    external fun nativeSetMute(
+    external fun nativeClearMute(
         fd: Int,
         uacVersion: Int,
         acIface: Int,
         featureId: Int,
         channel: Int,
-        muted: Boolean,
     ): Boolean
 
     external fun nativeRebindKernelDriver(fd: Int, iface: Int): Int
@@ -115,7 +115,7 @@ internal object NativeUsbAudio {
             minDbQ8 = raw[3],
             maxDbQ8 = raw[4],
             stepDbQ8 = raw[5],
-            muted = raw[6] != 0,
+            muteChannel = raw[6],
         )
     }
 

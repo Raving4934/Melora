@@ -155,7 +155,7 @@ internal class UsbAudioDeviceSession internal constructor(
         val stream = UsbAudioStream(this, handle, alt, sampleRate, mode)
         synchronized(stateLock) {
             activeStream = stream
-            stream.setSoftwareGainQ15(if (requested.silent) 0 else volume.gainQ15)
+            stream.setSoftwareGainQ15(volume.gainQ15)
         }
         if (isClosing) {
             stream.close()
@@ -166,17 +166,21 @@ internal class UsbAudioDeviceSession internal constructor(
 
     fun requestVolume(request: UsbVolumeRequest) = synchronized(stateLock) {
         requested = request
-        // 正在等待旧硬件命令时也能立即静音。过期命令不得恢复增益。
-        if (request.silent) activeStream?.setSoftwareGainQ15(0)
+        val gain = volume.pendingGain(request)
+        if (gain != volume.gainQ15) {
+            activeStream?.setSoftwareGainQ15(gain)
+            volume = volume.copy(gainQ15 = gain)
+        }
     }
 
     @Synchronized
     fun applyRequestedVolume(): UsbAppliedVolume {
-        if (isClosing) return volume
         val request = synchronized(stateLock) { requested }
+        // 只在提交前将 PCM 置零或生成 DSD 静音。不要给 DAC 留下跨会话的静音开关。
+        if (isClosing || request.silent) return volume
         if (control.supported) control = applyHardwareVolume(request)
         val gain = when {
-            request.silent -> 0
+            control.muted -> 0
             control.supported -> UsbAppliedVolume.UNITY_GAIN_Q15
             else -> request.gainQ15
         }
@@ -194,18 +198,13 @@ internal class UsbAudioDeviceSession internal constructor(
         val version = descriptor.uacVersion
         val iface = descriptor.acIface
         val feature = descriptor.featureId
-        val channel = control.channel
-        val first = !volume.hardware.supported
-        // 静音保留上次增益，避免不支持 MUTE 的设备被永久留在最小硬件音量。
-        val db = if (request.silent) control.currentDbQ8 else control.fractionToDbQ8(request.fraction, request.playerGain)
-        if ((first || db != control.currentDbQ8) &&
-            !NativeUsbAudio.nativeSetVolume(fd, version, iface, feature, channel, db)
-        ) return UsbHardwareVolume.UNSUPPORTED
-        if (first || request.silent != control.muted) {
-            fun setMute(target: Int) = NativeUsbAudio.nativeSetMute(fd, version, iface, feature, target, request.silent)
-            if (!setMute(0) && (channel == 0 || !setMute(channel))) return UsbHardwareVolume.UNSUPPORTED
-        }
-        return control.copy(currentDbQ8 = db, muted = request.silent)
+        val db = control.fractionToDbQ8(request.fraction, request.playerGain)
+        if ((!volume.hardware.supported || db != control.currentDbQ8) &&
+            !NativeUsbAudio.nativeSetVolume(fd, version, iface, feature, control.channel, db, control.currentDbQ8)
+        ) return control.copy(supported = false)
+        // 仅在设备原本报告静音且已成功设置安全音量时解除静音。无 MUTE 控件不影响音量。
+        val unmuted = control.muted && NativeUsbAudio.nativeClearMute(fd, version, iface, feature, control.muteChannel)
+        return control.copy(currentDbQ8 = db, muteChannel = if (unmuted) -1 else control.muteChannel)
     }
 
     @Synchronized

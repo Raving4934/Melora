@@ -60,7 +60,6 @@ class UsbAudioModelsTest {
             minDbQ8 = -74 * 256,
             maxDbQ8 = 0,
             stepDbQ8 = 128, // 0.50 dB
-            muted = false,
         )
         assertEquals(0, vol.fractionToDbQ8(1f))
         assertEquals(-74 * 256, vol.fractionToDbQ8(0f))
@@ -94,6 +93,21 @@ class UsbAudioModelsTest {
         assertNull(UsbAppliedVolume(gainQ15 = 0).softwareDb)
         assertFalse(UsbAppliedVolume(gainQ15 = duck.gainQ15).allowsDirectDsd)
         assertTrue(UsbAppliedVolume(gainQ15 = duck.copy(playerGain = 1f).gainQ15).allowsDirectDsd)
+    }
+
+    @Test fun pendingControlCannotStartAtFullVolumeOrOverrideMute() {
+        val duck = UsbVolumeRequest(1f, false, 0.2f)
+        val loud = duck.copy(playerGain = 1f)
+        val hardware = UsbHardwareVolume(true, 0, 0, -74 * 256, 0, 128)
+        val software = UsbAppliedVolume(gainQ15 = 32768)
+        val confirmed = UsbAppliedVolume(hardware, 32768)
+        for (volume in listOf(software, confirmed)) {
+            assertEquals(6554, volume.pendingGain(duck))
+            assertEquals(0, volume.pendingGain(loud.copy(muted = true)))
+        }
+        assertEquals(0, confirmed.copy(gainQ15 = 0).pendingGain(loud))
+        assertEquals(6554, confirmed.copy(gainQ15 = 6554).pendingGain(loud))
+        assertEquals(32768, software.copy(gainQ15 = 0).pendingGain(loud))
     }
 
     @Test fun pcmClocksAndRawFlagsAloneNeverEnableDsd() {

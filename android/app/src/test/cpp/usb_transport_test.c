@@ -53,6 +53,8 @@ static struct {
     uint64_t gain_samples_checked;
     uint64_t silence_frames_checked;
     unsigned int feature_writes;
+    int16_t physical_volume[3];
+    bool master_muted;
     int failing_feature_channel;
     bool no_volume_subranges;
     bool equal_volume_limits;
@@ -72,19 +74,20 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
     uint8_t *buf = ctl->data;
     if (ctl->bRequestType == REQ_TYPE_CLASS_IF_OUT) {
         assert(ctl->bRequest == UAC2_CUR);
-        if (selector == FU_VOLUME) assert(ctl->wLength == 2 && read_i16_le(buf) == -4096);
-        else assert(ctl->wLength == 1 && buf[0] == 1);
+        if (selector == FU_VOLUME) assert(ctl->wLength == 2);
+        else assert(ctl->wLength == 1 && buf[0] <= 1);
         usb.feature_writes |= 1u << channel;
         if (channel == usb.failing_feature_channel) {
             errno = EPIPE;
             return -1;
         }
+        if (selector == FU_VOLUME) usb.physical_volume[channel] = read_i16_le(buf);
         return ctl->wLength;
     }
     assert(ctl->bRequestType == REQ_TYPE_CLASS_IF_IN);
     if (selector == FU_MUTE) {
         assert(ctl->wLength == 1);
-        *buf = 0;
+        *buf = usb.master_muted;
         return 1;
     }
     const int16_t min = -74 * 256;
@@ -441,31 +444,33 @@ static void transport_failure(const char *case_name, Scenario scenario, int expe
 }
 
 static void hardware_volume_requires_both_channels(void) {
-    memset(&usb, 0, sizeof(usb));
-    usb.failing_feature_channel = 2;
-    assert(!USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096));
-    assert(usb.feature_writes == 6);
-    usb.feature_writes = 0;
-    assert(!USB_NATIVE(nativeSetMute)(NULL, NULL, 999, 2, 0, 2, 1, JNI_TRUE));
-    assert(usb.feature_writes == 6);
-    usb.failing_feature_channel = 1;
-    usb.feature_writes = 0;
-    assert(!USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096));
-    assert(usb.feature_writes == 6);
+    for (int ch = 1; ch <= 2; ch++) {
+        memset(&usb, 0, sizeof(usb));
+        usb.failing_feature_channel = ch;
+        usb.physical_volume[1] = usb.physical_volume[2] = -8192;
+        assert(!USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096, -8192));
+        assert(usb.feature_writes == (ch == 1 ? 2u : 6u));
+        assert(usb.physical_volume[1] == -8192 && usb.physical_volume[2] == -8192);
+    }
     usb.failing_feature_channel = -1;
     usb.feature_writes = 0;
-    assert(USB_NATIVE(nativeSetMute)(NULL, NULL, 999, 2, 0, 2, 0, JNI_TRUE));
+    assert(USB_NATIVE(nativeClearMute)(NULL, NULL, 999, 2, 0, 2, 0));
     assert(usb.feature_writes == 1);
     usb.feature_writes = 0;
-    assert(USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096));
+    assert(USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096, -8192));
     assert(usb.feature_writes == 6);
-    puts("USB hardware volume: either channel refusing a write prevents success");
+    assert(usb.physical_volume[1] == -4096 && usb.physical_volume[2] == -4096);
+    puts("USB hardware volume: both channels required, partial change rolled back");
 }
 
 static void hardware_volume_range(void) {
     usb.volume_step = 128;
     assert(USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2) == (jintArray)volume_stats);
-    assert(volume_stats[0] == 1 && volume_stats[1] == 0);
+    assert(volume_stats[0] == 1 && volume_stats[1] == 0 && volume_stats[6] == -1);
+    usb.master_muted = true;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
+    assert(volume_stats[6] == 0);
+    usb.master_muted = false;
     assert(volume_stats[2] == -4096 && volume_stats[3] == -74 * 256 && volume_stats[4] == 0 && volume_stats[5] == 128);
     usb.no_volume_subranges = true;
     USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);

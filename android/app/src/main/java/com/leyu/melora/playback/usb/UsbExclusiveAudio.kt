@@ -296,7 +296,6 @@ internal object UsbExclusiveAudio {
             val session = prev.activeSession ?: return
             val next = prev.copy(userVolumeFraction = clamped, userMuted = muted || clamped <= 0f)
             if (prev == next) return
-            mutableState.value = next
             scheduleVolume(session, next)
         }
     }
@@ -315,6 +314,7 @@ internal object UsbExclusiveAudio {
     // 每个会话至多排队一个任务。读出后清空，控制传输期间的新请求会排到后面。
     private fun scheduleVolume(session: UsbAudioDeviceSession, snapshot: Snapshot) {
         session.requestVolume(UsbVolumeRequest(snapshot.userVolumeFraction, snapshot.userMuted, currentPlayerGain))
+        mutableState.value = snapshot.copy(volume = session.volume)
         if (pendingVolume === session) return
         pendingVolume = session
         ioExecutor.execute {

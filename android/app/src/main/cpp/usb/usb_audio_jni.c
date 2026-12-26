@@ -724,8 +724,10 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
             if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, value, index, current, sizeof(current), 500) != sizeof(current) ||
                 !query_volume_range(fd, uac_version, index, value, range)) continue;
             uint8_t mute = 0;
+            int mute_channel = 0;
             int mrc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, FU_MUTE << 8, index, &mute, 1, 500);
             if (mrc != 1 && ch != 0) {
+                mute_channel = ch;
                 mrc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, (uint16_t)((FU_MUTE << 8) | ch), index, &mute, 1, 500);
             }
             vals[0] = 1;
@@ -734,7 +736,7 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
             vals[3] = range[0];
             vals[4] = range[1];
             vals[5] = range[2] > 0 ? range[2] : 128;
-            vals[6] = mrc == 1 && mute != 0;
+            vals[6] = mrc == 1 && mute != 0 ? mute_channel : -1;
             break;
         }
     }
@@ -744,37 +746,36 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
 }
 
 static bool set_feature(int fd, int uac_version, int ac_iface, int feature_id,
-    int selector, int channel, uint8_t *data, uint16_t length) {
+    int selector, int channel, uint8_t *data, uint8_t *previous, uint16_t length) {
     if (feature_id < 0 || channel < 0 || channel > 1) return false;
     const uint16_t index = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xffu));
     const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
-    const int last = channel == 0 ? 0 : 2;
-    bool ok = true;
-    for (int ch = channel; ch <= last; ch++) {
-        const uint16_t value = (uint16_t)((selector << 8) | ch);
-        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, data, length, 500) != length) ok = false;
-    }
-    return ok;
+    const uint16_t value = (uint16_t)((selector << 8) | channel);
+    if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, data, length, 500) != length) return false;
+    if (!channel || usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value + 1, index, data, length, 500) == length) return true;
+    // Right channel refused the change. Restore the left channel before using software gain.
+    usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, previous, length, 500);
+    return false;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSetVolume(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id,
-    jint channel, jint vol_q8) {
+    jint channel, jint vol_q8, jint previous_q8) {
     (void)env;
     (void)thiz;
     if (vol_q8 < INT16_MIN || vol_q8 > INT16_MAX) return JNI_FALSE;
-    uint8_t value[2];
+    uint8_t value[2], previous[2];
     write_u16_le(value, (uint16_t)vol_q8);
-    return set_feature(fd, uac_version, ac_iface, feature_id, FU_VOLUME, channel, value, sizeof(value));
+    write_u16_le(previous, (uint16_t)previous_q8);
+    return set_feature(fd, uac_version, ac_iface, feature_id, FU_VOLUME, channel, value, previous, sizeof(value));
 }
 
-JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSetMute(
-    JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id,
-    jint channel, jboolean muted) {
+JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeClearMute(
+    JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id, jint channel) {
     (void)env;
     (void)thiz;
-    uint8_t value = muted != JNI_FALSE;
-    return set_feature(fd, uac_version, ac_iface, feature_id, FU_MUTE, channel, &value, sizeof(value));
+    uint8_t value = 0, previous = 1;
+    return set_feature(fd, uac_version, ac_iface, feature_id, FU_MUTE, channel, &value, &previous, 1);
 }
 
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeRebindKernelDriver(

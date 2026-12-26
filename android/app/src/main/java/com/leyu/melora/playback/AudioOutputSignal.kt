@@ -490,8 +490,9 @@ internal class PcmOutputRoute(
         val volume = state.volume
         val hw = volume.hardware
         val volumeNotice = when {
-            !hw.supported -> context.getString(R.string.audio_pcm_usb_exclusive_no_hw_vol)
             hw.muted -> context.getString(R.string.audio_pcm_usb_exclusive_hw_vol_muted)
+            volume.gainQ15 == 0 -> context.getString(R.string.usb_exclusive_volume_muted)
+            !hw.supported -> context.getString(R.string.audio_pcm_usb_exclusive_no_hw_vol)
             else -> context.getString(R.string.audio_pcm_usb_exclusive_hw_vol, String.format(Locale.ROOT, "%.1f", hw.currentDbQ8 / 256.0))
         }
         val status: String
@@ -509,9 +510,9 @@ internal class PcmOutputRoute(
                 format = context.getString(R.string.audio_dsd_output_dop, alt.bitResolution, khz(rate), label, channels)
             }
             else -> {
-                val gain = if (hw.supported || volume.gainQ15 == UsbAppliedVolume.UNITY_GAIN_Q15) null
-                    else volume.softwareDb?.let { context.getString(R.string.audio_usb_software_gain, String.format(Locale.ROOT, "%.1f", it)) }
-                        ?: context.getString(R.string.usb_exclusive_volume_muted)
+                val gain = if (volume.gainQ15 == UsbAppliedVolume.UNITY_GAIN_Q15) null else volume.softwareDb?.let {
+                    context.getString(R.string.audio_usb_software_gain, String.format(Locale.ROOT, "%.1f", it))
+                }
                 status = context.getString(R.string.audio_pcm_usb_exclusive, bridge.uacVersion)
                 processing = context.pcmProcessing(decoded, label, rate, alt.channels, appliedEffects, speed, gain)
                     .ifEmpty { context.getString(R.string.audio_pcm_bypass) }
