@@ -3,6 +3,9 @@ package com.leyu.melora.playback.usb
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -65,6 +68,41 @@ class UsbAudioDriverInstrumentedTest {
                     assertEquals("pktErrors at $rate/$bits", 0L, stats.pktErrors)
                     assertTrue("no frames played at $rate/$bits", stats.framesPlayed > 0L)
                 }
+            }
+        }
+    }
+
+    @Test fun closingDuringAccessRejectsFurtherWritesAndReleasesOnce() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val device = UsbAudioDeviceManager.findAudioDevices(context).firstOrNull()
+        assumeTrue("No authorized USB DAC", device != null && UsbAudioDeviceManager.hasPermission(context, device))
+        checkNotNull(UsbAudioDeviceManager.openSession(context, device!!)).use { session ->
+            val stream = checkNotNull(session.openStream(48_000, 16, 2))
+            val silence = ByteBuffer.allocateDirect(stream.frameBytes * 64)
+            val writer = Executors.newSingleThreadExecutor()
+            val writing = CountDownLatch(1)
+            try {
+                val task = writer.submit {
+                    while (!stream.isClosed) {
+                        silence.clear()
+                        stream.write(silence)
+                        stream.stats()
+                        stream.setSoftwareGainQ15(0)
+                        writing.countDown()
+                    }
+                    stream.close()
+                }
+                assertTrue(writing.await(3, TimeUnit.SECONDS))
+                session.beginClose()
+                session.close()
+                task.get(3, TimeUnit.SECONDS)
+                stream.close()
+                assertEquals(null, stream.stats())
+                assertEquals(-1, stream.write(silence))
+                assertTrue(!stream.start())
+            } finally {
+                session.beginClose()
+                writer.shutdownNow()
             }
         }
     }

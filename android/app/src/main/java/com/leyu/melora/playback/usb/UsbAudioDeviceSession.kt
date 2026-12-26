@@ -6,7 +6,6 @@ import android.hardware.usb.UsbInterface
 import android.util.Log
 import java.io.Closeable
 import java.nio.ByteBuffer
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal class UsbAudioStream internal constructor(
     private var handle: Long,
@@ -14,25 +13,27 @@ internal class UsbAudioStream internal constructor(
     val sampleRate: Int,
     val dsdMode: DsdOutputMode = DsdOutputMode.PCM_FALLBACK,
 ) : Closeable {
-    private val closed = AtomicBoolean(false)
-    private val aborted = AtomicBoolean(false)
+    // 先拒绝新操作，关流等待已经进入 JNI 的调用返回。主线程只设标记。
+    @Volatile var isClosed = false
+        private set
     val frameBytes: Int get() = alt.channels * alt.subslotSize
-    val isClosed: Boolean get() = closed.get() || aborted.get() || handle == 0L
 
-    fun abort() {
-        aborted.set(true)
-    }
+    fun abort() { isClosed = true }
 
+    @Synchronized
     fun start(): Boolean = !isClosed && NativeUsbAudio.nativeStartStream(handle)
 
+    @Synchronized
     fun pause() {
         if (!isClosed) NativeUsbAudio.nativePauseStream(handle)
     }
 
+    @Synchronized
     fun setSoftwareGainQ15(gainQ15: Int) {
         if (!isClosed) NativeUsbAudio.nativeSetSoftwareGain(handle, gainQ15)
     }
 
+    @Synchronized
     fun write(buffer: ByteBuffer): Int {
         if (isClosed) return -1
         if (!buffer.hasRemaining()) return 0
@@ -42,14 +43,17 @@ internal class UsbAudioStream internal constructor(
         return wrote
     }
 
+    @Synchronized
     fun signalEndOfStream() {
         if (!isClosed) NativeUsbAudio.nativeSignalEndOfStream(handle)
     }
 
+    @Synchronized
     fun flush() {
         if (!isClosed) NativeUsbAudio.nativeFlush(handle)
     }
 
+    @Synchronized
     fun stats(): UsbStreamStats? = if (isClosed) null else NativeUsbAudio.getStats(handle)
 
     fun positionUs(): Long {
@@ -58,11 +62,11 @@ internal class UsbAudioStream internal constructor(
     }
 
     override fun close() {
-        aborted.set(true)
-        if (!closed.compareAndSet(false, true)) return
-        val h = handle
-        handle = 0L
-        if (h != 0L) NativeUsbAudio.nativeCloseStream(h)
+        abort()
+        synchronized(this) {
+            if (handle != 0L) NativeUsbAudio.nativeCloseStream(handle)
+            handle = 0L
+        }
     }
 }
 
@@ -75,32 +79,48 @@ internal class UsbAudioDeviceSession internal constructor(
     val clockRates: IntArray,
     initialVolume: UsbHardwareVolume,
 ) : Closeable {
-    private val closed = AtomicBoolean(false)
-    private val closing = AtomicBoolean(false)
+    private var closed = false
     @Volatile private var activeStream: UsbAudioStream? = null
     private var userVolumeFraction: Float = 0.5f
     private var userMuted: Boolean = false
     private var playerGain: Float = 1f
     private var volumeAppliedOnce: Boolean = false
 
-    val isClosing: Boolean get() = closing.get() || closed.get()
+    @Volatile var isClosing = false
+        private set
     val isHighSpeed: Boolean get() = if (busSpeed > 0) busSpeed >= 3 else descriptor.uacVersion == 2
     var hardwareVolume: UsbHardwareVolume = initialVolume
         private set
 
     fun beginClose() {
-        closing.set(true)
+        isClosing = true
         activeStream?.abort()
     }
 
-    @Synchronized
     fun openStream(sampleRate: Int, preferredBits: Int, channels: Int): UsbAudioStream? {
-        if (isClosing) return null
         val alt = descriptor.selectBestPcmAlt(clockRates, sampleRate, preferredBits, channels, isHighSpeed)
             ?: return null
+        return openStream(alt, sampleRate, DsdOutputMode.PCM_FALLBACK)
+    }
+
+    fun openDsdStream(decision: DsdModeDecision): UsbAudioStream? {
+        val alt = descriptor.alts.getOrNull(decision.altIndex) ?: return null
+        if (!decision.mode.isDirect || decision.usbSampleRate <= 0 || alt.channels != 2 ||
+            alt.subslotSize != decision.mode.subslotSize
+        ) return null
+        return openStream(alt, decision.usbSampleRate, decision.mode)
+    }
+
+    @Synchronized
+    private fun openStream(alt: UsbAudioAltSetting, sampleRate: Int, mode: DsdOutputMode): UsbAudioStream? {
+        if (isClosing) return null
         activeStream?.close()
         activeStream = null
-        val approxRingBytes = (sampleRate / 3) * alt.channels * alt.subslotSize
+        if (isClosing) return null
+        val ringBytes = if (mode.isDirect) {
+            val byteRate = sampleRate * if (mode.isNative) 4 else 2
+            (byteRate / 5) * 2
+        } else (sampleRate / 3) * alt.channels * alt.subslotSize
         val handle = NativeUsbAudio.nativeOpenStream(
             fd = connection.fileDescriptor,
             uacVersion = descriptor.uacVersion,
@@ -116,55 +136,21 @@ internal class UsbAudioDeviceSession internal constructor(
             channels = alt.channels,
             subslotSize = alt.subslotSize,
             sampleRate = sampleRate,
-            ringBytes = approxRingBytes.coerceIn(MIN_RING_BYTES, MAX_RING_BYTES),
-            dsdMode = DsdOutputMode.PCM_FALLBACK.code,
+            ringBytes = ringBytes.coerceIn(MIN_RING_BYTES, MAX_RING_BYTES),
+            dsdMode = mode.code,
         )
         if (handle == 0L) return null
-        return UsbAudioStream(handle, alt, sampleRate, DsdOutputMode.PCM_FALLBACK).also { stream ->
-            val gainQ15 = if (hardwareVolume.supported) {
-                32_768
-            } else {
-                perceptualVolumeToGainQ15(userVolumeFraction, userMuted, playerGain)
-            }
-            stream.setSoftwareGainQ15(gainQ15)
-            activeStream = stream
-        }
-    }
-
-    @Synchronized
-    fun openDsdStream(decision: DsdModeDecision): UsbAudioStream? {
-        if (isClosing || !decision.mode.isDirect) return null
-        val alt = descriptor.alts.getOrNull(decision.altIndex) ?: return null
-        if (decision.usbSampleRate <= 0 || alt.channels != 2 || alt.subslotSize != decision.mode.subslotSize) {
+        val stream = UsbAudioStream(handle, alt, sampleRate, mode)
+        activeStream = stream
+        if (isClosing) {
+            stream.close()
             return null
         }
-        activeStream?.close()
-        activeStream = null
-        val dsdByteRate = if (decision.mode.isNative) decision.usbSampleRate * 4 else decision.usbSampleRate * 2
-        val approxRingBytes = (dsdByteRate / 5) * 2
-        val handle = NativeUsbAudio.nativeOpenStream(
-            fd = connection.fileDescriptor,
-            uacVersion = descriptor.uacVersion,
-            acIface = descriptor.acIface,
-            asIface = alt.ifaceNum,
-            altSetting = alt.altSetting,
-            clockId = descriptor.clockId,
-            epAddr = alt.epAddr,
-            epMps = alt.maxPacketSize,
-            epInterval = alt.interval,
-            fbEpAddr = alt.fbEpAddr,
-            fbMps = alt.fbMaxPacketSize,
-            channels = alt.channels,
-            subslotSize = alt.subslotSize,
-            sampleRate = decision.usbSampleRate,
-            ringBytes = approxRingBytes.coerceIn(MIN_RING_BYTES, MAX_RING_BYTES),
-            dsdMode = decision.mode.code,
+        stream.setSoftwareGainQ15(
+            if (mode.isDirect || hardwareVolume.supported) 32_768
+            else perceptualVolumeToGainQ15(userVolumeFraction, userMuted, playerGain),
         )
-        if (handle == 0L) return null
-        return UsbAudioStream(handle, alt, decision.usbSampleRate, decision.mode).also { stream ->
-            stream.setSoftwareGainQ15(32_768)
-            activeStream = stream
-        }
+        return stream
     }
 
     @Synchronized
@@ -227,8 +213,9 @@ internal class UsbAudioDeviceSession internal constructor(
 
     @Synchronized
     override fun close() {
-        closing.set(true)
-        if (!closed.compareAndSet(false, true)) return
+        if (closed) return
+        closed = true
+        beginClose()
         activeStream?.close()
         activeStream = null
         val fd = connection.fileDescriptor
