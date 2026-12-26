@@ -762,17 +762,24 @@ object PlaybackController {
         } else null
     }
 
-    /** 统一的封面 metadata 回写入口；解析策略由调用方提供，使用 track.audioUid 保留原始曲目身份。 */
+    /** 列表或播放器先发现坏图都可触发。只更新仍在播放这张坏图的曲目，保留独立的本地文件封面。 */
+    internal suspend fun recoverArtwork(context: Context, song: OnlineSong?, failedUrl: String?) {
+        if (song == null || song.source == LocalSong.SOURCE || failedUrl == null) return
+        val url = CoverLoader.recover(context, song, failedUrl) ?: return
+        val current = _state.value.current ?: return
+        if (current.audioUid == song.audioUid && current.artwork == failedUrl) {
+            TrackRegistry.updateArtwork(current, url)
+        }
+    }
+
+    /** 解析策略由调用方提供，使用 track.audioUid 保留原始曲目身份。 */
     internal suspend fun resolveAndUpdateArtwork(
         track: UiTrack,
         resolve: suspend (OnlineSong) -> String?,
     ): String? {
         val song = OnlineSong.from(track.raw) ?: return null
         val url = resolve(song) ?: return null
-        val current = TrackRegistry.get(track.audioUid) ?: return null
-        if (current.artwork != track.artwork) return null
-        TrackRegistry.updateArtwork(track.audioUid, url)
-        return url
+        return TrackRegistry.updateArtwork(track, url)
     }
 
     internal fun refreshFilledLyrics(uid: String, file: LocalSong) {
@@ -796,7 +803,7 @@ object PlaybackController {
 
     internal fun publishFilledArtwork(uid: String, file: LocalSong, cover: String) {
         if (uid == file.localUid()) {
-            TrackRegistry.updateArtwork(uid, cover)
+            TrackRegistry.get(uid)?.let { TrackRegistry.updateArtwork(it, cover) }
             return
         }
         scope.launch {

@@ -8,6 +8,7 @@ import androidx.media3.common.Player
 import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sdk.audioUid
@@ -84,7 +85,7 @@ data class UiTrack(
             artist = song.singer,
             album = song.albumName,
             source = song.source,
-            artwork = song.img,
+            artwork = if (song.source == LocalSong.SOURCE) song.img else CoverLoader.cachedUrl(song),
             raw = song.raw,
         )
 

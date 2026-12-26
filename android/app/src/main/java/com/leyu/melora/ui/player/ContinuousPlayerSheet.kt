@@ -84,8 +84,6 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.UserLibrary
-import com.leyu.melora.playback.local.LocalSong
-import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.enumNameSaver
@@ -296,10 +294,8 @@ internal fun ContinuousPlayerSheet(
                 }
             },
             recordChange = recordChange,
-            onLoadFailure = { failedUrl ->
-                if (track.isOnline && track.source != LocalSong.SOURCE && track.artwork == failedUrl) {
-                    PlaybackController.resolveAndUpdateArtwork(track) { song -> CoverLoader.recover(context, song, failedUrl) }
-                }
+            onLoadFailure = { failed ->
+                if (track.artwork == failed) PlaybackController.recoverArtwork(context, OnlineSong.from(track.raw), failed)
             },
         )
 

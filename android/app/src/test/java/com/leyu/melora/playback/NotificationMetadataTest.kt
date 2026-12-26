@@ -296,15 +296,16 @@ class NotificationMetadataTest {
 
     @Test
     fun artworkListenerCanBeRemovedWhenServiceStops() {
-        TrackRegistry.register(UiTrack("a", "A", "Artist", "Album"))
+        val track = UiTrack("a", "A", "Artist", "Album")
+        TrackRegistry.register(track)
         var calls = 0
         val listener: (String, String) -> Unit = { _, _ -> calls++ }
         TrackRegistry.onArtwork(listener)
         try {
-            TrackRegistry.updateArtwork("a", "https://example.test/one.jpg")
+            TrackRegistry.updateArtwork(track, "https://example.test/one.jpg")
             TrackRegistry.removeArtworkListener(listener)
             TrackRegistry.removeArtworkListener(listener)
-            TrackRegistry.updateArtwork("a", "https://example.test/two.jpg")
+            TrackRegistry.updateArtwork(checkNotNull(TrackRegistry.get("a")), "https://example.test/two.jpg")
             assertEquals(1, calls)
         } finally {
             TrackRegistry.removeArtworkListener(listener)

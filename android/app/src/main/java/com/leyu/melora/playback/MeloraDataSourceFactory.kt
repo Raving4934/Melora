@@ -191,12 +191,17 @@ object TrackRegistry {
         artworkListeners.remove(listener)
     }
 
-    fun updateArtwork(uid: String, url: String) {
-        val entry = entries[uid] ?: return
-        val track = entry.track ?: return
-        if (track.artwork == url) return
+    /** 解析期间允许更新其他资料。已有新图或曲目已离队时丢弃过期结果。 */
+    internal fun updateArtwork(expected: UiTrack, url: String): String? {
+        val uid = expected.audioUid
+        val entry = entries[uid] ?: return null
+        val track = entry.track ?: return null
+        if (track.artwork != expected.artwork) return null
+        if (track.artwork == url) return url
         entry.track = track.copy(artwork = url)
-        if (entries[uid] === entry) artworkListeners.forEach { it(uid, url) }
+        if (entries[uid] !== entry) return null
+        artworkListeners.forEach { it(uid, url) }
+        return url
     }
 
     internal fun localArtwork(uid: String, localUri: String?): String? =

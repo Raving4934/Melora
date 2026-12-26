@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.UiTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -80,9 +81,12 @@ class CoverLoaderTest {
                 row.await()
                 assertEquals(listOf(advertised, replacement), observations)
                 assertEquals(replacement, CoverLoader.cachedUrl(song))
+                assertEquals(replacement, UiTrack.fromOnline(song).artwork)
+                assertEquals(advertised, song.img)
                 assertEquals(replacement, CoverLoader.recover(song, advertised) { error("迟到的旧地址失败不能清掉新封面") })
                 val newerCatalog = OnlineSong(JSONObject(song.raw.toString()).put("img", "https://example.com/latest.jpg"))
                 assertEquals(newerCatalog.img, CoverLoader.cachedUrl(newerCatalog))
+                assertEquals(newerCatalog.img, UiTrack.fromOnline(newerCatalog).artwork)
                 val newerRow = async(start = CoroutineStart.UNDISPATCHED) {
                     CoverLoader.observe(newerCatalog) { error("新目录封面不应触发解析") }.drop(1).first()
                 }

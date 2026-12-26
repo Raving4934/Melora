@@ -50,9 +50,10 @@ class TrackRegistryTest {
     @Test
     fun artworkUpdateOnlyChangesArtworkAndKeepsOriginalSongIdentity() {
         val original = onlineSong("wy", "original", "Original", null)
-        TrackRegistry.register(UiTrack.fromOnline(original))
+        val track = UiTrack.fromOnline(original)
+        TrackRegistry.register(track)
 
-        TrackRegistry.updateArtwork(original.uid, "https://cover/resolved.jpg")
+        TrackRegistry.updateArtwork(track, "https://cover/resolved.jpg")
 
         val stored = requireNotNull(TrackRegistry.get(original.uid))
         assertEquals("https://cover/resolved.jpg", stored.artwork)

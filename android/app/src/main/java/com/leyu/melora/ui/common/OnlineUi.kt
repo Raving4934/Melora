@@ -414,11 +414,7 @@ fun OnlineSongRow(
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
             SongArtwork(artwork, Modifier.size(if (libraryRow || leadingIndex != null) 48.dp else 42.dp), cornerRadius = 10,
-                onError = {
-                    if (artwork != null && song.source != LocalSong.SOURCE) scope.launch {
-                        CoverLoader.recover(context, song, artwork)
-                    }
-                },
+                onError = { scope.launch { PlaybackController.recoverArtwork(context, song, artwork) } },
             )
             Spacer(Modifier.width(12.dp))
         }

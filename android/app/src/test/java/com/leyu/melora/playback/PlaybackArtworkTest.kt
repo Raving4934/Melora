@@ -74,6 +74,19 @@ class PlaybackArtworkTest {
         assertEquals("https://cover.example/music.jpg", TrackRegistry.get(music.audioUid)?.artwork)
     }
 
+    @Test fun lateReplacementCannotOverwriteANewerCoverForTheSameSong() = runBlocking {
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "late-art")
+            .put("img", "https://cover.example/expired.jpg"))
+        val track = UiTrack.fromOnline(song)
+        TrackRegistry.register(track)
+        val newer = "https://cover.example/newer.jpg"
+        assertNull(PlaybackController.resolveAndUpdateArtwork(track) {
+            TrackRegistry.updateArtwork(track, newer)
+            "https://cover.example/late.jpg"
+        })
+        assertEquals(newer, TrackRegistry.get(track.audioUid)?.artwork)
+    }
+
     @Test
     fun repeatedFailedRequestsDoNotPermanentlyDisableTheSameTrack() = runBlocking {
         val raw = JSONObject()
