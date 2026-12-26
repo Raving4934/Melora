@@ -238,26 +238,19 @@ class PlaybackQueueAppendInstrumentedTest {
                     testContext, selected, 1, queueId, sourceUids = tracks.map(UiTrack::uid), trackAt = tracks::get,
                 )
             }
-            // Media3 先发布包含新条目的时间线，随后才同步 WAV 的可定位状态和会话命令。
-            await(onTimeout = {
-                "Waiting for seekable playback after appending ${tracks.size + 1} items. " +
-                    "Player ${describePlayback(player)}. Controller ${describePlayback(controller)}"
-            }) {
+            await(onTimeout = { "Player ${describePlayback(player)}. Controller ${describePlayback(controller)}" }) {
                 player.mediaItemCount == tracks.size + 1 && controller.mediaItemCount == tracks.size + 1 &&
-                    player.isPlaying && controller.isPlaying &&
-                    player.isCurrentMediaItemSeekable && controller.isCurrentMediaItemSeekable &&
-                    controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    player.isPlaying && controller.isPlaying
             }
             main {
                 assertTrue(player.shuffleModeEnabled)
                 assertEquals(selected.uid, player.currentMediaItem?.mediaId)
                 assertEquals(next.uid, player.getMediaItemAt(player.nextMediaItemIndex).mediaId)
-                controller.seekTo(59_500L)
+                PlaybackController.seekTo(59_500L)
             }
-            await(onTimeout = {
-                "Expected ${next.uid} after ${selected.uid}. " +
-                    "Player ${describePlayback(player)}. Controller ${describePlayback(controller)}"
-            }) { player.currentMediaItem?.mediaId == next.uid && player.isPlaying }
+            await(onTimeout = { "Expected ${next.uid} after ${selected.uid}. ${describePlayback(player)}" }) {
+                player.currentMediaItem?.mediaId == next.uid && player.isPlaying
+            }
         }
 
     @Test fun restoredCollectionAddsNewPageWithoutResurrectingRemovedSong() =
@@ -780,8 +773,7 @@ class PlaybackQueueAppendInstrumentedTest {
                 assertEquals(tracks[0].uid, player.currentMediaItem?.mediaId)
                 assertEquals(1, player.nextMediaItemIndex)
                 assertEquals(1, prefs.getInt(PlaybackController.KEY_QUEUE_NEXT, -1))
-                controller.seekTo(59_600L)
-                controller.play()
+                PlaybackController.seekTo(59_600L, play = true)
             }
             await { player.currentMediaItemIndex != 0 && player.isPlaying && !prefs.contains(PlaybackController.KEY_QUEUE_NEXT) }
             main { assertEquals(tracks[1].uid, player.currentMediaItem?.mediaId) }
@@ -807,8 +799,7 @@ class PlaybackQueueAppendInstrumentedTest {
             assertTrue(player.currentPosition in 11_800L..12_200L)
             assertFalse(player.playWhenReady)
             // 不是只验证列表/手动跳转：接近静音文件末尾，让真实引擎自然播完。
-            controller.seekTo(59_600L)
-            controller.play()
+            PlaybackController.seekTo(59_600L, play = true)
         }
         await { player.currentMediaItem?.mediaId != "c" && player.isPlaying }
         main { assertEquals("a", player.currentMediaItem?.mediaId) }
@@ -1053,6 +1044,24 @@ class PlaybackQueueAppendInstrumentedTest {
             client.dispatcher.executorService.shutdownNow()
         }
     }
+
+    @Test fun sliderAndLyricSeeksTargetTheSelectedDuplicateBeforePreparationCompletes() =
+        withPlayer { player, controller ->
+            val item = main { player.getMediaItemAt(0).also { controller.clearMediaItems() } }
+            await { player.mediaItemCount == 0 && controller.mediaItemCount == 0 }
+            main {
+                controller.setMediaItems(listOf(item, item), 1, 12_000L)
+                controller.prepare()
+                assertFalse(controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+                PlaybackController.seekTo(21_000L)
+                assertEquals(21_000L, controller.currentPosition)
+                assertFalse(controller.playWhenReady)
+                PlaybackController.seekTo(34_000L, play = true)
+            }
+            await(onTimeout = { describePlayback(player) }) {
+                player.currentMediaItemIndex == 1 && player.isPlaying && player.currentPosition in 34_000L..36_000L
+            }
+        }
 
     @Test fun seekAndPlayPreparesAnIdleItemWithPlayIntent() = withPlayer { player, controller ->
         main { controller.play() }
@@ -1737,14 +1746,8 @@ class PlaybackQueueAppendInstrumentedTest {
                 await { uids(player) == listOf("b", "c") && player.currentMediaItem?.mediaId == "b" }
 
                 // 静音 WAV 为 60 秒，跳到尾部触发真实 AUTO 切歌；B 必须按 UID 被移除。
-                main {
-                    controller.seekTo(59_000L)
-                    controller.play()
-                }
-                await {
-                    player.currentMediaItem?.mediaId == "c" &&
-                        uids(player) == listOf("c")
-                }
+                main { PlaybackController.seekTo(59_000L, play = true) }
+                await { player.currentMediaItem?.mediaId == "c" && uids(player) == listOf("c") }
             } finally {
                 main { MeloraSettings.autoClearPlayed.value = previousAutoClear }
             }
@@ -1758,8 +1761,7 @@ class PlaybackQueueAppendInstrumentedTest {
             try {
                 main {
                     controller.repeatMode = Player.REPEAT_MODE_ONE
-                    controller.seekTo(59_000L)
-                    controller.play()
+                    PlaybackController.seekTo(59_000L, play = true)
                 }
                 await {
                     player.currentMediaItem?.mediaId == "a" &&
@@ -1831,8 +1833,7 @@ class PlaybackQueueAppendInstrumentedTest {
 
                 main {
                     controller.repeatMode = Player.REPEAT_MODE_ALL
-                    controller.seekTo(59_000L)
-                    controller.play()
+                    PlaybackController.seekTo(59_000L, play = true)
                 }
                 await {
                     player.currentMediaItem?.mediaId == "a" &&
@@ -2200,15 +2201,15 @@ class PlaybackQueueAppendInstrumentedTest {
                 fields.getValue("lyricPrefetchUid").set(PlaybackController, null)
                 fields.getValue("lyricPrefetchJob").set(PlaybackController, null)
                 if (!empty) {
-                    TrackRegistry.registerAll(listOf(track("a"), track("b")))
-                    controller.setMediaItems(listOf("a", "b").map { MediaItem.Builder().setMediaId(it).setUri(Uri.fromFile(audio)).build() })
+                    val ids = listOf("a", "b")
+                    TrackRegistry.registerAll(ids.map(::track))
+                    controller.setMediaItems(ids.map { MediaItem.Builder().setMediaId(it).setUri(Uri.fromFile(audio)).build() }, 0, 12_000L)
                     controller.prepare()
                 }
             }
-            if (!empty) {
-                await { player.playbackState == Player.STATE_READY && controller.playbackState == Player.STATE_READY }
-                main { controller.seekTo(12_000) }
-                await { player.currentPosition in 11_800L..12_200L && controller.currentPosition in 11_800L..12_200L }
+            if (!empty) await {
+                player.playbackState == Player.STATE_READY && controller.playbackState == Player.STATE_READY &&
+                    player.currentPosition in 11_800L..12_200L && controller.currentPosition in 11_800L..12_200L
             }
             if (listen) main {
                 PlaybackController.javaClass.getDeclaredMethod("attach", MediaController::class.java)
@@ -2235,13 +2236,7 @@ class PlaybackQueueAppendInstrumentedTest {
                 }
                 controller.release(); session.release(); progress.close(); player.release()
             }
-            prefs.edit().clear().apply {
-                savedPreferences.forEach { (key, value) -> when (value) {
-                    is String -> putString(key, value)
-                    is Int -> putInt(key, value)
-                    is Long -> putLong(key, value)
-                } }
-            }.commit()
+            prefs.replaceValues(savedPreferences, clear = true)
             checkpointPrefs.replaceValues(savedCheckpoint, clear = true)
             audio.delete()
         }

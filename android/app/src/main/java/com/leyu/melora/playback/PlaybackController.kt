@@ -1764,7 +1764,10 @@ object PlaybackController {
         interruptRecovery()
         val player = controller ?: return
         if (play) cancelPendingPlayback() else bookQueue?.cancelAdvance()
-        player.seekTo(positionMs)
+        // 新队列先发布下标，单参数定位命令此时可能还不可用。按当前槽定位也能区分同曲的多次出现。
+        if (player.mediaItemCount > 0 && (player.playbackState != Player.STATE_READY || player.isCurrentMediaItemSeekable)) {
+            player.seekTo(player.currentMediaItemIndex, positionMs)
+        }
         // 播放出错后仍可能保留播放意图，但处于 IDLE 时仅定位不会重新准备。
         if (play && (player.playbackState == Player.STATE_IDLE || !player.playWhenReady)) {
             if (player.playerError != null) { errorRecovery.reset(); consecutiveErrors = 0 }
