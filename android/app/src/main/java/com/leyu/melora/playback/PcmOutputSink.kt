@@ -389,7 +389,7 @@ internal class PcmOutputSink(
 
     fun releaseStream() {
         val current = stream ?: return
-        if (route.prefersWiredHifi(current.format.sampleRate)) releasing = current
+        if (route.waitsForWiredRelease()) releasing = current
         current.output.release()
         stream = null
     }

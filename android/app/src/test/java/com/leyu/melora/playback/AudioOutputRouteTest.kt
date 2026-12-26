@@ -64,24 +64,27 @@ class AudioOutputRouteTest {
     }
 
     @Test fun onlyChangedActualUsbRouteRequiresAnotherConfiguration() {
-        val route = AndroidUsbRoute()
+        val route = AndroidTrackRoute()
         route.configure()
-        route.observe(null)
+        route.observe(null, wired = false)
         assertFalse(route.changed)
 
-        route.observe(7)
+        route.observe(7, wired = false)
         assertTrue(route.changed)
         route.configure()
-        route.observe(7)
+        route.observe(7, wired = false)
         assertFalse(route.changed)
 
-        route.observe(null)
+        route.observe(null, wired = false)
         assertTrue(route.changed)
-        route.observe(7)
+        route.observe(7, wired = false)
         assertFalse(route.changed)
 
+        route.observe(null, wired = true)
+        assertTrue(route.wired == true)
         route.reset()
-        route.observe(8)
+        assertNull(route.wired)
+        route.observe(8, wired = false)
         assertFalse(route.changed)
     }
 

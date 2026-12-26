@@ -312,11 +312,13 @@ private fun AudioTrack.outputSignal(
 private fun AudioDeviceInfo.isUsbOutput() =
     type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET
 
+private fun AudioDeviceInfo.isWiredOutput() =
+    type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+
 private fun AudioDeviceInfo.label(context: Context): String {
     val category = when {
         isBluetoothAudioOutputDevice(type) -> context.getString(R.string.audio_pcm_bt)
-        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET ->
-            context.getString(R.string.audio_pcm_wired)
+        isWiredOutput() -> context.getString(R.string.audio_pcm_wired)
         type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> context.getString(R.string.audio_pcm_speaker)
         isUsbOutput() -> "USB"
         else -> context.getString(R.string.audio_pcm_other)
@@ -325,13 +327,16 @@ private fun AudioDeviceInfo.label(context: Context): String {
     return if (name.isEmpty() || name.equals(category, ignoreCase = true)) category else "$category · $name"
 }
 
-/** 只比较实际 USB 路由。新建音轨时的系统偏好不能替代 AudioTrack 的观察结果。 */
-internal class AndroidUsbRoute {
+/** 记录 AudioTrack 实际输出。新建音轨时的系统偏好不能替代观察结果。 */
+internal class AndroidTrackRoute {
     private var observed: Int? = null
     private var configured: Int? = null
     val changed get() = observed != configured
+    var wired: Boolean? = null
+        private set
 
-    fun observe(deviceId: Int?) {
+    fun observe(deviceId: Int?, wired: Boolean) {
+        this.wired = wired
         val routed = deviceId ?: C.INDEX_UNSET
         if (observed == null) configured = routed
         observed = routed
@@ -342,6 +347,7 @@ internal class AndroidUsbRoute {
     fun reset() {
         observed = null
         configured = null
+        wired = null
     }
 }
 
@@ -354,12 +360,26 @@ internal class PcmOutputRoute(
 ) {
     // 海信这版系统会将大缓冲音轨送入 48 kHz 混音。只为 3.5 mm 高采样率请求最小缓冲。
     val hasHisenseHifi = Build.MODEL == "HITV205N" && Build.VERSION.SDK_INT == 30
+    private fun supportsWiredHifi(rate: Int) = hasHisenseHifi && rate in 88_200..192_000
+
     fun prefersWiredHifi(rate: Int): Boolean {
-        if (!hasHisenseHifi || rate !in 88_200..192_000) return false
+        if (!supportsWiredHifi(rate)) return false
+        androidRoute.wired?.let { return it }
         val devices = context.getSystemService(AudioManager::class.java)?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             ?: return false
-        return devices.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET } &&
+        return devices.any(AudioDeviceInfo::isWiredOutput) &&
             devices.none { it.isUsbOutput() || isBluetoothAudioOutputDevice(it.type) }
+    }
+
+    fun waitsForWiredRelease(): Boolean = (handle as? AudioTrackHandle)?.let {
+        usesWiredBuffer || prefersWiredHifi(it.sampleRate)
+    } == true
+
+    private fun wiredBufferChanged(): Boolean {
+        if (!hasHisenseHifi) return false
+        val track = handle as? AudioTrackHandle ?: return false
+        val wired = androidRoute.wired ?: return false
+        return supportsWiredHifi(track.sampleRate) && usesWiredBuffer != wired
     }
 
     private val mixer = UsbPcmMixer(context)
@@ -368,7 +388,8 @@ internal class PcmOutputRoute(
     private var selection: UsbPcmMixer.Selection? = null
     private var lastRoutes: List<AudioDeviceInfo> = emptyList()
     val hasUsbPreference get() = selection != null
-    private val androidUsb = AndroidUsbRoute()
+    private val androidRoute = AndroidTrackRoute()
+    private var usesWiredBuffer = false
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
     private var appliedEffects: AudioEffects.Preset? = bypassedEffects
     private var decodedFormat: Format? = null
@@ -401,7 +422,7 @@ internal class PcmOutputRoute(
     }
 
     fun needsReopen(canBypass: Boolean, encoding: Int) =
-        androidUsb.changed ||
+        androidRoute.changed || wiredBufferChanged() ||
             usbExclusiveGeneration != UsbExclusiveAudio.state.value.generation ||
             mixer.needsReopen(canBypass, encoding)
 
@@ -419,7 +440,7 @@ internal class PcmOutputRoute(
         this.sourceEncoding = sourceEncoding
         this.dsdBitRate = dsdBitRate
         this.dsdDecision = dsdDecision
-        androidUsb.configure()
+        androidRoute.configure()
         usbExclusiveGeneration = usbGeneration
         decodedFormat = config.format
         uid = config.trackUid()
@@ -440,11 +461,12 @@ internal class PcmOutputRoute(
         selection = null
     }
 
-    fun attach(handle: ActiveAudioHandle) {
+    fun attach(handle: ActiveAudioHandle, usesWiredBuffer: Boolean = false) {
         if (handle is UsbAudioHandle) {
             clearPreference()
-            androidUsb.reset()
+            androidRoute.reset()
         }
+        this.usesWiredBuffer = usesWiredBuffer
         this.handle = handle
         lastRoutes = emptyList()
         refresh()
@@ -470,7 +492,7 @@ internal class PcmOutputRoute(
         val liveDevices = value.activeRoutes()
         val liveUsb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
         if (liveDevices.isNotEmpty()) {
-            androidUsb.observe(liveUsb)
+            androidRoute.observe(liveUsb, liveDevices.singleOrNull()?.isWiredOutput() == true)
             if (UsbDirectOutput.request.value?.deviceId != liveUsb) UsbDirectOutput.reset()
             lastRoutes = liveDevices
         }

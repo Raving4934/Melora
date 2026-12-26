@@ -133,19 +133,21 @@ internal class PlaybackRenderersFactory(
         enableAudioOutputPlaybackParams: Boolean,
     ): AudioSink {
         val route = PcmOutputRoute(context, effects, publish)
+        var usesWiredBuffer = false
         val tracks = AudioTrackAudioOutputProvider.Builder(context).apply {
             if (route.hasHisenseHifi) {
                 setAudioTrackBufferSizeProvider { min, encoding, mode, frameSize, rate, bitrate, speed ->
-                    if (route.prefersWiredHifi(rate)) min
+                    usesWiredBuffer = route.prefersWiredHifi(rate)
+                    if (usesWiredBuffer) min
                     else DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT
                         .getBufferSizeInBytes(min, encoding, mode, frameSize, rate, bitrate, speed)
                 }
             }
         }.build()
-        fun observe(output: AudioOutput, handle: ActiveAudioHandle): AudioOutput {
+        fun observe(output: AudioOutput, handle: ActiveAudioHandle, wiredBuffer: Boolean = false): AudioOutput {
             outputRoute.attach(handle)
             outputProbe.reset()
-            route.attach(handle)
+            route.attach(handle, wiredBuffer)
             val playbackHandler = Handler(checkNotNull(Looper.myLooper()))
             fun refresh() {
                 if (outputRoute.track !== handle) return
@@ -201,7 +203,7 @@ internal class PlaybackRenderersFactory(
                     route.clearPreference()
                     tracks.getAudioOutput(config)
                 }
-                return observe(output, AudioTrackHandle(output.audioTrack))
+                return observe(output, AudioTrackHandle(output.audioTrack), usesWiredBuffer)
             }
         }
         return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities) {
