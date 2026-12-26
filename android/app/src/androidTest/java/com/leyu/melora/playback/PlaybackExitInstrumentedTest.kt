@@ -295,6 +295,8 @@ class PlaybackExitInstrumentedTest {
 
     @Test fun musicAndBookKeepTheirOwnSpeedsAcrossChapterAdvanceAndServiceRecreation() {
         val musicSpeed = 0.8f
+        val lastMusicIntent = 1.4f
+        val exitMusicIntent = 1.6f
         val bookSpeed = 1.8f
         val settings = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val musicKey = MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED
@@ -355,15 +357,20 @@ class PlaybackExitInstrumentedTest {
             }
 
             main {
-                assertTrue(PlaybackController.setSpeed(1.4f))
+                assertTrue(PlaybackController.setSpeed(lastMusicIntent))
+                assertEquals(lastMusicIntent, PlaybackController.state.value.speed, 0f)
+                assertTrue(atSpeed(musicUid, musicSpeed))
                 controller().seekTo(1, 0L)
                 controller().pause()
             }
             await { atSpeed(first, 1f) && controller().playbackState == Player.STATE_READY }
             // 覆盖系统 MediaController 调速，确认持久化来自真实播放器回调。
             main { controller().setPlaybackSpeed(1.75f) }
-            await { atSpeed(first, bookSpeed) && MeloraSettings.bookPlaybackSpeed.value == bookSpeed }
-            assertEquals(musicSpeed, settings.getFloat(musicKey, -1f), 0f)
+            await {
+                atSpeed(first, bookSpeed) && MeloraSettings.bookPlaybackSpeed.value == bookSpeed &&
+                    settings.getFloat(musicKey, -1f) == lastMusicIntent && settings.getFloat(bookKey, -1f) == bookSpeed
+            }
+            assertEquals(lastMusicIntent, settings.getFloat(musicKey, -1f), 0f)
             assertEquals(bookSpeed, settings.getFloat(bookKey, -1f), 0f)
             main {
                 controller().setPlaybackParameters(PlaybackParameters(bookSpeed, 0.8f))
@@ -380,7 +387,7 @@ class PlaybackExitInstrumentedTest {
                 controller().pause()
                 controller().seekTo(0, 0L)
             }
-            await { atSpeed(musicUid, musicSpeed) }
+            await { atSpeed(musicUid, lastMusicIntent) }
             main { controller().seekTo(2, 10_000L) }
             await { atSpeed(second, bookSpeed) && !controller().playWhenReady }
 
@@ -392,7 +399,22 @@ class PlaybackExitInstrumentedTest {
             }
             await { PlaybackService.isRunning && atSpeed(second, bookSpeed) && !controller().playWhenReady }
             main { controller().seekTo(0, 0L) }
-            await { atSpeed(musicUid, musicSpeed) }
+            await { atSpeed(musicUid, lastMusicIntent) }
+
+            main {
+                controller().prepare()
+                controller().play()
+            }
+            await { controller().isPlaying && atSpeed(musicUid, lastMusicIntent) }
+            main {
+                assertTrue(PlaybackController.setSpeed(exitMusicIntent))
+                assertTrue(atSpeed(musicUid, lastMusicIntent))
+                PlaybackController.requestExit()
+            }
+            await {
+                !PlaybackService.isRunning && settings.getFloat(musicKey, -1f) == exitMusicIntent &&
+                    settings.getFloat(bookKey, -1f) == bookSpeed
+            }
         } finally {
             main {
                 PlaybackController.clearQueue()

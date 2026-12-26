@@ -27,6 +27,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.SettableFuture
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.Closeable
 import java.util.concurrent.atomic.AtomicInteger
 import com.leyu.melora.MainActivity
 import com.leyu.melora.R
@@ -53,6 +54,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var sessionCreated = false
     private var playbackProgress: PlaybackProgress? = null
+    private var playbackSpeeds: PlaybackSpeedSettings? = null
     private var bluetoothCodecWatch: java.io.Closeable? = null
     private var usbExclusiveWatch: java.io.Closeable? = null
     private var audioOutputMonitor: AudioOutputMonitor? = null
@@ -118,7 +120,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         player.followAudioFocusSettings(serviceScope)
-        player.followPlaybackSpeedSettings(serviceScope)
+        playbackSpeeds = PlaybackSpeedSettings(player, serviceScope)
         PlaybackController.sleepTimer.attach(player)
         player.applyPlayMode(MeloraSettings.musicPlayMode.value)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -335,6 +337,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun releaseSession() {
+        playbackSpeeds?.close()
+        playbackSpeeds = null
         usbExclusiveWatch?.close()
         usbExclusiveWatch = null
         bluetoothCodecWatch?.close()
@@ -362,6 +366,13 @@ class PlaybackService : MediaSessionService() {
         private var activeService: PlaybackService? = null
 
         val isRunning: Boolean get() = activeService != null
+
+        @androidx.annotation.MainThread
+        internal fun requestSpeed(book: Boolean, speed: Float): Boolean =
+            activeService?.playbackSpeeds?.request(book, speed) ?: false
+
+        @androidx.annotation.MainThread
+        internal fun pendingSpeed(book: Boolean): Float? = activeService?.playbackSpeeds?.pendingSpeed(book)
 
         /** 同进程调用不依赖MediaController握手；没有服务时绝不为退出重新启动服务。 */
         @androidx.annotation.MainThread
@@ -450,54 +461,95 @@ internal class PlaybackSessionCallback(
     }
 }
 
-/** 切歌和自动接集时，根据实际播放条目选择倍速。 */
-internal fun Player.followPlaybackSpeedSettings(scope: CoroutineScope) = scope.launch(Dispatchers.Main.immediate) {
-    class PendingSpeed(val speed: Float)
-    val pending = mutableMapOf<Boolean, PendingSpeed>()
-    fun isBook() = OnlineSong.from(currentMediaItem?.mediaId?.let(TrackRegistry::get)?.raw)?.isBookChapter == true
-    fun preferredSpeed(book: Boolean) = pending[book]?.speed ?:
+/** 同一播放器统一合并按钮操作、分类记忆和系统调速。 */
+internal class PlaybackSpeedSettings(private val player: Player, private val scope: CoroutineScope) : Closeable {
+    private class SpeedChange(val book: Boolean, val speed: Float)
+    private val writes = mutableMapOf<Boolean, SpeedChange>()
+    private var requested: SpeedChange? = null
+    private var adjustment: Job? = null
+    private val settingsWatch: Job
+
+    private fun isBook() = player.currentMediaItem?.mediaId?.let(TrackRegistry::get)?.isBookChapter == true
+
+    private fun preferredSpeed(book: Boolean) = writes[book]?.speed ?:
         if (book) MeloraSettings.bookPlaybackSpeed.value else MeloraSettings.musicPlaybackSpeed.value
 
-    fun applySavedSpeed() {
+    fun pendingSpeed(book: Boolean): Float? = requested?.takeIf { it.book == book }?.speed ?: writes[book]?.speed
+
+    private fun applySavedSpeed() {
         val desired = pitchCorrectedPlaybackParameters(preferredSpeed(isBook()))
-        if (playbackParameters != desired) playbackParameters = desired
+        if (player.playbackParameters != desired) player.playbackParameters = desired
     }
 
-    fun rememberSpeed(book: Boolean, speed: Float) {
-        val change = PendingSpeed(speed)
-        pending[book] = change
-        // 与备份和用户库写入共用顺序。切轨仍可立即读到各类别待保存的最新倍速。
+    private fun remember(change: SpeedChange) {
+        if (change.speed == preferredSpeed(change.book)) return
+        writes[change.book] = change
+        // 已确认的意图按备份和用户库的写入顺序落盘，退出服务也不会取消。
         val saved = UserLibrary.enqueueWrite {
-            runPlaybackMaintenance("保存播放倍速") { MeloraSettings.updatePlaybackSpeed(book, speed) }
+            runPlaybackMaintenance("保存播放倍速") { MeloraSettings.updatePlaybackSpeed(change.book, change.speed) }
         }
-        launch {
+        scope.launch(Dispatchers.Main.immediate) {
             saved.await()
-            if (pending[book] === change) {
-                pending.remove(book)
-                applySavedSpeed()
+            if (writes[change.book] === change) {
+                writes.remove(change.book)
+                if (settingsWatch.isActive) applySavedSpeed()
             }
         }
     }
 
-    val listener = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applySavedSpeed()
+    private fun takeRequest(): SpeedChange? {
+        adjustment?.cancel()
+        adjustment = null
+        return requested.also { requested = null }
+    }
+
+    fun request(book: Boolean, speed: Float): Boolean {
+        if (!settingsWatch.isActive) return false
+        // 跨分类交接应保存前一类，连点同一类只留下最后一次。
+        takeRequest()?.takeUnless { it.book == book }?.let(::remember)
+        requested = SpeedChange(book, speed)
+        if (book == isBook() && player.isPlaying && player.playbackParameters != pitchCorrectedPlaybackParameters(speed)) {
+            adjustment = scope.launch(Dispatchers.Main.immediate) {
+                delay(200)
+                adjustment = null
+                applyRequest()
+            }
+        } else applyRequest()
+        return true
+    }
+
+    private fun applyRequest() {
+        takeRequest()?.let(::remember)
+        applySavedSpeed()
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applyRequest()
 
         override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
-            if (parameters != playbackParameters) return
+            if (parameters != player.playbackParameters) return
             val book = isBook()
+            if (requested?.book == book) takeRequest()
             val speed = normalizePlaybackSpeed(parameters.speed)
-            if (speed != preferredSpeed(book)) rememberSpeed(book, speed)
+            remember(SpeedChange(book, speed))
             if (parameters.pitch != 1f || parameters.speed != speed) applySavedSpeed()
         }
     }
-    addListener(listener)
-    try {
+
+    init {
+        player.addListener(listener)
         applySavedSpeed()
-        // 整包备份可以在播放中恢复，服务应重新读取当前曲目所属的倍速。
-        combine(MeloraSettings.musicPlaybackSpeed, MeloraSettings.bookPlaybackSpeed) { _, _ -> Unit }
-            .collect { applySavedSpeed() }
-    } finally {
-        removeListener(listener)
+        // 整包备份可以在播放中恢复。
+        settingsWatch = scope.launch(Dispatchers.Main.immediate) {
+            combine(MeloraSettings.musicPlaybackSpeed, MeloraSettings.bookPlaybackSpeed) { _, _ -> Unit }
+                .collect { applySavedSpeed() }
+        }
+    }
+
+    override fun close() {
+        player.removeListener(listener)
+        settingsWatch.cancel()
+        takeRequest()?.let(::remember)
     }
 }
 

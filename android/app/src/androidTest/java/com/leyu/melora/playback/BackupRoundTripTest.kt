@@ -460,7 +460,7 @@ class BackupRoundTripTest {
     fun speedAndTuningRemainIndependent() = runBlocking<Unit> {
         MeloraSettings.updatePlaybackSpeed(false, 1.5f)
         val player = withContext(Dispatchers.Main) { ExoPlayer.Builder(context).build() }
-        val job = player.followPlaybackSpeedSettings(this)
+        val speedSettings = withContext(Dispatchers.Main) { PlaybackSpeedSettings(player, this@runBlocking) }
         try {
             kotlinx.coroutines.withTimeout(3000) {
                 while (withContext(Dispatchers.Main) { player.playbackParameters.speed } != 1.5f) {
@@ -471,9 +471,10 @@ class BackupRoundTripTest {
             assertEquals(1.5f, withContext(Dispatchers.Main) { player.playbackParameters.speed }, 0f)
             assertTrue(MeloraSettings.soundTuning.value.preset.equalizer.active)
         } finally {
-            job.cancel()
-            job.join()
-            withContext(Dispatchers.Main) { player.release() }
+            withContext(Dispatchers.Main) {
+                speedSettings.close()
+                player.release()
+            }
         }
     }
 
@@ -1090,7 +1091,7 @@ class BackupRoundTripTest {
         MeloraSettings.updatePlaybackSpeed(isBook = false, 1f)
         MeloraSettings.updatePlaybackSpeed(isBook = true, 1f)
         val player = withContext(Dispatchers.Main) { ExoPlayer.Builder(context).build() }
-        val speedSettings = player.followPlaybackSpeedSettings(this)
+        val speedSettings = withContext(Dispatchers.Main) { PlaybackSpeedSettings(player, this@runBlocking) }
         val committing = CountDownLatch(1)
         val release = CountDownLatch(1)
         try {
@@ -1139,8 +1140,7 @@ class BackupRoundTripTest {
         } finally {
             release.countDown()
             withContext(NonCancellable) {
-                speedSettings.cancel()
-                speedSettings.join()
+                withContext(Dispatchers.Main) { speedSettings.close() }
                 UserLibrary.enqueueWrite { }.await()
                 withContext(Dispatchers.Main) { player.release() }
                 TrackRegistry.forget(listOf(book.audioUid))
