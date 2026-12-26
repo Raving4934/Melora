@@ -343,45 +343,43 @@ internal class PcmOutputRoute(
     }
 
     private val mixer = UsbPcmMixer(context)
-    private var track: AudioTrack? = null
-    @Volatile private var usbOutput: UsbDirectAudioOutput? = null
-    private var usbVolumeListener: (() -> Unit)? = null
-    @Volatile private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
+    private var handle: ActiveAudioHandle? = null
+    private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
     private var selection: UsbPcmMixer.Selection? = null
     private var lastRoutes: List<AudioDeviceInfo> = emptyList()
     val hasUsbPreference get() = selection != null
     private var usbId: Int? = null
     private var observedRoute = false
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
-    @Volatile private var appliedEffects: AudioEffects.Preset? = bypassedEffects
-    @Volatile private var decodedFormat: Format? = null
-    @Volatile private var uid = ""
+    private var appliedEffects: AudioEffects.Preset? = bypassedEffects
+    private var decodedFormat: Format? = null
+    private var uid = ""
     private var canBypass = false
     private var sourceEncoding = C.ENCODING_INVALID
-    @Volatile private var dsdBitRate = 0
-    @Volatile private var dsdDecision: DsdModeDecision? = null
+    private var dsdBitRate = 0
+    private var dsdDecision: DsdModeDecision? = null
     private var routeChanged = false
     val direct get() = selection?.bitPerfect == true
-    @Volatile var volume = 1f
+    var volume = 1f
         set(value) {
             if (value == field) return
             field = value
-            usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
+            refresh()
         }
-    @Volatile private var speed = 1f
+    private var speed = 1f
     fun updateProcessing() {
         if (direct || dsdDecision is DsdCarrier) return
         val preset = effects.renderedPreset
         if (appliedEffects !== preset) {
             appliedEffects = preset
-            usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
+            refresh()
         }
     }
 
     fun updateDsdState(bitRate: Int, decision: DsdModeDecision?) {
         dsdBitRate = bitRate
         dsdDecision = decision
-        usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
+        refresh()
     }
 
     fun needsReopen(canBypass: Boolean, encoding: Int) =
@@ -408,7 +406,7 @@ internal class PcmOutputRoute(
         decodedFormat = config.format
         uid = config.trackUid()
         appliedEffects = if (direct || dsdDecision is DsdCarrier) bypassedEffects else null
-        usbOutput?.let(::refreshUsbExclusive) ?: track?.let(::refresh)
+        refresh()
     }
 
     fun prepare(config: AudioOutputProvider.OutputConfig): UsbPcmMixer.Selection? {
@@ -424,16 +422,31 @@ internal class PcmOutputRoute(
         selection = null
     }
 
-    fun attach(value: AudioTrack) {
-        track = value
+    fun attach(handle: ActiveAudioHandle) {
+        if (handle is UsbAudioHandle) clearPreference()
+        this.handle = handle
         lastRoutes = emptyList()
         usbId = selection?.deviceId
         observedRoute = selection != null
-        refresh(value)
+        refresh()
     }
 
-    fun refresh(value: AudioTrack) {
-        if (track !== value) return
+    fun detach() {
+        clearPreference()
+        handle = null
+        lastRoutes = emptyList()
+        publish(null)
+    }
+
+    fun refresh() {
+        when (val active = handle) {
+            is AudioTrackHandle -> refreshAndroid(active.track)
+            is UsbAudioHandle -> refreshUsbExclusive(active.output)
+            null -> Unit
+        }
+    }
+
+    private fun refreshAndroid(value: AudioTrack) {
         val decoded = decodedFormat ?: return
         val liveDevices = value.activeRoutes()
         val liveUsb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
@@ -455,28 +468,7 @@ internal class PcmOutputRoute(
         )
     }
 
-    fun detach(value: AudioTrack) {
-        if (track !== value) return
-        clearPreference()
-        track = null
-        lastRoutes = emptyList()
-        publish(null)
-    }
-
-    fun attachUsbExclusive(output: UsbDirectAudioOutput) {
-        clearPreference()
-        track = null
-        lastRoutes = emptyList()
-        usbVolumeListener?.let(UsbExclusiveAudio::removeVolumeListener)
-        usbOutput = output
-        val listener = { refreshUsbExclusive(output) }
-        usbVolumeListener = listener
-        UsbExclusiveAudio.addVolumeListener(listener)
-        refreshUsbExclusive(output)
-    }
-
-    fun refreshUsbExclusive(output: UsbDirectAudioOutput) {
-        if (usbOutput !== output) return
+    private fun refreshUsbExclusive(output: UsbDirectAudioOutput) {
         val decoded = decodedFormat ?: return
         val bridge = output.bridge
         val state = UsbExclusiveAudio.state.value
@@ -543,14 +535,6 @@ internal class PcmOutputRoute(
                 bridge.supportedBitDepths, bridge.supportedRates,
             ),
         )
-        if (usbOutput === output) publish(signal)
-    }
-
-    fun detachUsbExclusive(output: UsbDirectAudioOutput) {
-        if (usbOutput !== output) return
-        usbVolumeListener?.let(UsbExclusiveAudio::removeVolumeListener)
-        usbVolumeListener = null
-        usbOutput = null
-        publish(null)
+        publish(signal)
     }
 }

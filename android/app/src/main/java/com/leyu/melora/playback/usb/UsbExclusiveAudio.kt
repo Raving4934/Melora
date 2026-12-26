@@ -17,8 +17,8 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.leyu.melora.playback.AudioOutputSignal
 import java.io.Closeable
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +57,6 @@ internal object UsbExclusiveAudio {
     }
     private val mutableState = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = mutableState.asStateFlow()
-    private val volumeListeners = CopyOnWriteArrayList<() -> Unit>()
 
     private var currentPlayerGain: Float = 1f
     private var detachSettleUntilMs: Long = 0L
@@ -66,14 +65,6 @@ internal object UsbExclusiveAudio {
     private var pendingFailure: UsbAudioDeviceSession? = null
     private var player: ExoPlayer? = null
     private var onInterrupted: (() -> Unit)? = null
-
-    fun addVolumeListener(listener: () -> Unit) {
-        volumeListeners.add(listener)
-    }
-
-    fun removeVolumeListener(listener: () -> Unit) {
-        volumeListeners.remove(listener)
-    }
 
     fun attach(context: Context, player: ExoPlayer, onOutputLost: () -> Unit): Closeable {
         this.player = player
@@ -319,7 +310,7 @@ internal object UsbExclusiveAudio {
                 if (current.activeSession !== session || pendingVolume === session) return@execute
                 mutableState.value = current.copy(volume = volume)
             }
-            notifyVolumeListeners()
+            AudioOutputSignal.requestRefresh()
         }
     }
 
@@ -361,9 +352,5 @@ internal object UsbExclusiveAudio {
         Handler(Looper.getMainLooper()).post {
             if (state.value.activeSession === session) disable(interrupted = true)
         }
-    }
-
-    private fun notifyVolumeListeners() {
-        volumeListeners.forEach { it() }
     }
 }
