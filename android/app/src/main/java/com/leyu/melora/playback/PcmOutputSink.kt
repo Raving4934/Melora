@@ -304,7 +304,6 @@ internal class PcmOutputSink(
                 failure = error
                 continue
             } catch (error: AudioOutputProvider.InitializationException) {
-                route.clearPreference()
                 failure = error
                 continue
             } catch (error: IllegalStateException) {

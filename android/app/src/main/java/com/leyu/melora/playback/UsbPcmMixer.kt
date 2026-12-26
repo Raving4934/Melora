@@ -45,8 +45,13 @@ internal class UsbPcmMixer(context: Context) {
         context.getSystemService(AudioManager::class.java)?.let(::Platform)
     } else null
 
-    fun prepare(config: AudioOutputProvider.OutputConfig, exact: Boolean, clean: Boolean): Selection? =
-        if (Build.VERSION.SDK_INT >= 34) platform?.prepare(config, exact, clean) else null
+    val selection: Selection?
+        get() = if (Build.VERSION.SDK_INT >= 34) platform?.selection else null
+
+    fun <T : Any> open(config: AudioOutputProvider.OutputConfig, exact: Boolean, clean: Boolean, create: () -> T): T {
+        if (Build.VERSION.SDK_INT < 34 || platform == null) return create()
+        return platform.open(config, exact, clean, create)
+    }
 
     fun needsReopen(clean: Boolean, encoding: Int) = Build.VERSION.SDK_INT >= 34 && platform?.needsReopen(clean, encoding) == true
 
@@ -69,6 +74,7 @@ internal class UsbPcmMixer(context: Context) {
         )
 
         private var active: Preference? = null
+        val selection get() = active?.selection
 
         private var directDevice: Int? = null
         private var directEncoding = AudioFormat.ENCODING_INVALID
@@ -76,55 +82,52 @@ internal class UsbPcmMixer(context: Context) {
 
         fun needsReopen(clean: Boolean, encoding: Int): Boolean {
             val id = directDevice ?: return false
-            return requestedDirect != (clean && encoding == directEncoding && UsbDirectOutput.allowed(id))
+            val wanted = clean && encoding == directEncoding && UsbDirectOutput.allowed(id)
+            return if (selection?.bitPerfect == true) !wanted else wanted && !requestedDirect
         }
 
         @Synchronized
-        fun prepare(config: AudioOutputProvider.OutputConfig, exact: Boolean, clean: Boolean): Selection? {
+        fun <T : Any> open(config: AudioOutputProvider.OutputConfig, exact: Boolean, clean: Boolean, create: () -> T): T {
             directDevice = null
             requestedDirect = false
-            val preference = try {
-                candidate(config, exact, clean)
+            val candidates = try {
+                candidates(config, exact, clean)
             } catch (error: RuntimeException) {
                 Log.w(TAG, "查询 USB 音频配置失败", error)
-                null
+                emptyList()
             }
-            val previous = active
-            if (preference == null) {
-                clear()
-                return null
+            clear()
+            for (preference in candidates) {
+                val accepted = try {
+                    manager.setPreferredMixerAttributes(preference.attributes, preference.device, preference.mixer)
+                } catch (error: RuntimeException) {
+                    Log.w(TAG, "设置 USB 音频配置失败", error)
+                    false
+                }
+                if (!accepted) continue
+                active = preference
+                try {
+                    return create()
+                } catch (error: Exception) {
+                    clear()
+                    if (error !is AudioOutputProvider.InitializationException && error !is IllegalStateException) throw error
+                }
             }
-            if (previous != null &&
-                (previous.device.id != preference.device.id || previous.attributes != preference.attributes)
-            ) {
-                clear()
-            }
-            val accepted = try {
-                manager.setPreferredMixerAttributes(preference.attributes, preference.device, preference.mixer)
-            } catch (error: RuntimeException) {
-                Log.w(TAG, "设置 USB 音频配置失败", error)
-                false
-            }
-            if (!accepted) {
-                clear()
-                return null
-            }
-            active = preference
-            return preference.selection
+            return create()
         }
 
-        private fun candidate(config: AudioOutputProvider.OutputConfig, exact: Boolean, clean: Boolean): Preference? {
+        private fun candidates(config: AudioOutputProvider.OutputConfig, exact: Boolean, clean: Boolean): List<Preference> {
             if (config.isTunneling || config.isOffload ||
                 config.sampleRate <= 0 || config.channelMask == AudioFormat.CHANNEL_INVALID ||
                 !isPcmEncoding(config.encoding)
             ) {
-                return null
+                return emptyList()
             }
             val attributes = config.audioAttributes.platformAudioAttributes
-            if (attributes.usage != AudioAttributes.USAGE_MEDIA) return null
-            val device = manager.getAudioDevicesForAttributes(attributes).singleOrNull() ?: return null
+            if (attributes.usage != AudioAttributes.USAGE_MEDIA) return emptyList()
+            val device = manager.getAudioDevicesForAttributes(attributes).singleOrNull() ?: return emptyList()
             if (device.type != AudioDeviceInfo.TYPE_USB_DEVICE && device.type != AudioDeviceInfo.TYPE_USB_HEADSET) {
-                return null
+                return emptyList()
             }
             val format = AudioFormat.Builder()
                 .setEncoding(config.encoding)
@@ -137,8 +140,10 @@ internal class UsbPcmMixer(context: Context) {
             directEncoding = config.encoding
             requestedDirect = direct != null && clean && UsbDirectOutput.allowed(device.id)
             val preferred = direct.takeIf { requestedDirect }
-            val mixer = preferred ?: matchingUsbMixer(supported, format, false) ?: return null
-            return Preference(Selection(device.id, mixer.format, preferred != null), device, attributes, mixer)
+            val ordinary = matchingUsbMixer(supported, format, false)
+            return listOfNotNull(preferred, ordinary).map { mixer ->
+                Preference(Selection(device.id, mixer.format, mixer === preferred), device, attributes, mixer)
+            }
         }
 
         @Synchronized

@@ -385,7 +385,7 @@ internal class PcmOutputRoute(
     private val mixer = UsbPcmMixer(context)
     private var handle: ActiveAudioHandle? = null
     private var usbExclusiveGeneration = UsbExclusiveAudio.state.value.generation
-    private var selection: UsbPcmMixer.Selection? = null
+    private val selection get() = mixer.selection
     private var lastRoutes: List<AudioDeviceInfo> = emptyList()
     val hasUsbPreference get() = selection != null
     private val androidRoute = AndroidTrackRoute()
@@ -448,18 +448,15 @@ internal class PcmOutputRoute(
         refresh()
     }
 
-    fun prepare(config: AudioOutputProvider.OutputConfig): UsbPcmMixer.Selection? {
-        val decoded = decodedFormat ?: return null
+    fun <T : Any> openAndroid(config: AudioOutputProvider.OutputConfig, create: () -> T): T {
+        val decoded = checkNotNull(decodedFormat)
         val exact = decoded.sampleRate == config.sampleRate && decoded.channelCount == Integer.bitCount(config.channelMask)
-        selection = mixer.prepare(config, exact, canBypass && sourceEncoding == config.encoding)
-        if (direct) appliedEffects = bypassedEffects
-        return selection
+        return mixer.open(config, exact, canBypass && sourceEncoding == config.encoding, create).also {
+            if (direct) appliedEffects = bypassedEffects
+        }
     }
 
-    fun clearPreference() {
-        mixer.clear(selection ?: return)
-        selection = null
-    }
+    fun clearPreference() = mixer.clear()
 
     fun attach(handle: ActiveAudioHandle, usesWiredBuffer: Boolean = false) {
         if (handle is UsbAudioHandle) {

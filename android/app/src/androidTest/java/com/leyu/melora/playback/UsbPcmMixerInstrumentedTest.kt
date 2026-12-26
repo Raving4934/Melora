@@ -52,7 +52,12 @@ class UsbPcmMixerInstrumentedTest {
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .setEncoding(C.ENCODING_PCM_24BIT)
             .build()
-        assertNull(usb.prepare(output.buildUpon().setEncoding(C.ENCODING_AC3).build(), exact = true, clean = true))
+        val ordinaryOutput = Any()
+        val opened = usb.open(output.buildUpon().setEncoding(C.ENCODING_AC3).build(), exact = true, clean = true) {
+            ordinaryOutput
+        }
+        assertSame(ordinaryOutput, opened)
+        assertNull(usb.selection)
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
