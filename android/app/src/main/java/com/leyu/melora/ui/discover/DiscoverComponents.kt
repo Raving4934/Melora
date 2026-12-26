@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
@@ -343,8 +344,8 @@ internal fun MillionPlaylistsPage(
                 }.onSuccess { next ->
                     if (next != null && (targetPage > 1 || next.items.isNotEmpty() || snapshot == null)) snapshot = next
                 }.onFailure {
-                    if (snapshot?.items.isNullOrEmpty()) error = it.message ?: "加载失败"
-                    else if (force) PlaybackController.postMessage(context, it.message ?: "歌单同步失败")
+                    if (snapshot?.items.isNullOrEmpty()) error = it.catalogMessage("加载失败")
+                    else if (force) PlaybackController.postMessage(context, it.catalogMessage("歌单同步失败"))
                 }
             } finally {
                 loading = false

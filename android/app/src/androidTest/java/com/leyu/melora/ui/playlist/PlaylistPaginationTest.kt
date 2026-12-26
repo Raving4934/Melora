@@ -33,7 +33,6 @@ import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
-import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.seconds
@@ -79,13 +78,24 @@ class PlaylistPaginationTest {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
         compose.runOnIdle {
-            if (PlaybackController.state.value.message == "fixture page failure") PlaybackController.consumeMessage()
+            if (PlaybackController.state.value.message == "请求超时，请稍后重试") PlaybackController.consumeMessage()
         }
         MeloraSettings.updatePlaylistPlatform(originalPlatform)
         MeloraSettings.updatePlaylistTag(originalTag, originalTagName)
         MeloraSettings.updatePlaylistSort(originalSort)
         cacheKeys.forEach(OnlineCache::clear)
         runBlocking { diskMutex.withLock { context.root.deleteRecursively() } }
+    }
+
+    @Test fun offlineCatalogHidesTechnicalDetailsAndRetriesPageOne() {
+        show { number ->
+            if (calls.size == 1) throw java.net.UnknownHostException("fixture.invalid")
+            page(number).copy(hasMore = false)
+        }
+        compose.awaitStable(compose.onNodeWithText("网络连接失败，请检查网络后重试"))
+        compose.onNodeWithText("点击重试").performClick()
+        compose.awaitStable(compose.onNodeWithText("测试歌单 1"))
+        compose.runOnIdle { assertEquals(listOf(1, 1), calls.toList()) }
     }
 
     @Test fun swipingCachedRowsDuringInitialRefreshLoadsOnePageAfterRefreshFinishes() {
@@ -168,7 +178,7 @@ class PlaylistPaginationTest {
             check(number == 2)
             if (calls.size == 1) {
                 failure.await()
-                throw IOException("fixture page failure")
+                throw java.net.SocketTimeoutException("fixture page failure")
             }
             page(2).copy(hasMore = false)
         }
@@ -276,14 +286,14 @@ class PlaylistPaginationTest {
         show { number -> when (number) {
             1 -> page(number, count = 1)
             2 -> {
-                if (calls.count { it == 2 } == 1) throw IOException("fixture page failure")
+                if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException("fixture page failure")
                 page(number, count = 1)
             }
             3 -> page(number).copy(total = 60, hasMore = true)
             else -> error("unexpected page $number")
         } }
 
-        compose.waitUntil(5_000) { PlaybackController.state.value.message == "fixture page failure" }
+        compose.waitUntil(5_000) { PlaybackController.state.value.message == "请求超时，请稍后重试" }
         compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
         compose.mainClock.advanceTimeBy(1_000)
         compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }

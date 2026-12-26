@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,7 @@ import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.OnlinePlaylist
+import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.ui.common.pageLink
@@ -71,6 +73,9 @@ import com.leyu.melora.ui.common.RecommendationSongs
 import com.leyu.melora.ui.common.ShelfGutter
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.chromeContentPadding
+import com.leyu.melora.ui.common.enumNameSaver
+import com.leyu.melora.ui.common.findPlaylistDetail
+import com.leyu.melora.ui.common.playlistDetailSaver
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.rememberOnlineSongCover
@@ -90,11 +95,6 @@ import kotlinx.coroutines.launch
 internal data class DiscoverDateInfo(
     val day: String,
     val month: String,
-)
-
-private data class DiscoverSongs(
-    val recommendation: RecommendationSongs,
-    val snapshot: List<OnlineSong>,
 )
 
 /** 日/月必须从同一个时间快照生成，避免午夜边界出现跨日组合。 */
@@ -145,16 +145,21 @@ fun DiscoverScreen(
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
     val visibleBooks = remember(audiobooks, exclusions) { KwBookAvailability.visible(audiobooks, exclusions) }
     var audiobooksLoading by remember { mutableStateOf(audiobooks.isEmpty()) }
-    var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
-    var openedSongsPage by remember { mutableStateOf<DiscoverSongs?>(null) }
-    var millionDetail by remember { mutableStateOf<Unit?>(null) }
+    var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { target ->
+        playlists.findPlaylistDetail(target) ?: visibleBooks.findPlaylistDetail(target)
+            ?: OnlineCache.peek<MillionPlaylistsSnapshot>(MILLION_PLAYLISTS_CACHE_KEY)?.items?.findPlaylistDetail(target)
+    }) { mutableStateOf<OnlinePlaylist?>(null) }
+    var openedSongsPage by rememberSaveable(stateSaver = enumNameSaver<RecommendationSongs?>(RecommendationSongs.entries)) {
+        mutableStateOf<RecommendationSongs?>(null)
+    }
+    var millionDetail by rememberSaveable { mutableStateOf(false) }
     OnHomeListReselect(
         reselectRequest, listState,
-        hasChild = openedPlaylist != null || openedSongsPage != null || millionDetail != null,
+        hasChild = openedPlaylist != null || openedSongsPage != null || millionDetail,
     ) {
         openedPlaylist = null
         openedSongsPage = null
-        millionDetail = null
+        millionDetail = false
     }
     var refreshTick by remember { mutableIntStateOf(1) }
     var refreshing by remember { mutableStateOf(false) }
@@ -279,7 +284,7 @@ fun DiscoverScreen(
     }
 
     fun openSongs(recommendation: RecommendationSongs) {
-        openedSongsPage = DiscoverSongs(recommendation, displayedSongs(recommendation))
+        openedSongsPage = recommendation
     }
 
     fun playSongs(recommendation: RecommendationSongs) {
@@ -316,7 +321,7 @@ fun DiscoverScreen(
 
     fun openShortcut(shortcut: DiscoverShortcut) {
         when (shortcut) {
-            DiscoverShortcut.Million -> millionDetail = Unit
+            DiscoverShortcut.Million -> millionDetail = true
             DiscoverShortcut.New -> openSongs(RecommendationSongs.New)
             DiscoverShortcut.Playlists -> onNavigateToTab(3)
             DiscoverShortcut.Charts -> onNavigateToTab(1)
@@ -337,26 +342,26 @@ fun DiscoverScreen(
         DetailPageHost(
             target = openedSongsPage,
             modifier = Modifier.fillMaxSize(),
-            contentKey = { it.recommendation },
-            detail = { target ->
-                val recommendation = target.recommendation
+            contentKey = RecommendationSongs::kind,
+            detail = { recommendation ->
                 OnlineSongsPage(
                     title = recommendation.title,
                     subtitle = recommendation.subtitle,
                     queueId = recommendation.queueId,
                     onBack = { openedSongsPage = null },
                     container = recommendation.container(),
-                    initialSongs = target.snapshot,
+                    initialSongs = displayedSongs(recommendation),
                     fetchSongs = { displayedSongs(recommendation).ifEmpty { loadSongs(recommendation) } },
                 )
             },
         ) {
             DetailPageHost(
-                target = millionDetail,
+                target = Unit.takeIf { millionDetail },
                 modifier = Modifier.fillMaxSize(),
+                contentKey = { "million" },
                 detail = { _ ->
                     MillionPlaylistsPage(
-                        onBack = { millionDetail = null },
+                        onBack = { millionDetail = false },
                         onOpen = { openedPlaylist = it },
                     )
                 },

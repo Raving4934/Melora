@@ -25,7 +25,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.Executors
 
 /**
@@ -350,4 +355,22 @@ internal fun userFacingMusicSdkError(action: String, source: String, error: Thro
     val sourceName = SourceAlias.display(source, PlatformSource.musicPlatform(source)?.sdkLabel.orEmpty())
     val actionName = sdkActionNames[action] ?: "在线内容"
     return "${sourceName}${actionName}暂时无法加载，请稍后重试"
+}
+
+// 目录脚本有时只传回异常文本。让底层保留原始诊断，页面只展示可读的业务提示。
+private val catalogNotice = Regex("""(?=.*[\u4e00-\u9fff])[\u4e00-\u9fffA-Za-z0-9 ，、。：！…（）「」《》·]{1,120}""")
+
+internal fun Throwable.catalogMessage(fallback: String): String {
+    for (failure in generateSequence(this) { it.cause }.take(8)) {
+        val detail = failure.message.orEmpty().lowercase(Locale.ROOT)
+        when {
+            failure is SocketTimeoutException || failure is TimeoutException ||
+                "timed out" in detail || "timeout" in detail -> return "请求超时，请稍后重试"
+            failure is UnknownHostException || failure is NoRouteToHostException ||
+                "unknownhostexception" in detail || "unable to resolve host" in detail ||
+                "network is unreachable" in detail -> return "网络连接失败，请检查网络后重试"
+            failure is ConnectException || "failed to connect to" in detail -> return "暂时无法连接平台，请稍后重试"
+        }
+    }
+    return message?.trim()?.takeIf(catalogNotice::matches) ?: fallback
 }

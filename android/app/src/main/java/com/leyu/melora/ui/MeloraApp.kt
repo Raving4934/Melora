@@ -787,6 +787,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                                     OnBottomTabReselect(reselectRequest) { catalog = null }
                                     DetailPageHost(
                                         target = catalog,
+                                        contentKey = DiscoverCatalog::name,
                                         detail = { destination ->
                                             // 先登记目录层返回，内部歌单详情和平台选择仍优先消费Back。
                                             PageBackHandler { catalog = null }
