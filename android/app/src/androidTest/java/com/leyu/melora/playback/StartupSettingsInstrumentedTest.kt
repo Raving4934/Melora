@@ -387,7 +387,7 @@ class StartupSettingsInstrumentedTest {
                     throw FileNotFoundException("模拟已存在日志暂时无法打开")
                 }
                 return checkNotNull(downloads.openFileDescriptor(uri, mode)).also {
-                    // 文件句柄仍可写，但扫描器已撤销下载目录中的记录。
+                    // 行被撤销后，有些设备仍可写入，有些会在 fstat 时返回 ENOENT。
                     if (interruption == DiagnosticOpenRace.REMOVE_AFTER_OPEN) downloads.delete(uri, null, null)
                 }
             }
@@ -409,7 +409,7 @@ class StartupSettingsInstrumentedTest {
         awaitDiagnosticFlushes()
         assertNull(pendingRace)
         val initial = checkNotNull(readDiagnosticLog(StartupLogger.STARTUP_FILE))
-        assertTrue(initial.contains("诊断日志"))
+        assertEquals(1, initial.lineSequence().count { it == "================ 诊断日志 ================" })
         pendingRace = race?.takeIf { it == DiagnosticOpenRace.FAIL_EXISTING_OPEN }
         StartupLogger.step(diagnostics, "下一条启动记录")
         awaitDiagnosticFlushes()

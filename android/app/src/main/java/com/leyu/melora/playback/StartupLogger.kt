@@ -226,11 +226,10 @@ internal object StartupLogger {
                     action(it)
                 }
             } catch (error: Exception) {
-                if (existing == null) {
-                    runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
-                }
-                // 扫描器可能在查询和打开之间删除条目。只重试尚未开始追加的失败。
-                if (opened || error !is FileNotFoundException || attempt > 0) throw error
+                // 打开后若记录消失，fstat 或写入也会失败。清理前核实，不能重放已追加的内容。
+                val retry = if (opened) findDownload(context, name) == null else error is FileNotFoundException
+                if (existing == null) runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
+                if (!retry || attempt > 0) throw error
                 return@repeat
             }
             // 句柄打开后也可能失去下载记录，确认记录消失时重新查询并写入一次。
