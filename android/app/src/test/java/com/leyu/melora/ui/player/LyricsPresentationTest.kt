@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.player
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.LyricFrame
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricTimeline
@@ -100,28 +101,26 @@ class LyricsPresentationTest {
     }
 
     @Test
-    fun portraitAndLandscapeLyricsUseExactlyTheCoverWidth() {
-        // 竖屏宽度受限，横屏高度受限；同一side同时用于封面和歌词，不再有额外8dp缩进。
+    fun coverSlotRespectsBothWidthAndSpaceReservedForLyrics() {
         for ((width, height, lyricsHeight) in listOf(
             Triple(360f, 620f, 148f), Triple(440f, 280f, 44f), Triple(300f, 340f, 208f),
         )) {
-            val side = playerCoverSideDp(width, height, lyricsHeight)
-            assertEquals(minOf(width, height - lyricsHeight) * 0.92f, side, 0.001f)
-            assertTrue(side <= width && side <= height - lyricsHeight)
+            val slot = playerCoverSlot(width.dp, height.dp, lyricsHeight.dp)
+            assertEquals(minOf(width, height - lyricsHeight).dp, slot)
         }
     }
 
     @Test
     fun tabletCoverHasAReadingFriendlyCapWithoutChangingPhoneSizing() {
-        assertEquals(441.6f, playerCoverSideDp(800f, 1000f, 148f), 0.01f)
-        assertEquals(496.8f, playerCoverSideDp(540f, 900f, 148f), 0.01f)
-        assertEquals(0f, playerCoverSideDp(800f, 100f, 150f), 0f)
+        assertEquals(480.dp, playerCoverSlot(800.dp, 1000.dp, 148.dp))
+        assertEquals(540.dp, playerCoverSlot(540.dp, 900.dp, 148.dp))
+        assertEquals(0.dp, playerCoverSlot(800.dp, 100.dp, 150.dp))
     }
 
     @Test
-    fun hidingPreviewReleasesItsSpaceWithoutChangingTheCoverScale() {
-        assertEquals(276f, playerCoverSideDp(440f, 300f, 0f), 0.001f)
-        assertEquals(0f, playerCoverSideDp(440f, 100f, 150f), 0f)
+    fun hidingPreviewReleasesItsSpaceWithoutExceedingTheViewport() {
+        assertEquals(300.dp, playerCoverSlot(440.dp, 300.dp, 0.dp))
+        assertEquals(0.dp, playerCoverSlot(440.dp, 100.dp, 150.dp))
     }
 
     @Test

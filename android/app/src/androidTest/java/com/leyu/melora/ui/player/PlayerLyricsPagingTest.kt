@@ -284,12 +284,17 @@ class PlayerLyricsPagingTest {
         }
         checkColumn()
         assertEquals(original, bounds("player-transport-content"))
-        compose.runOnIdle { coverStyleState.value = PlayerCoverStyle.Circle }
-        compose.awaitStable("player-transport-content")
-        val circular = bounds("player-transport-content")
-        assertTrue(circular.width > original.width)
-        assertEquals(circular.center.x, bounds("player-artwork").center.x, 1f)
-        assertEquals(circular.width, bounds("player-poster-heading").width, 1f)
+        val square = bounds("player-artwork")
+        val title = bounds("player-poster-heading")
+        for (style in listOf(PlayerCoverStyle.Circle, PlayerCoverStyle.Vinyl)) {
+            compose.runOnIdle { coverStyleState.value = style }
+            val artwork = compose.awaitStable("player-artwork")
+            assertEquals("$style 海报圆心 X", square.center.x, artwork.center.x, 1f)
+            assertEquals("$style 海报圆心 Y", square.center.y, artwork.center.y, 1f)
+            assertEquals("$style 海报封面直径", square.width * 0.96f, artwork.width, 1f)
+            assertEquals(title, bounds("player-poster-heading"))
+            assertEquals(original, bounds("player-transport-content"))
+        }
         compose.runOnIdle { coverStyleState.value = PlayerCoverStyle.Default }
         for (size in listOf(DpSize(600.dp, 800.dp), DpSize(780.dp, 1000.dp), DpSize(390.dp, 840.dp))) {
             compose.runOnIdle { resizedViewport.value = size }
@@ -312,6 +317,34 @@ class PlayerLyricsPagingTest {
         assertTrue(shortSeek.width >= 320f && shortSeek.width > bounds("player-artwork").width)
         assertEquals(shortSeek.left, shortTitle.left, 1f)
         assertTrue(shortTitle.bottom <= shortSeek.top)
+    }
+
+    @Test fun coverStylesKeepMiniLyricsAndArtworkCenteredAcrossWindowSizes() {
+        val sizes = listOf(DpSize(390.dp, 868.dp), DpSize(320.dp, 568.dp), DpSize(640.dp, 900.dp))
+        resizedViewport.value = sizes.first()
+        testDensity.value = Density(1f)
+        showPlayer(motionEnabled = false)
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        for (size in sizes) {
+            compose.runOnIdle {
+                resizedViewport.value = size
+                testDensity.value = if (size.width == 320.dp) Density(1.375f, 1.3f) else Density(1f)
+                coverStyleState.value = PlayerCoverStyle.Default
+            }
+            val square = compose.awaitStable("player-artwork")
+            val lyrics = bounds("player-mini-lyrics")
+            val controls = bounds("player-transport")
+            assertTrue("$size 歌词不能盖住封面或控制区", lyrics.top >= square.bottom && lyrics.bottom <= controls.top)
+            for (style in listOf(PlayerCoverStyle.Circle, PlayerCoverStyle.Vinyl)) {
+                compose.runOnIdle { coverStyleState.value = style }
+                val artwork = compose.awaitStable("player-artwork")
+                assertEquals("$size $style 圆心 X", square.center.x, artwork.center.x, 1f)
+                assertEquals("$size $style 圆心 Y", square.center.y, artwork.center.y, 1f)
+                assertEquals("$size $style 封面直径", square.width * 0.92f, artwork.width, 1f)
+                assertEquals("$size $style 歌词视口", lyrics, bounds("player-mini-lyrics"))
+                assertEquals("$size $style 操作栏", controls, bounds("player-transport"))
+            }
+        }
     }
 
     @Test fun togglingMiniLyricsRestoresTheCoverLayoutWithoutMovingTransport() {
@@ -362,18 +395,17 @@ class PlayerLyricsPagingTest {
                 abs(to.left - from.left), abs(to.right - from.right),
                 abs(to.top - from.top), abs(to.bottom - from.bottom),
             )
+            val preview = bounds("player-mini-lyrics")
             fun assertIntermediate(actual: Rect, square: Rect, circle: Rect, label: String) {
                 assertTrue("$label 封面边长应处于动画中间帧: $square → $actual → $circle",
                     square.width - actual.width > 1f && actual.width - circle.width > 1f)
                 assertEquals("$label 封面应保持正方形边界", actual.width, actual.height, 1f)
                 assertEquals("$label 封面水平中心不能跳动", square.center.x, actual.center.x, 1f)
-                // 直接使用实测两个端点验证中间帧，不能由每一帧的边长再推算剩余高度。
-                val roundness = (square.width - actual.width) / (square.width - circle.width)
-                val expectedTop = square.top + (circle.top - square.top) * roundness
-                assertEquals("$label 封面顶边应随留白连续移动", expectedTop, actual.top, 2f)
+                assertEquals("$label 封面垂直中心不能跳动", square.center.y, actual.center.y, 1f)
             }
             fun assertChromeUnchanged(heading: Rect, transport: Rect, label: String) {
                 assertBoundsNear(heading, bounds("player-heading"), "$label 标题区域不应移动")
+                assertBoundsNear(preview, bounds("player-mini-lyrics"), "$label 歌词视口不应移动")
                 assertBoundsNear(transport, bounds("player-transport"), "$label transport区域不应移动")
             }
 

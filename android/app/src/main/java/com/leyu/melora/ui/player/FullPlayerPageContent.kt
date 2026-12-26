@@ -1023,7 +1023,7 @@ internal fun FullPlayerPageContent(
                             Modifier.layout { measurable, constraints ->
                                 // 复用普通态实测栏高。拖向歌词或信息页时，控制区随分页连续恢复原宽。
                                 val width = constraints.maxWidth
-                                val album = playerPosterLayout(width.toDp(), portraitCoverSpace.normal, poster.height, roundness.value)
+                                val album = playerPosterLayout(width.toDp(), portraitCoverSpace.normal, poster.height)
                                 val target = lerp(album.column, width.toDp(), awayFromCover).roundToPx()
                                 val child = measurable.measure(constraints.copy(minWidth = target, maxWidth = target))
                                 layout(width, child.height) { child.placeRelative((width - target + 1) / 2, 0) }
@@ -1930,10 +1930,6 @@ private fun PlayerReadingTabs(
     }
 }
 
-// 封面与歌词使用同一个约束计算宽度，不依赖测量回调后二次改布局。
-internal fun playerCoverSideDp(width: Float, height: Float, lyricAreaHeight: Float): Float =
-    minOf(width, (height - lyricAreaHeight).coerceAtLeast(0f), if (width >= 600f) 480f else width) * 0.92f
-
 internal data class LandscapeImmersiveLayout(
     val leftPaneWidthDp: Float,
     val coverSideDp: Float,
@@ -2179,7 +2175,6 @@ private fun PlayerCoverPage(
     val normalLyricsVisible = miniLyricsEnabled && lyricsInCover
     val normalLyricsHeight = if (normalLyricsVisible) previewHeight + 16.dp else 0.dp
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val c = roundness.value
         // 横屏的两个独立布局只报告各自端点；连续插值由共有的封面完成。
         val t = if (twoPanes) (if (immersive) 1f else 0f) else immersion.value
         val paneWidth = maxWidth
@@ -2187,52 +2182,40 @@ private fun PlayerCoverPage(
         // 进出时用完整控件和系统栏的端点，避免从变化中的剩余空间重复推算封面大小。
         val normalPaneHeight = if (!immersive && t == 0f) maxHeight else portraitSpace?.normal ?: maxHeight
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
-        val coverLimit = if (maxWidth >= 600.dp) minOf(maxWidth, 480.dp) else maxWidth
-        val album = poster?.let { LocalDensity.current.playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
-        val squareSide = minOf(coverLimit, (normalPaneHeight - normalLyricsHeight).coerceAtLeast(0.dp))
-        val circleSide = playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp
-        val normalSide = album?.side ?: lerp(squareSide, circleSide, c)
+        val album = poster?.let { LocalDensity.current.playerPosterLayout(maxWidth, normalPaneHeight, it.height) }
+        val normalSlot = album?.side ?: playerCoverSlot(maxWidth, normalPaneHeight, normalLyricsHeight)
         val floatingSide = when {
             targetLandscape != null -> targetLandscape.coverSideDp.dp
             lyricsInCover -> minOf(maxWidth * 0.75f, immersivePaneHeight * 0.40f)
             else -> minOf(maxWidth * 0.85f, maxHeight * 0.70f, 420.dp)
         }
-        val side = normalSide * (1f - t) + floatingSide * t
+        // 只有沉浸进度改变占位。三种样式共享中心和上下边界，缩小封面不会挤动下面的文字。
+        val slot = lerp(normalSlot, floatingSide, t)
         val normalBelowCover = if (normalLyricsVisible) previewHeight + 24.dp else 12.dp
-        // 普通态留白只能由普通态封面计算；用插值中的 side 会把缩小释放的空间再次加到顶部，导致先下沉再上移。
-        val remaining = (normalPaneHeight - normalSide - (album?.reservedHeight ?: normalBelowCover)).coerceAtLeast(0.dp)
-        val extraCoverToTitle = if (album != null) (remaining * 0.25f).coerceAtMost(4.dp + 10.dp * c) else 0.dp
-        // 与歌词共用外层窗口判定，不能用扣除页内边距后的宽度再次判断断点。无歌词时也居中。
-        val centering = if (!normalLyricsVisible || largePortrait || compact) 1f else c
+        val remaining = (normalPaneHeight - normalSlot - (album?.reservedHeight ?: normalBelowCover)).coerceAtLeast(0.dp)
+        val extraCoverToTitle = if (album != null) (remaining * 0.25f).coerceAtMost(4.dp) else 0.dp
         val roomyLyrics = largePortrait && normalLyricsVisible
-        val adaptivePhoneMiniLyrics = normalLyricsVisible && !compact && !largePortrait && poster == null
-        // 用两个固定端点插值。若用变化中的封面尺寸反算留白，会在高度受限时先下沉再上移。
-        val squareFree = (normalPaneHeight - squareSide - normalBelowCover).coerceAtLeast(0.dp)
-        val circleFree = (normalPaneHeight - circleSide - normalBelowCover).coerceAtLeast(0.dp)
-        val circleNormalTop = minOf(20.dp, circleFree * 0.30f)
         val normalTop = when {
             poster != null -> (remaining - extraCoverToTitle).coerceAtLeast(0.dp) * 0.55f
             roomyLyrics -> minOf(12.dp, remaining)
-            adaptivePhoneMiniLyrics -> lerp(squareFree, circleNormalTop, c)
-            else -> remaining * (1f - centering * 0.5f)
-        }
-        val circleNormalLyricHeight = previewHeight + circleFree - circleNormalTop
-        val normalLyricHeight = when {
-            roomyLyrics -> (normalPaneHeight - normalSide - normalTop - 20.dp).coerceAtLeast(0.dp)
-            adaptivePhoneMiniLyrics -> lerp(previewHeight, circleNormalLyricHeight, c)
-            else -> previewHeight
+            normalLyricsVisible && !compact -> remaining
+            else -> remaining / 2
         }
         val immersiveTop = immersivePaneHeight * 0.04f
         val immersiveTimeHeight = 26.dp
         val timeHeight = immersiveTimeHeight * t
         val topSpace = if (lyricsInCover) lerp(normalTop, immersiveTop, t)
-            else ((maxHeight - side - timeHeight) / 2f).coerceAtLeast(0.dp)
+            else ((maxHeight - slot - timeHeight) / 2f).coerceAtLeast(0.dp)
         val immersiveLyricHeight = (immersivePaneHeight - immersiveTop - floatingSide - immersiveTimeHeight - 24.dp).coerceAtLeast(0.dp)
-        val previewSlot = if (normalLyricsVisible) normalLyricHeight else 0.dp
+        val previewSlot = when {
+            roomyLyrics -> (normalPaneHeight - normalSlot - normalTop - 20.dp).coerceAtLeast(0.dp)
+            normalLyricsVisible -> previewHeight
+            else -> 0.dp
+        }
         val lyricHeight = lerp(previewSlot, immersiveLyricHeight, t)
         // 在屏幕坐标中定位当前句。海报直接在最终焦点淡入，预览提前靠近终点，退回时原路返回。
         val focusShift = if (portraitSpace != null && t > 0f && t < 1f) {
-            val from = portraitSpace.normalOrigin + normalTop + normalSide + previewSlot / 2
+            val from = portraitSpace.normalOrigin + normalTop + normalSlot + previewSlot / 2
             val to = immersiveTop + floatingSide + immersiveTimeHeight + immersiveLyricHeight / 2
             (to - from) * (1f - t) * (if (normalLyricsVisible) t else 1f)
         } else 0.dp
@@ -2260,7 +2243,7 @@ private fun PlayerCoverPage(
                     modifier = preview
                         .then(
                             when {
-                                !previewMode || roomyLyrics || (c > 0.5f && normalLyricHeight > previewHeight + 12.dp) -> Modifier.lyricViewportFade()
+                                !previewMode || roomyLyrics -> Modifier.lyricViewportFade()
                                 !compact -> Modifier.lyricViewportFade(0.14f)
                                 else -> Modifier
                             },
@@ -2286,10 +2269,10 @@ private fun PlayerCoverPage(
         if (targetLandscape != null) {
             Box(Modifier.fillMaxSize()) {
                 Column(
-                    Modifier.offset(x = targetLandscape.coverXDp.dp, y = targetLandscape.coverYDp.dp).width(side),
+                    Modifier.offset(x = targetLandscape.coverXDp.dp, y = targetLandscape.coverYDp.dp).width(slot),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.size(side), contentAlignment = Alignment.Center) { artwork(18) }
+                    Box(Modifier.size(slot), contentAlignment = Alignment.Center) { artwork(18) }
                     ImmersiveTrackTime(position, state.durationMs,
                         Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
                 }
@@ -2300,7 +2283,9 @@ private fun PlayerCoverPage(
         } else {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(topSpace))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(slot), contentAlignment = Alignment.Center) {
+                    val shrink = if (album == null) 0.08f else 0.04f
+                    val side = slot - normalSlot * (shrink * roundness.value * (1f - t))
                     Box(Modifier.size(side), contentAlignment = Alignment.Center) {
                         artwork(if (album != null) playerCoverRadius(side) else 18)
                     }
