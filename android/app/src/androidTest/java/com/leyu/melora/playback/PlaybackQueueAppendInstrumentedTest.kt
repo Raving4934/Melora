@@ -680,6 +680,28 @@ class PlaybackQueueAppendInstrumentedTest {
         }
     }
 
+    @Test fun nextRequestFollowsColdRestoreAndAppendInOneMainThreadTurn() = withPlayer(empty = true, listen = true) { player, controller ->
+        writeQueueSnapshot(listOf(track("a"), track("b")), index = 0, positionMs = 12_000L)
+        main {
+            PlaybackController.addToQueue(testContext, listOf(track("c")))
+            PlaybackController.addToQueueNext(testContext, track("c"))
+        }
+        val expected = listOf("a", "c", "b")
+        await { uids(player) == expected && uids(controller) == expected && PlaybackController.state.value.message == "已设为下一首播放" }
+        main {
+            assertFalse(player.playWhenReady)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            PlaybackController.addToQueueNext(testContext, track("d"))
+            PlaybackController.clearQueue()
+        }
+        await { player.mediaItemCount == 0 && controller.mediaItemCount == 0 }
+        instrumentation.waitForIdleSync()
+        main {
+            assertEquals(0, player.mediaItemCount)
+            assertFalse(prefs.contains("queue"))
+        }
+    }
+
     @Test fun nextRequestInEmptyQueueDoesNotAutoplayOrReportSuccessWhenDisconnected() = withPlayer(empty = true) { player, _ ->
         main {
             repeat(2) { PlaybackController.addToQueueNext(testContext, track("new")) }
@@ -715,6 +737,7 @@ class PlaybackQueueAppendInstrumentedTest {
             }
             await { PlaybackController.state.value.message == "已设为下一首播放" && controller.nextMediaItemIndex == 1 }
             main {
+                assertEquals(1, prefs.getInt(PlaybackController.KEY_QUEUE_NEXT, -1))
                 assertTrue("不能靠关闭随机模式绕过下一首语义", controller.shuffleModeEnabled)
                 assertEquals("a", controller.currentMediaItem?.mediaId)
                 assertTrue(controller.currentPosition in 11_800L..12_200L)
@@ -726,39 +749,50 @@ class PlaybackQueueAppendInstrumentedTest {
         } finally { main { MeloraSettings.updateMusicPlayMode(previousMode) } }
     }
 
-    @Test fun coldShuffleRestoresOnlyTheRequestedNextSlotAndConsumesItOnce() = withPlayer { player, controller ->
-        setShuffleFixture(player, controller, current = 0, order = intArrayOf(0, 2, 1, 3))
+    @Test fun coldShuffleRestoresOnlyTheRequestedNextSlotAndConsumesItOnce() = withPlayer(empty = true, listen = true) { player, controller ->
+        val file = silentWav()
+        val tracks = listOf("a", "d", "b", "c").map { track(Uri.fromFile(file).buildUpon().fragment(it).build().toString()) }
+        writeQueueSnapshot(tracks, index = 0, positionMs = 12_000L)
+        prefs.edit().putInt(PlaybackController.KEY_QUEUE_NEXT, 1).commit()
         val observer = object : Player.Listener {
+            var seeded = false
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (!seeded && timeline.windowCount == tracks.size) {
+                    seeded = true
+                    // 固定一个不命中目标的初始顺序，避免随机碰巧选中指定后继。
+                    player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(intArrayOf(0, 2, 1, 3), 7L))
+                    assertEquals(2, player.currentTimeline.getNextWindowIndex(0, Player.REPEAT_MODE_OFF, true))
+                }
                 PlaybackController.onPlaybackTimelineChanged(player, timeline)
             }
         }
         try {
-            main {
-                player.addListener(observer)
-                PlaybackController.applyQueueNext(player, "d")
-                assertEquals(1, prefs.getInt(PlaybackController.KEY_QUEUE_NEXT, -1))
-                controller.stop()
-                controller.clearMediaItems()
-                field("lastSavedQueue").set(PlaybackController, null)
-                field("pinnedNext").set(PlaybackController, null)
-            }
-            await { player.mediaItemCount == 0 && controller.mediaItemCount == 0 }
+            main { player.addListener(observer) }
             assertEquals(QueueRestoreResult.Restored, restoreQueue(controller, autoPlay = false))
-            await { player.mediaItemCount == 4 && player.nextMediaItemIndex == 1 }
+            await { observer.seeded && player.mediaItemCount == 4 }
             main {
-                assertEquals("a", player.currentMediaItem?.mediaId)
-                assertEquals("d", player.getMediaItemAt(player.nextMediaItemIndex).mediaId)
                 assertFalse(player.playWhenReady)
-                player.seekToNextMediaItem()
-                PlaybackController.saveQueue(player = player)
-                assertFalse(prefs.contains(PlaybackController.KEY_QUEUE_NEXT))
+                controller.shuffleModeEnabled = true
+                controller.prepare()
             }
+            await { controller.playbackState == Player.STATE_READY && player.shuffleModeEnabled }
+            main {
+                assertEquals(tracks[0].uid, player.currentMediaItem?.mediaId)
+                assertEquals(1, player.nextMediaItemIndex)
+                assertEquals(1, prefs.getInt(PlaybackController.KEY_QUEUE_NEXT, -1))
+                controller.seekTo(59_600L)
+                controller.play()
+            }
+            await { player.currentMediaItemIndex != 0 && player.isPlaying && !prefs.contains(PlaybackController.KEY_QUEUE_NEXT) }
+            main { assertEquals(tracks[1].uid, player.currentMediaItem?.mediaId) }
         } finally {
             main {
                 player.removeListener(observer)
                 PlaybackController.clearPresentationMetadata(player)
+                PlaybackController.clearQueue()
+                TrackRegistry.forget(tracks.map(UiTrack::audioUid))
             }
+            file.delete()
         }
     }
 
@@ -2138,6 +2172,8 @@ class PlaybackQueueAppendInstrumentedTest {
                 (fields.getValue("positionJob").get(PlaybackController) as? Job)?.cancel()
                 fields.getValue("positionJob").set(PlaybackController, null)
                 fields.getValue("controller").set(PlaybackController, controller)
+                fields.getValue("lastSavedQueue").set(PlaybackController, null)
+                fields.getValue("pinnedNext").set(PlaybackController, null)
                 fields.getValue("appContext").set(PlaybackController, testContext.applicationContext)
                 fields.getValue("detailUid").set(PlaybackController, if (empty) "quality128" else "a")
                 fields.getValue("lyricPrefetchUid").set(PlaybackController, null)

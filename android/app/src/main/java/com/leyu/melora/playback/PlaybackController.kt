@@ -183,7 +183,7 @@ object PlaybackController {
     )
     private var lastSavedQueue: SavedQueueSelection? = null
     private var pinnedNext: NextTrackPin? = null
-    private val pendingNextTracks = mutableMapOf<String, Int>()
+    private val pendingNextTracks = mutableMapOf<Any, String>()
     internal val sleepTimer = PlaybackSleepTimer(scope, onStopRequested = ::cancelPendingPlayback)
     private var collectionSource: CollectionQueueSource? = null
     // 当前队列来源标识（卡片播放按钮据此显示播放/暂停）
@@ -1472,35 +1472,35 @@ object PlaybackController {
             showMessage("播放服务尚未就绪，请稍后重试")
             return
         }
-        if (TrackRegistry.get(track.audioUid) == null) TrackRegistry.register(track)
-        pendingNextTracks[track.audioUid] = (pendingNextTracks[track.audioUid] ?: 0) + 1
-        val result = try {
-            player.sendCustomCommand(
-                PlaybackSessionCallback.QueueNext,
-                Bundle().apply { putString(PlaybackSessionCallback.TRACK_UID, track.audioUid) },
+        val uid = track.audioUid
+        if (TrackRegistry.get(uid) == null) TrackRegistry.register(track)
+        val request = Any()
+        pendingNextTracks[request] = uid
+        val from = player.currentMediaItem?.playbackSlotKey()
+        val handler = Handler(player.applicationLooper)
+        fun finish(response: SessionResult?) {
+            if (pendingNextTracks.remove(request) == null || controller !== player) return
+            showMessage(
+                if (response?.resultCode == SessionResult.RESULT_SUCCESS) response.extras.getString(PlaybackSessionCallback.MESSAGE)
+                else "设置下一首失败，请重试",
             )
-        } catch (failure: Exception) {
-            finishQueueNext(track.audioUid)
-            throw failure
+            publish()
         }
-        result.addListener({
-            scope.launch {
-                finishQueueNext(track.audioUid)
-                if (controller !== player) return@launch
-                val response = runCatching { result.get() }.getOrNull()
-                showMessage(
-                    if (response?.resultCode == SessionResult.RESULT_SUCCESS) {
-                        response.extras.getString(PlaybackSessionCallback.MESSAGE)
-                    } else "设置下一首失败，请重试",
-                )
-                publish()
+        // Media3 在本轮主线程消息末尾统一提交播放器操作。自定义指令也排在该次提交之后。
+        handler.post {
+            if (request !in pendingNextTracks) return@post
+            if (controller !== player || player.currentMediaItem?.playbackSlotKey() != from) {
+                pendingNextTracks.remove(request)
+                return@post
             }
-        }, MoreExecutors.directExecutor())
-    }
-
-    private fun finishQueueNext(uid: String) {
-        val pending = pendingNextTracks[uid] ?: return
-        if (pending <= 1) pendingNextTracks.remove(uid) else pendingNextTracks[uid] = pending - 1
+            val result = try {
+                player.sendCustomCommand(PlaybackSessionCallback.QueueNext, Bundle().apply { putString(PlaybackSessionCallback.TRACK_UID, uid) })
+            } catch (error: Exception) {
+                reportPlaybackFailure("设置下一首", error)
+                return@post finish(null)
+            }
+            result.addListener({ finish(runCatching { result.get() }.getOrNull()) }, { handler.post(it) })
+        }
     }
 
     /** 服务退役的条目仍可能存在于控制器刚提交的新队列中。 */
@@ -1509,14 +1509,14 @@ object PlaybackController {
         val protected = controller?.let { player ->
             (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
         }.orEmpty()
-        TrackRegistry.forget(uids.filterNot { it in protected || pendingNextTracks.containsKey(it) })
+        TrackRegistry.forget(uids.filterNot { it in protected || pendingNextTracks.containsValue(it) })
     }
 
     /** 只由本应用的会话命令调用；原始队列与随机后继必须在同一个实际播放器上同步修改。 */
     @androidx.annotation.OptIn(UnstableApi::class)
     internal fun applyQueueNext(player: ExoPlayer, uid: String): String? {
         if (TrackRegistry.get(uid) == null) return null
-        // 冷恢复也在服务端同步完成，避免custom command越过控制器尚未提交的setMediaItems。
+        // 控制器没有装载过队列时，在实际播放器上同步恢复，避免再发一批异步指令。
         restoreQueue(player, autoPlay = false)
         if (player.currentMediaItem?.mediaId == uid) return "歌曲已在当前播放位置"
         val target = nextTrackQueueTarget(
@@ -1813,6 +1813,7 @@ object PlaybackController {
 
     /** 主动清空才删除持久化队列；不能与通知退出共用删除路径。 */
     fun clearQueue() {
+        pendingNextTracks.clear()
         cancelSleepTimer()
         localQueueCheck?.cancel()
         localQueueCheck = null
@@ -1859,6 +1860,7 @@ object PlaybackController {
     }
 
     private fun releaseController() {
+        pendingNextTracks.clear()
         cancelSleepTimer()
         val previousController = controller
         val previousFuture = controllerFuture
