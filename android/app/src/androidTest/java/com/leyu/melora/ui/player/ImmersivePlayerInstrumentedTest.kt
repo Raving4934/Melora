@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -92,8 +95,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ImmersivePlayerInstrumentedTest {
     @get:Rule val compose = createComposeRule()
-
-
+    private val portrait = DpSize(360.dp, 640.dp)
 
     private fun textLayout(text: String, substring: Boolean = false): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
@@ -108,7 +110,6 @@ class ImmersivePlayerInstrumentedTest {
         motionEnabled: Boolean = false,
         compact: Boolean = false,
         viewport: DpSize? = null,
-        forcePortrait: Boolean = false,
         observeCoverStyle: Boolean = false,
         artworkStyle: PlayerCoverStyle = PlayerCoverStyle.Default,
         artworkUrl: String? = null,
@@ -131,8 +132,7 @@ class ImmersivePlayerInstrumentedTest {
             if (!simulateSystemBars) {
                 SystemBarsAppearance(darkStatusIcons = false, forceHideStatusBar = immersive.value)
             }
-            val density = if (simulateSystemBars || viewport != null) Density(1f) else LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides density) {
+            val player: @Composable () -> Unit = {
                 PlayerAppearanceProvider(dark = true) {
                     FullPlayerPageContent(
                         miniLyricsEnabled = MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle().value,
@@ -150,17 +150,13 @@ class ImmersivePlayerInstrumentedTest {
                         coverStyle = coverStyle, artworkRotation = { 0f },
                         detailTarget = null, onDetailChange = {},
                         onPageVisualChanged = {},
-                        modifier = when {
-                            viewport != null -> Modifier.requiredSize(viewport)
-                                .testTag("immersive-test-viewport")
-                            compact -> Modifier.fillMaxWidth().height(340.dp)
-                            // 依赖窄屏三页或竖屏几何的用例显式固定视口，不跟随宿主平板尺寸。
-                            forcePortrait -> Modifier.requiredSize(360.dp, 640.dp)
-                            else -> Modifier.fillMaxSize()
-                        },
+                        modifier = if (compact) Modifier.fillMaxWidth().height(340.dp)
+                            else Modifier.fillMaxSize().testTag("immersive-test-viewport"),
                     )
                 }
             }
+            // 让视口按宿主可用空间缩放，避免把高密度系统栏的像素直接当成 dp。
+            if (viewport == null) player() else DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(viewport), player)
         }
     }
 
@@ -333,7 +329,7 @@ class ImmersivePlayerInstrumentedTest {
 
     @Test
     fun allThreePagesStayReachableAndLeavingCoverClearsTemporaryControls() {
-        showPlayer(forcePortrait = true)
+        showPlayer(viewport = portrait)
         compose.runOnIdle { immersive.value = true }
         compose.onNodeWithTag("player-artwork").performClick()
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
@@ -367,7 +363,7 @@ class ImmersivePlayerInstrumentedTest {
 
     @Test
     fun entryCanReverseMidFlightWithoutReplacingArtworkOrLeavingLayoutOffset() {
-        showPlayer(motionEnabled = true, forcePortrait = true)
+        showPlayer(motionEnabled = true, viewport = portrait)
         // 冻结Compose时钟前先等原生窗口完成首帧布局，否则比较的是两个不同宿主尺寸。
         compose.awaitStable("player-pages")
         compose.awaitStable("player-artwork")
@@ -456,7 +452,7 @@ class ImmersivePlayerInstrumentedTest {
             MeloraSettings.miniLyricsEnabled.value = true
             MeloraSettings.hideStatusBar.value = false
             showPlayer(
-                motionEnabled = true, forcePortrait = true,
+                motionEnabled = true, viewport = portrait,
                 simulateSystemBars = true, playerVisible = playerVisible,
             )
             compose.runOnIdle { dispatchPlayerBars(statusVisible = true) }
@@ -536,6 +532,7 @@ class ImmersivePlayerInstrumentedTest {
         withSimulatedPortraitPlayer {
             val focus = compose.onNodeWithText("慢慢听见海风", useUnmergedTree = true)
             val normal = compose.awaitStable(focus).height
+            val step = with(focus.fetchSemanticsNode().layoutInfo.density) { 6.dp.toPx() }
             compose.mainClock.autoAdvance = false
             for (enter in listOf(true, false)) {
                 val initial = compose.boundsInSameFrame(focus).single().height
@@ -545,7 +542,7 @@ class ImmersivePlayerInstrumentedTest {
                     compose.boundsInSameFrame(focus).single().height
                 }
                 assertTrue("当前句字号突变，进入=$enter，高度=$heights",
-                    heights.zipWithNext().all { (a, b) -> abs(a - b) <= 6f })
+                    heights.zipWithNext().all { (a, b) -> abs(a - b) <= step })
                 compose.mainClock.advanceTimeBy(1_000)
                 val end = compose.boundsInSameFrame(focus).single().height
                 if (enter) assertTrue(end > normal) else assertEquals(normal, end, 1f)
@@ -692,11 +689,11 @@ class ImmersivePlayerInstrumentedTest {
         showPlayer(compact = true)
         compose.runOnIdle { immersive.value = true }
         compose.onNodeWithTag("player-artwork").performClick()
-        for (label in listOf("上一首", "播放", "下一首", "退出沉浸播放")) {
-            compose.onNodeWithContentDescription(label).assertIsDisplayed()
-            assertTrue(compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot.width > 0f)
-        }
-        compose.onNodeWithContentDescription("退出沉浸播放").performTouchInput { click(center) }
+        val buttons = listOf("上一首", "播放", "下一首", "退出沉浸播放")
+            .map { compose.onNodeWithContentDescription(it).assertIsDisplayed() }
+        val bounds = compose.boundsInSameFrame(*buttons.toTypedArray())
+        assertTrue("控制按钮应同时可见，实际位置=$bounds", bounds.none { it.isEmpty })
+        buttons.last().performTouchInput { click(center) }
         compose.runOnIdle { assertFalse(immersive.value) }
     }
 
@@ -723,7 +720,7 @@ class ImmersivePlayerInstrumentedTest {
 
     @Test
     fun portraitImmersionDoesNotComposeTheTitleWatermark() {
-        showPlayer(forcePortrait = true)
+        showPlayer(viewport = portrait)
         compose.runOnIdle { immersive.value = true }
         compose.onNodeWithTag("immersive-title-watermark").assertDoesNotExist()
     }
@@ -807,7 +804,7 @@ class ImmersivePlayerInstrumentedTest {
             assertEquals(normal.center.y, restored.center.y, 2f)
             assertEquals(normal.width, restored.width, 2f)
             assertEquals(normalArtworkId, cover.fetchSemanticsNode().id)
-            compose.onNodeWithTag("player-transport").assertIsDisplayed()
+            compose.awaitStable("player-transport")
             tab.assertIsSelected()
         } finally {
             compose.mainClock.autoAdvance = true
@@ -984,7 +981,7 @@ class ImmersivePlayerInstrumentedTest {
         try {
             MeloraAppearance.isEInk = false
             MeloraSettings.playerLyrics.value = original.copy(isWordLiftEnabled = true)
-            showPlayer(forcePortrait = true, linesOverride = lines, motionEnabled = true)
+            showPlayer(viewport = portrait, linesOverride = lines, motionEnabled = true)
             compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
             compose.onNodeWithContentDescription("展开歌词设置").performClick()
             val lift = compose.onNodeWithContentDescription("逐字微浮起").performScrollTo()
@@ -1017,7 +1014,7 @@ class ImmersivePlayerInstrumentedTest {
         val original = MeloraSettings.showDesktopLyrics.value
         try {
             MeloraSettings.showDesktopLyrics.value = false
-            showPlayer(forcePortrait = true)
+            showPlayer(viewport = portrait)
             compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
             val before = compose.onNodeWithTag("player-pages").fetchSemanticsNode().boundsInRoot
             val ink = DarkPlayerColors.textPrimary
@@ -1041,7 +1038,7 @@ class ImmersivePlayerInstrumentedTest {
         val visible = mutableStateOf(true)
         try {
             MeloraSettings.updatePlayerLyrics(LyricsUiConfig(22f, true, true, true))
-            showPlayer(forcePortrait = true, playerVisible = visible)
+            showPlayer(viewport = portrait, playerVisible = visible)
             compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
             compose.onNodeWithContentDescription("展开歌词设置").performClick()
             compose.onNodeWithContentDescription("增大字号，当前22sp").performScrollTo().performClick()
@@ -1058,7 +1055,7 @@ class ImmersivePlayerInstrumentedTest {
     }
 
     @Test fun lyricSourceMenuKeepsTheExistingPageGeometryAndCannotWriteAnOnlineTrack() {
-        showPlayer(forcePortrait = true)
+        showPlayer(viewport = portrait)
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
         val before = compose.onNodeWithTag("player-pages").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithContentDescription("展开歌词设置").performClick()
@@ -1146,7 +1143,7 @@ class ImmersivePlayerInstrumentedTest {
 
     @Test fun backgroundWordEnrichmentDoesNotRecreateTheLyricsViewport() {
         val lines = mutableStateOf(listOf(LyricLine(0, "慢慢听见海风"), LyricLine(5000, "灯火落在远方")))
-        showPlayer(forcePortrait = true, linesOverride = lines)
+        showPlayer(viewport = portrait, linesOverride = lines)
         compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
         val before = compose.onNodeWithTag("player-full-lyrics").fetchSemanticsNode()
         compose.runOnIdle {

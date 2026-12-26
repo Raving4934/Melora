@@ -6,29 +6,24 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -141,26 +136,19 @@ class PhoneLandscapePlayerInstrumentedTest {
         MeloraSettings.playerCoverStyle.value = PlayerCoverStyle.Default
         if (simulateHiddenBars) MeloraSettings.hideStatusBar.value = true
         compose.setContent {
-            val density = if (viewport != null && landscape) Density(1f) else LocalDensity.current
             val configuration = LocalConfiguration.current
             val uiConfiguration = if (carMode) Configuration(configuration).apply {
                 uiMode = (uiMode and Configuration.UI_MODE_TYPE_MASK.inv()) or Configuration.UI_MODE_TYPE_CAR
             } else configuration
-            CompositionLocalProvider(LocalDensity provides density, LocalConfiguration provides uiConfiguration) {
-                MeloraTheme {
-                    SongListStateProvider {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val player: @Composable () -> Unit = {
+                CompositionLocalProvider(LocalConfiguration provides uiConfiguration) {
+                    MeloraTheme {
+                        SongListStateProvider {
                             back = rememberPlayerSheetBackState()
-                            val playerModifier = when {
-                                viewport == null -> Modifier.fillMaxSize()
-                                landscape -> Modifier.requiredSize(viewport.width, viewport.height)
-                                    .consumeWindowInsets(WindowInsets.safeDrawing)
-                                // 竖屏直接缩短局部视口，按真实密度换算系统栏内距。
-                                else -> Modifier.size(viewport.width, viewport.height)
-                            }
+                            val modifier = Modifier.fillMaxSize()
                             ContinuousPlayerSheet(
                                 playback = rememberUpdatedState(state),
-                                modifier = playerModifier,
+                                modifier = if (landscape && viewport != null) modifier.consumeWindowInsets(WindowInsets.safeDrawing) else modifier,
                                 backState = back,
                                 onSeek = { seeks += it },
                                 onNext = { nextClicks++ },
@@ -169,6 +157,7 @@ class PhoneLandscapePlayerInstrumentedTest {
                     }
                 }
             }
+            if (viewport == null) player() else DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(viewport), player)
         }
         val mini = compose.onNodeWithTag("player-mini-track")
         compose.awaitStable(mini)
@@ -398,7 +387,8 @@ class PhoneLandscapePlayerInstrumentedTest {
     @Test
     fun narrowLandscapeKeepsTheTitleAndAllSecondaryControlsReachable() {
         showPlayer(viewport = DpSize(440.dp, 320.dp), carMode = true)
-        val title = playerTitle(tracks.first().title).assertIsDisplayed()
+        val title = playerTitle(tracks.first().title)
+        compose.awaitStable(title)
         val (titleBounds, artworkBounds) = compose.boundsInSameFrame(title, compose.onNodeWithTag("player-artwork"))
         assertTrue("窄栏歌名应和封面纵向分布", titleBounds.bottom <= artworkBounds.top)
         val actions = listOf("循环模式", "定时与播放设置", "音效设置", "播放队列", "更多操作")
@@ -482,6 +472,7 @@ class PhoneLandscapePlayerInstrumentedTest {
             throw AssertionError("竖屏封面未稳定显示\n$tree", failure)
         }
         val headingTag = hasTestTag("player-heading")
+        compose.awaitStable(compose.onNode(headingTag))
         val (heading, title, cover, transport) = compose.boundsInSameFrame(
             compose.onNode(headingTag).assertIsDisplayed(),
             compose.onNode(hasText(tracks.first().title) and hasAnyAncestor(headingTag)).assertIsDisplayed(),
