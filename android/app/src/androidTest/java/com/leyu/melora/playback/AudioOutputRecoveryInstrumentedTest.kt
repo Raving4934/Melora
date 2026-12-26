@@ -368,7 +368,7 @@ class AudioOutputRecoveryInstrumentedTest {
                 MeloraSettings.autoSwitchSource.value = originalSwitch
                 controller.release()
                 session.release()
-                tracks.forEach { TrackRegistry.clearResolved(it.uid) }
+                TrackRegistry.forget(tracks.map(UiTrack::audioUid))
                 SourceResolver.clearCache()
             }
         }
@@ -381,7 +381,7 @@ class AudioOutputRecoveryInstrumentedTest {
             val upstream = ByteArrayDataSource(byteArrayOf(0))
             object : DataSource by upstream {
                 override fun open(dataSpec: DataSpec): Long {
-                    resourceId?.let { TrackRegistry.notifyResolved(uid, "128k", it) }
+                    resourceId?.let { TrackRegistry.slot(uid, dataSpec.uri)?.publish(TrackRegistry.Resolution("128k", it)) }
                     return upstream.open(dataSpec)
                 }
             }
@@ -391,7 +391,7 @@ class AudioOutputRecoveryInstrumentedTest {
             arrayOf<Extractor>(DeclaredTrackExtractor(durationMs, sampleDurationMs, textOnly))
         }
         return ProgressiveMediaSource.Factory(dataSources, extractors).createMediaSource(
-            MediaItem.Builder().setMediaId(uid).setUri("fixture://output/$uid").build(),
+            MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid)).build(),
         )
     }
 

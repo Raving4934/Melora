@@ -620,12 +620,11 @@ object PlaybackController {
 
     private fun observeRebuffering(player: Player) {
         val currentItem = player.currentMediaItem
-        val uid = currentItem?.mediaId
         val resolution = currentItem?.let { TrackRegistry.resolved(it.mediaId, it.localConfiguration?.uri) }
         val networkResource = resolution?.fromCompleteCache != true &&
             resolution?.resourceId?.let { it.startsWith("lx:") } == true
         val wantsPlayback = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-        when (rebufferRecovery.update(uid, player.isPlaying, wantsPlayback,
+        when (rebufferRecovery.update(currentItem?.localConfiguration?.uri?.toString(), player.isPlaying, wantsPlayback,
             player.playbackState == Player.STATE_BUFFERING, networkResource,
             MeloraSettings.autoSwitchSource.value && player.isCurrentMediaItemSeekable, SystemClock.elapsedRealtime())) {
             RebufferRecovery.Action.NONE -> Unit
@@ -654,7 +653,7 @@ object PlaybackController {
                         if (generation != recoveryGeneration || controller !== player ||
                             !MeloraSettings.autoSwitchSource.value || !player.isCurrentMediaItemSeekable ||
                             NetworkState.playQuality(context) != preference ||
-                            TrackRegistry.resolved(item.mediaId)?.resourceId != previousResource) return@launch
+                            TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri)?.resourceId != previousResource) return@launch
                         if (restartBufferedMediaItem(player, window) {
                             SourceResolver.selectForRebuffer(song, preference, alternative, resolverGeneration)
                         }) {
@@ -788,21 +787,22 @@ object PlaybackController {
     }
 
     /** READY只能证明准备完成；真正持续输出后才清除连续失败，避免静音章节耗尽整个队列。 */
-    internal fun onAudioOutputProgress(uid: String) {
-        if (controller?.currentMediaItem?.mediaId == uid) consecutiveErrors = 0
+    internal fun onAudioOutputProgress(slot: PlaybackSlotKey) {
+        if (controller?.currentMediaItem?.playbackSlotKey() == slot) consecutiveErrors = 0
     }
 
     private fun handlePlayerError(error: PlaybackException) {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
         val expectedUid = item.mediaId
+        val expectedSlot = item.playbackSlotKey()
         val itemUri = item.localConfiguration?.uri
         val resolution = TrackRegistry.resolved(expectedUid, itemUri)
         val stall = error.cause as? AudioOutputProbe.Failure
-        if (stall != null && (stall.uid != expectedUid || stall.itemIndex != player.currentMediaItemIndex ||
+        if (stall != null && (stall.slot != expectedSlot || stall.itemIndex != player.currentMediaItemIndex ||
                 player.playbackState != Player.STATE_IDLE || player.playerError?.timestampMs != error.timestampMs)) return
         val preview = error.cause as? AudioOutputMonitor.PreviewFailure
-        if (preview != null && (preview.uid != expectedUid || preview.itemIndex != player.currentMediaItemIndex ||
+        if (preview != null && (preview.slot != expectedSlot || preview.itemIndex != player.currentMediaItemIndex ||
                 resolution?.resourceId != preview.resourceId ||
                 player.playbackState != Player.STATE_IDLE || player.playerError?.timestampMs != error.timestampMs)) return
         val resumeAt = stall?.takeIf { it.recoveryGeneration == recoveryGeneration }?.resumePositionMs
@@ -811,9 +811,7 @@ object PlaybackController {
         val expectedIndex = player.currentMediaItemIndex
         fun isCurrent(): Boolean =
             controller === player && generation == recoveryGeneration &&
-                player.currentMediaItemIndex == expectedIndex && player.currentMediaItem?.let {
-                    it.mediaId == expectedUid && it.localConfiguration?.uri == itemUri
-                } == true
+                player.currentMediaItemIndex == expectedIndex && player.currentMediaItem?.playbackSlotKey() == expectedSlot
         fun stop(message: String) {
             player.pause()
             showMessage(message, Kind.Failure)
@@ -856,19 +854,19 @@ object PlaybackController {
             val track = failedTrack ?: _state.value.current?.takeIf { it.audioUid == expectedUid } ?: return@launch
             val resourceId = resolution?.resourceId
             if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
-                val entry = TrackRegistry.entry(track.audioUid)
-                if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || uri == null || itemUri == null || entry == null ||
+                val slot = TrackRegistry.slot(track.audioUid, itemUri)
+                if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || uri == null || slot == null ||
                     !errorRecovery.allowLocalRetry(uri, SystemClock.elapsedRealtime())
                 ) return@launch stop("本地文件无法播放，请检查文件和下载目录权限")
-                entry.rejectLocalUri(itemUri.toString(), uri)
-                TrackRegistry.clearResolved(track.audioUid, entry)
+                slot.rejectLocalUri(uri)
+                slot.publish(null)
                 return@launch prepare("本地文件无法播放，正在尝试其它可用资源…")
             }
             val failedResource = resourceId?.also(SourceResolver::rejectResource)
             if (failedResource != null && errorRecovery.allowNetworkRetry(
                     failedResource, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
                 )) {
-                TrackRegistry.clearResolved(track.audioUid)
+                TrackRegistry.slot(track.audioUid, itemUri)?.publish(null)
                 return@launch prepare(if (error.errorCode == ERROR_CODE_AUDIO_PREVIEW) "当前音源只有试听片段，正在尝试其它可用资源…"
                     else "播放链接失效，正在尝试其它可用资源…")
             }
@@ -1535,24 +1533,28 @@ object PlaybackController {
             queuePrefs()?.let { pruneSavedLocalQueue(it, deleted) }
             lastSavedQueue = null
             val player = controller ?: return@launch
-            val current = player.currentMediaItem?.let(TrackRegistry::get)
-            val restartOnline = current != null && current.downloadUri == null && current.source != LocalSong.SOURCE &&
-                localResourceUri(current) in deleted.uris
+            val currentItem = player.currentMediaItem
+            val current = currentItem?.let(TrackRegistry::get)
+            val restartOnline = currentItem != null && current != null &&
+                current.downloadUri == null && current.source != LocalSong.SOURCE &&
+                TrackRegistry.resolved(currentItem.mediaId, currentItem.localConfiguration?.uri)?.localUri in deleted.uris
             if (current?.let(deleted::matches) == true || restartOnline) interruptRecovery()
             editingQueue = true
             try {
                 // 只清本地解析结果，不清其它歌曲的网络地址缓存。
                 for (index in 0 until player.mediaItemCount) {
-                    val uid = player.getMediaItemAt(index).mediaId
-                    val resolution = TrackRegistry.resolved(uid)
-                    if (resolution?.localFile?.id in deleted.ids || resolution?.localFile?.uri in deleted.uris ||
-                        resolution?.downloadUri in deleted.uris) TrackRegistry.clearResolved(uid)
+                    val item = player.getMediaItemAt(index)
+                    val slot = TrackRegistry.slot(item.mediaId, item.localConfiguration?.uri) ?: continue
+                    val resolution = slot.resolution
+                    if (resolution?.localFile?.id in deleted.ids || resolution?.localUri in deleted.uris) {
+                        slot.publish(null)
+                    }
                 }
                 player.removeDeletedLocalItems(deleted)
                 if (player.mediaItemCount == 0) {
                     currentQueueId = null
                     _lyric.value = null
-                } else if (restartOnline && player.currentMediaItem?.mediaId == current.audioUid) {
+                } else if (restartOnline && player.currentMediaItem?.playbackSlotKey() == currentItem.playbackSlotKey()) {
                     val position = player.currentPosition.coerceAtLeast(0L)
                     val index = player.currentMediaItemIndex
                     player.stop()
@@ -1586,7 +1588,6 @@ object PlaybackController {
                 player.currentPosition.coerceIn(0L, last)
             } else null
             TrackRegistry.register(updated)
-            TrackRegistry.clearResolved(track.audioUid)
             player.replaceMediaItem(index, buildItem(updated))
             if (position != null) player.seekTo(index, position)
             changed = true
@@ -1601,40 +1602,49 @@ object PlaybackController {
             runPlaybackMaintenance("检查本地队列") {
                 delay(250)
                 val player = controller
-                val tracks = if (player != null && player.mediaItemCount > 0) {
+                val resources = if (player != null && player.mediaItemCount > 0) {
                     editingQueue = true
                     val changed = try { refreshCueClips(player) } finally { editingQueue = false }
                     if (changed) {
                         saveQueue(force = true)
                         publish(resetPosition = true)
                     }
-                    (0 until player.mediaItemCount).mapNotNull { TrackRegistry.get(player.getMediaItemAt(it)) }
+                    (0 until player.mediaItemCount).mapNotNull { index ->
+                        val item = player.getMediaItemAt(index)
+                        TrackRegistry.get(item)?.let { track ->
+                            localQueueResource(track, TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri))
+                        }
+                    }
                 } else {
                     val prefs = context.getSharedPreferences(PREFS_QUEUE, Context.MODE_PRIVATE)
                     val array = savedQueueArray(prefs.all[KEY_QUEUE]) ?: JSONArray()
-                    (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::trackFromJson) }
+                    (0 until array.length()).mapNotNull {
+                        array.optJSONObject(it)?.let(::trackFromJson)?.let { track -> localQueueResource(track) }
+                    }
                 }
-                val resources = tracks.mapNotNull { track -> localResourceUri(track)?.let { track to it } }
                 if (resources.isEmpty()) return@launch
                 val missing = withContext(Dispatchers.IO) {
-                    resources.distinctBy { it.second }.filter { (owner, uri) ->
+                    resources.distinctBy(LocalQueueResource::uri).filter { (_, uri, folder) ->
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        val folder = owner.raw?.optString("localFolder")?.takeIf(String::isNotBlank)
-                            ?: TrackRegistry.resolved(owner.audioUid)?.localFile?.folder
                         localFilePresence(context.applicationContext, uri, folder) == LocalFilePresence.Missing
-                    }.mapTo(hashSetOf()) { it.second }
+                    }.mapTo(hashSetOf(), LocalQueueResource::uri)
                 }
                 if (missing.isNotEmpty()) {
-                    val ids = resources.filter { it.second in missing && it.first.source == LocalSong.SOURCE }
-                        .mapTo(hashSetOf()) { it.first.uid.removePrefix("${LocalSong.SOURCE}_") }
+                    val ids = resources.filter { it.uri in missing && it.track.source == LocalSong.SOURCE }
+                        .mapTo(hashSetOf()) { it.track.uid.removePrefix("${LocalSong.SOURCE}_") }
                     onLocalFilesDeleted(context, ids, missing).join()
                 }
             }
         }.also { localQueueCheck = it }
     }
 
-    private fun localResourceUri(track: UiTrack): String? =
-        track.downloadUri ?: TrackRegistry.resolved(track.audioUid)?.localUri ?: track.explicitLocalResourceUri()
+    private data class LocalQueueResource(val track: UiTrack, val uri: String, val folder: String?)
+
+    private fun localQueueResource(track: UiTrack, resolution: TrackRegistry.Resolution? = null): LocalQueueResource? {
+        val uri = track.downloadUri ?: resolution?.localUri ?: track.explicitLocalResourceUri() ?: return null
+        val folder = track.raw?.optString("localFolder")?.takeIf(String::isNotBlank) ?: resolution?.localFile?.folder
+        return LocalQueueResource(track, uri, folder)
+    }
 
     fun removeFromQueue(index: Int) {
         controller?.let { player ->
@@ -1649,7 +1659,7 @@ object PlaybackController {
     /** 各播放入口都可接管冷启动恢复出的未准备队列，不依赖是否曾按过播放键。 */
     private fun Player.prepareAndPlay() {
         if (playerError != null) currentMediaItem?.let { item ->
-            item.localConfiguration?.uri?.let { TrackRegistry.entry(item.mediaId)?.resetLocalFailures(it.toString()) }
+            TrackRegistry.slot(item.mediaId, item.localConfiguration?.uri)?.resetLocalFailures()
         }
         if (playbackState == Player.STATE_IDLE) prepare()
         play()

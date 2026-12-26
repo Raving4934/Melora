@@ -55,7 +55,7 @@ class PlaybackService : MediaSessionService() {
     private var bluetoothCodecWatch: java.io.Closeable? = null
     private var usbExclusiveWatch: java.io.Closeable? = null
     private var audioOutputMonitor: AudioOutputMonitor? = null
-    private var registeredQueue = emptySet<String>()
+    private var registeredQueue = emptySet<PlaybackSlotKey>()
     private lateinit var bluetoothOutput: StateFlow<Boolean>
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val notificationId = notificationIds.incrementAndGet()
@@ -173,9 +173,9 @@ class PlaybackService : MediaSessionService() {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (playlistChanged) {
                     playlistChanged = false
-                    val current = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
-                    PlaybackController.forgetRetiredTracks(registeredQueue - current)
-                    registeredQueue = current
+                    updateRegisteredQueue((0 until player.mediaItemCount).mapTo(hashSetOf()) {
+                        player.getMediaItemAt(it).playbackSlotKey()
+                    })
                 }
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) refreshCustomLayout()
                 if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) refreshNotificationMetadata()
@@ -199,6 +199,17 @@ class PlaybackService : MediaSessionService() {
             ) { _, _, _, _, _ -> Unit }.collect { refreshNotificationMetadata() }
         }
         refreshCustomLayout()
+    }
+
+    private fun updateRegisteredQueue(current: Set<PlaybackSlotKey>) {
+        val retired = registeredQueue - current
+        if (retired.isNotEmpty()) {
+            TrackRegistry.forgetSlots(retired)
+            val liveUids = current.mapTo(hashSetOf(), PlaybackSlotKey::uid)
+            val retiredUids = retired.mapNotNullTo(hashSetOf()) { it.uid.takeUnless(liveUids::contains) }
+            PlaybackController.forgetRetiredTracks(retiredUids)
+        }
+        registeredQueue = current
     }
 
     private fun refreshNotificationMetadata(currentOnly: Boolean = false) {
@@ -318,8 +329,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession = null
         AudioOutputSignal.reset()
         AudioCacheStore.protectPlayingResource(null)
-        PlaybackController.forgetRetiredTracks(registeredQueue)
-        registeredQueue = emptySet()
+        updateRegisteredQueue(emptySet())
     }
 
     companion object {

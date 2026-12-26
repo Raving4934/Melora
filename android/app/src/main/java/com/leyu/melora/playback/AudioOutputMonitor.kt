@@ -30,7 +30,7 @@ internal class AudioOutputProbe {
     )
     class Failure(
         val snapshot: Snapshot,
-        val uid: String,
+        val slot: PlaybackSlotKey,
         val itemIndex: Int,
         val resumePositionMs: Long,
         val recoveryGeneration: Long,
@@ -78,7 +78,7 @@ internal class AudioOutputMonitor(
     private val probe: AudioOutputProbe,
     private val watchdog: AudioOutputWatchdog = AudioOutputWatchdog(),
 ) : Player.Listener, AnalyticsListener {
-    class PreviewFailure(val uid: String, val itemIndex: Int, val resourceId: String) :
+    class PreviewFailure(val slot: PlaybackSlotKey, val itemIndex: Int, val resourceId: String) :
         IllegalStateException("Audio is much shorter than the catalog recording") {
         @Volatile var cancelled = false
     }
@@ -119,7 +119,7 @@ internal class AudioOutputMonitor(
         val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return
         if (song.source == LocalSong.SOURCE || !isPreviewDuration(song.intervalSeconds, player.duration)) return
 
-        val failure = PreviewFailure(uid, player.currentMediaItemIndex, resource)
+        val failure = PreviewFailure(item.playbackSlotKey(), player.currentMediaItemIndex, resource)
         pendingPreview = failure
         Log.w(TAG, "preview uid=${playbackDiagnosticId(uid)} expectedSeconds=${song.intervalSeconds} durationMs=${player.duration}")
         // 在播放线程结束旧资源，让控制器从 IDLE 使用同一套错误恢复。
@@ -155,7 +155,7 @@ internal class AudioOutputMonitor(
         previousOutput = output
         val uid = item?.mediaId
         if (!watchdog.update(AudioOutputWatchdog.Observation(
-                uid = uid,
+                uid = item?.playbackSlotKey()?.uri,
                 positionMs = player.currentPosition,
                 durationMs = player.duration,
                 playing = player.isPlaying,
@@ -167,13 +167,13 @@ internal class AudioOutputMonitor(
         }
         val counters = player.audioDecoderCounters
         counters?.ensureUpdated()
-        val resolution = TrackRegistry.resolved(uid)
+        val resolution = TrackRegistry.resolved(uid, item.localConfiguration?.uri)
         Log.e(TAG, "output stalled uid=${playbackDiagnosticId(uid)} position=${player.currentPosition} resume=${watchdog.resumePositionMs} " +
             "resource=${playbackDiagnosticId(resolution?.resourceId)} cache=${resolution?.fromCompleteCache} " +
             "generation=${output.generation} writtenBytes=${output.writtenBytes} playedFrames=${output.playedFrames} " +
             "input=${counters?.queuedInputBufferCount} output=${counters?.renderedOutputBufferCount} " +
             formatDescription(player.audioFormat))
-        val failure = AudioOutputProbe.Failure(output, uid, player.currentMediaItemIndex,
+        val failure = AudioOutputProbe.Failure(output, item.playbackSlotKey(), player.currentMediaItemIndex,
             watchdog.resumePositionMs, PlaybackController.recoveryGeneration)
         pendingFailure = failure
         player.createMessage(probe.renderer).setType(AudioOutputProbe.CHECK_OUTPUT).setPayload(failure).send()
@@ -189,12 +189,11 @@ internal class AudioOutputMonitor(
             playbackGeneration = output.generation
             healthySinceMs = null
             // 固定到这个输出代次；尚未播完的旧缓冲不能替后来重开的地址确认。
-            pendingPlayback = TrackRegistry.resolved(item.mediaId)?.networkPlayback
-                ?.takeIf { it.itemUri == item.localConfiguration?.uri }
+            pendingPlayback = TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri)?.networkPlayback
         }
         val since = healthySinceMs ?: nowMs.also { healthySinceMs = it }
         if (nowMs - since < STABLE_OUTPUT_MS) return
-        PlaybackController.onAudioOutputProgress(item.mediaId)
+        PlaybackController.onAudioOutputProgress(item.playbackSlotKey())
 
         val playback = pendingPlayback ?: return
         val firstByteMs = playback.firstNetworkByteMs ?: return
@@ -202,7 +201,7 @@ internal class AudioOutputMonitor(
         if (nowMs - firstByteMs < STABLE_OUTPUT_MS) return
         pendingPlayback = null
         if (playbackGeneration == output.generation && isCurrentPeriod(output) &&
-            playback.itemUri == item.localConfiguration?.uri && TrackRegistry.resolved(item.mediaId)?.networkPlayback === playback
+            TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri)?.networkPlayback === playback
         ) playback.confirmation.confirm()
     }
 

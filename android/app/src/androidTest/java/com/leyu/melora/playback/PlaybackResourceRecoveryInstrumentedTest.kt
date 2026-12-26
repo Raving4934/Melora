@@ -150,7 +150,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     assertEquals(1, player.mediaItemCount)
                     assertTrue(player.currentPosition >= 7_000)
                     assertEquals(downloadedUri, TrackRegistry.resolved(uid, itemUri)?.localUri)
-                    assertEquals(setOf(local.uri), TrackRegistry.entry(uid)?.excludedLocalUris(itemUri.toString()))
+                    assertEquals(setOf(local.uri), TrackRegistry.slot(uid, itemUri)?.excludedLocalUris)
                 }
                 assertEquals(saved, DownloadCenter.saved(uid))
                 assertEquals(local, LocalMediaStore.find(local.id))
@@ -235,7 +235,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     PlaybackController.playTrack(app, saved)
                 }
                 await { player.currentMediaItem?.mediaId == saved.uid && player.isPlaying }
-                assertEquals("localmedia", TrackRegistry.resolved(saved.uid)?.resourceId)
+                assertEquals("localmedia", main { TrackRegistry.resolved(saved.uid, player.currentMediaItem?.localConfiguration?.uri)?.resourceId })
                 val scriptDir = File(directory, LxScriptStore.DIRECTORY)
                 for (enabled in listOf(false, true)) {
                     if (enabled) {
@@ -522,7 +522,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 player.repeatMode = repeatMode
                 val queue = if (includeSuccessor) listOf(track.uid, "next") else listOf(track.uid)
                 player.setMediaSources(queue.map { id ->
-                    val uri = if (resolveLocalFiles) TrackRegistry.songUri(id) else Uri.parse("fixture://audio/$id")
+                    val uri = TrackRegistry.songUri(id)
                     factory.createMediaSource(MediaItem.Builder().setMediaId(id).setUri(uri).build())
                 })
             }
@@ -537,7 +537,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 MeloraSettings.autoSwitchSource.value = originalSwitch
                 monitor.close()
                 controller.release(); session.release(); player.release()
-                TrackRegistry.clearResolved(track.uid)
+                TrackRegistry.forget(listOf(track.uid, "next"))
                 SourceResolver.clearCache()
             }
         }
@@ -582,10 +582,10 @@ class PlaybackResourceRecoveryInstrumentedTest {
                     val resource = if (repeatResource) "same" else attempt.toString()
                     val cachedClip = preview && !SourceResolver.isRejected(previewId)
                     wav = if (cachedClip) previewWav else fullWav
-                    TrackRegistry.notifyResolved(uid, "320k", when {
-                        cachedClip -> previewId
-                        else -> "lx:fixture:$resource"
-                    }, fromCompleteCache = cachedClip)
+                    val resourceId = if (cachedClip) previewId else "lx:fixture:$resource"
+                    TrackRegistry.slot(uid, dataSpec.uri)?.publish(
+                        TrackRegistry.Resolution("320k", resourceId, fromCompleteCache = cachedClip),
+                    )
                     if (attempt < failures) {
                         entered.countDown()
                         check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }

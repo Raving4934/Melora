@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioOutputProbeTest {
-    private fun AudioOutputProbe.failure() = AudioOutputProbe.Failure(snapshot, "chapter", 0, 0, 0)
+    private fun AudioOutputProbe.failure() = AudioOutputProbe.Failure(snapshot, PlaybackSlotKey("chapter", "fixture://chapter"), 0, 0, 0)
 
     @Test fun resumedOutputInvalidatesAnAlreadyQueuedFailure() {
         val probe = AudioOutputProbe()

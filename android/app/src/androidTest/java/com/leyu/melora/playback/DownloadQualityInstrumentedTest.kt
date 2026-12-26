@@ -540,15 +540,16 @@ class DownloadQualityInstrumentedTest {
         val source = MeloraDataSourceFactory(context,
             androidx.media3.datasource.DataSource.Factory { androidx.media3.datasource.ByteArrayDataSource(byteArrayOf(0)) })
             .createDataSource()
+        val itemUri = TrackRegistry.songUri(song.uid)
         try {
             assertThrows(java.io.FileNotFoundException::class.java) {
-                source.open(androidx.media3.datasource.DataSpec(TrackRegistry.songUri(song.uid)))
+                source.open(androidx.media3.datasource.DataSpec(itemUri))
             }
             assertEquals("读取失败仍须留下原URI，供已有的删除/权限判定使用", expectedUri,
-                TrackRegistry.resolved(song.uid)?.downloadUri)
+                TrackRegistry.resolved(song.uid, itemUri)?.downloadUri)
         } finally {
             source.close()
-            TrackRegistry.clearResolved(song.uid)
+            TrackRegistry.forgetSlots(setOf(PlaybackSlotKey(song.uid, itemUri.toString())))
         }
     }
 

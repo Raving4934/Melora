@@ -406,7 +406,7 @@ class LocalDecoderInstrumentedTest {
             assertTrue("播放未结束", done.await(25, TimeUnit.SECONDS))
             failure?.let { throw it }
             items.forEachIndexed { index, item ->
-                val result = requireNotNull(TrackRegistry.resolved(item.mediaId))
+                val result = requireNotNull(TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri))
                 assertEquals(files[index].name, codecs[index], result.decodedSource?.codecLabel)
             }
         } finally {

@@ -20,7 +20,6 @@ internal class PlaybackDataDiagnostics(
         val startedMs = SystemClock.elapsedRealtime()
         val uid = spec.uri.takeIf { it.scheme == "melora" }?.lastPathSegment
         var resolution: TrackRegistry.Resolution? = null
-        var networkPlayback: TrackRegistry.NetworkPlayback? = null
         var key: String? = null
         var uriId = "unknown"
         var openedLength = C.LENGTH_UNSET.toLong()
@@ -36,11 +35,10 @@ internal class PlaybackDataDiagnostics(
 
     private var attempt: Attempt? = null
 
-    /** 在解析结果提交后、真正打开文件/网络前调用，不能等阻塞的 open 返回后再读全局注册表。 */
+    /** 在打开前读取本次请求的解析快照。 */
     fun resolved(spec: DataSpec) {
         val current = attempt ?: return
-        current.resolution = current.uid?.let(TrackRegistry::resolved)
-        current.networkPlayback = spec.customData as? TrackRegistry.NetworkPlayback
+        current.resolution = spec.customData as? TrackRegistry.Resolution
         current.key = spec.key
         current.uriId = playbackDiagnosticId(spec.uri.toString())
     }
@@ -60,7 +58,7 @@ internal class PlaybackDataDiagnostics(
                 when (transferSource(dataSpec, isNetwork)) {
                     "network" -> {
                         if (current.networkBytes == 0L && bytesTransferred > 0) {
-                            current.networkPlayback?.firstNetworkByteMs = SystemClock.elapsedRealtime()
+                            current.resolution?.networkPlayback?.firstNetworkByteMs = SystemClock.elapsedRealtime()
                         }
                         current.networkBytes += bytesTransferred
                     }

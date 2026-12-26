@@ -18,21 +18,25 @@ class PlaybackDataDiagnosticsInstrumentedTest {
     @Test fun earlyEofLogsActualBytesBeforeSourceClosesAndKeepsOriginalItemIdentity() {
         val messages = mutableListOf<String>()
         val uid = "diagnostics-header-only"
+        val uri = TrackRegistry.songUri(uid)
+        val nextUri = TrackRegistry.songUri(uid)
+        val next = requireNotNull(TrackRegistry.slot(uid, nextUri))
         val source = FixtureSource(onOpen = {
-            // 网络open返回前，同uid的另一次解析已完成。
-            TrackRegistry.notifyResolved(uid, "192k", "lx:other:good", "320k", "kg")
+            next.publish(TrackRegistry.Resolution("192k", "lx:other:good", "320k", "kg"))
         })
         lateinit var diagnostics: PlaybackDataDiagnostics
-        diagnostics = PlaybackDataDiagnostics(ResolvingDataSource(source) { spec -> spec.also(diagnostics::resolved) }, messages::add)
-        val spec = DataSpec.Builder().setUri("melora://song/$uid").setPosition(30).build()
-        TrackRegistry.notifyResolved(uid, "320k", "lx:fixture:bad", "320k", "kw", fromCompleteCache = true)
+        val original = TrackRegistry.Resolution("320k", "lx:fixture:bad", "320k", "kw", fromCompleteCache = true)
+        diagnostics = PlaybackDataDiagnostics(ResolvingDataSource(source) { spec ->
+            spec.buildUpon().setCustomData(original).build().also(diagnostics::resolved)
+        }, messages::add)
+        val spec = DataSpec.Builder().setUri(uri).setPosition(30).build()
         try {
             assertEquals(100L, diagnostics.open(spec))
-            assertSame(spec, source.openedSpec)
+            assertSame(original, source.openedSpec?.customData)
             assertEquals(source.responseHeaders, diagnostics.responseHeaders)
             assertEquals(7, diagnostics.read(ByteArray(20), 0, 20))
             // 模拟预读另一项更新来源；本次日志必须保持原open的资源与规格。
-            TrackRegistry.notifyResolved(uid, "192k", "lx:other:good", "320k", "kg")
+            next.publish(TrackRegistry.Resolution("192k", "lx:other:another", "320k", "kg"))
             assertEquals(C.RESULT_END_OF_INPUT, diagnostics.read(ByteArray(20), 0, 20))
             val eof = messages.single { it.contains("event=eof ") }
             assertTrue(eof.contains("uid=$uid "))
@@ -46,7 +50,7 @@ class PlaybackDataDiagnosticsInstrumentedTest {
             assertFalse(source.closed)
         } finally {
             diagnostics.close()
-            TrackRegistry.clearResolved(uid)
+            TrackRegistry.forget(listOf(uid))
         }
         assertTrue(source.closed)
     }

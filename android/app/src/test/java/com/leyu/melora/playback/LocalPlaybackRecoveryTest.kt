@@ -11,7 +11,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalPlaybackRecoveryTest {
-    @After fun reset() = LocalMediaStore.clear()
+    @After fun reset() {
+        LocalMediaStore.clear()
+        TrackRegistry.clear()
+    }
 
     @Test fun retryExcludesOnlyFailedFilesFromTheSameQueueItem() {
         val originalItem = "melora://song/kw_fixture?play=1"
@@ -21,18 +24,21 @@ class LocalPlaybackRecoveryTest {
         LocalMediaStore.replaceAll(listOf(primary, alternative))
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "fixture")
             .put("name", "Fixture").put("singer", "Fixture Artist").put("interval", "00:20"))
-        val entry = TrackRegistry.Entry()
+        val original = TrackRegistry.registerSlot(PlaybackSlotKey(song.audioUid, originalItem))
+        val repeated = TrackRegistry.registerSlot(PlaybackSlotKey(song.audioUid, repeatedItem))
 
         assertEquals(primary, LocalMediaStore.matchSong(song))
-        entry.rejectLocalUri(originalItem, primary.uri)
-        assertEquals(alternative, LocalMediaStore.matchSong(song, entry.excludedLocalUris(originalItem)))
-        entry.rejectLocalUri(originalItem, alternative.uri)
-        assertNull(LocalMediaStore.matchSong(song, entry.excludedLocalUris(originalItem)))
-        assertEquals(primary, LocalMediaStore.matchSong(song, entry.excludedLocalUris(repeatedItem)))
+        original.rejectLocalUri(primary.uri)
+        assertEquals(alternative, LocalMediaStore.matchSong(song, original.excludedLocalUris))
+        original.rejectLocalUri(alternative.uri)
+        repeated.rejectLocalUri(alternative.uri)
+        assertNull(LocalMediaStore.matchSong(song, original.excludedLocalUris))
+        assertEquals(primary, LocalMediaStore.matchSong(song, repeated.excludedLocalUris))
         assertEquals(listOf(primary, alternative), LocalMediaStore.songs.value)
 
-        entry.resetLocalFailures(originalItem)
-        assertTrue(entry.excludedLocalUris(originalItem).isEmpty())
+        original.resetLocalFailures()
+        assertTrue(original.excludedLocalUris.isEmpty())
+        assertEquals(setOf(alternative.uri), repeated.excludedLocalUris)
     }
 
     @Test fun rejectedMediaStorePathAlsoExcludesTheIndexedAlias() {
@@ -40,11 +46,11 @@ class LocalPlaybackRecoveryTest {
         LocalMediaStore.replaceAll(listOf(canonical))
         val item = "melora://song/kw_fixture?play=1"
         val alias = "content://media/external_primary/audio/media/123"
-        val entry = TrackRegistry.Entry()
+        val slot = TrackRegistry.registerSlot(PlaybackSlotKey("kw_fixture", item))
 
-        entry.rejectLocalUri(item, alias)
+        slot.rejectLocalUri(alias)
 
-        assertEquals(setOf(alias, canonical.uri), entry.excludedLocalUris(item))
+        assertEquals(setOf(alias, canonical.uri), slot.excludedLocalUris)
     }
 
     private fun localSong(id: String, uri: String, bitrate: Int) = LocalSong(

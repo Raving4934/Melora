@@ -93,7 +93,8 @@ class PlaybackPauseInstrumentedTest {
             onMain {
                 state.value = PlayerUiState(current = UiTrack("pause-fixture", "Fixture", "Artist", "Album", "kw",
                     raw = JSONObject().put("source", "kw").put("songmid", "pause-fixture")))
-                TrackRegistry.notifyResolved("pause-fixture", "flac24bit", "lx:fixture:pause")
+                val key = checkNotNull(player.currentMediaItem).playbackSlotKey()
+                TrackRegistry.registerSlot(key).publish(TrackRegistry.Resolution("flac24bit", "lx:fixture:pause"))
                 player.prepare(); player.play()
             }
             await { controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady }
@@ -110,7 +111,7 @@ class PlaybackPauseInstrumentedTest {
             await { controller.playbackState == Player.STATE_READY }
             onMain { assertFalse(player.playWhenReady) }
             assertEquals(1, stream.opens.get())
-        } finally { onMain { state.value = previousState; TrackRegistry.clearResolved("pause-fixture") } }
+        } finally { onMain { state.value = previousState; TrackRegistry.forget(listOf("pause-fixture")) } }
     }
 
     @Test fun productionLoadControlStartsWithOriginalOneSecondBuffer() =

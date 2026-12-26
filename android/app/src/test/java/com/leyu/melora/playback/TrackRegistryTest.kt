@@ -22,11 +22,12 @@ class TrackRegistryTest {
         val chapter = UiTrack.fromOnline(OnlineSong(JSONObject(music.raw.toString())
             .put("isBookChapter", true).put("name", "章节")))
         TrackRegistry.registerAll(listOf(music, chapter))
-        TrackRegistry.notifyResolved(chapter.audioUid, "128k", "lx:chapter")
+        val chapterSlot = slot(chapter.audioUid)
+        chapterSlot.publish(TrackRegistry.Resolution("128k", "lx:chapter"))
         assertSame(music, TrackRegistry.get(music.audioUid))
         assertSame(chapter, TrackRegistry.get(chapter.audioUid))
-        assertNull(TrackRegistry.resolved(music.audioUid))
-        assertEquals("lx:chapter", TrackRegistry.resolved(chapter.audioUid)?.resourceId)
+        assertNull(slot(music.audioUid).resolution)
+        assertEquals("lx:chapter", chapterSlot.resolution?.resourceId)
         assertEquals(1, singleTrackQueueTarget(2, 0, chapter.audioUid) { listOf(music, chapter)[it].audioUid }.index)
     }
 
@@ -36,7 +37,7 @@ class TrackRegistryTest {
         TrackRegistry.register(UiTrack.fromOnline(original))
 
         // 解析完成只发布音质/解析器身份，不应替换用户歌曲快照。
-        TrackRegistry.notifyResolved(original.uid, "320k", "lx:script:stream")
+        slot(original.uid).publish(TrackRegistry.Resolution("320k", "lx:script:stream"))
 
         assertOriginalIdentity(original)
     }
@@ -66,77 +67,94 @@ class TrackRegistryTest {
     fun cachedResolutionReplacesQualityAndSourceTogether() {
         val original = onlineSong("wy", "original", "Original", null)
         TrackRegistry.register(UiTrack.fromOnline(original))
-        TrackRegistry.notifyResolved(original.uid, "320k", "lx:script:old")
+        val slot = slot(original.uid)
+        slot.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
         val cachedKey = audioResourceKey(original.uid, "flac", "kw_123", "fixture:flac:file")
-        TrackRegistry.notifyResolved(original.uid, "flac", audioResourceId(cachedKey))
-        assertEquals(TrackRegistry.Resolution("flac", "fixture:flac:file"), TrackRegistry.resolved(original.uid))
+        slot.publish(TrackRegistry.Resolution("flac", audioResourceId(cachedKey)))
+        assertEquals(TrackRegistry.Resolution("flac", "fixture:flac:file"), slot.resolution)
         assertOriginalIdentity(original)
     }
 
     @Test
     fun legacyCacheDoesNotInheritPreviousResolver() {
-        TrackRegistry.notifyResolved("kw_1", "320k", "lx:script:old")
-        TrackRegistry.notifyResolved("kw_1", "128k", audioResourceId(audioCacheKey("kw_1", "128k")))
-        assertEquals(TrackRegistry.Resolution("128k", null), TrackRegistry.resolved("kw_1"))
+        val slot = slot("kw_1")
+        slot.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
+        slot.publish(TrackRegistry.Resolution("128k", audioResourceId(audioCacheKey("kw_1", "128k"))))
+        assertEquals(TrackRegistry.Resolution("128k", null), slot.resolution)
     }
 
     @Test
     fun retryAndClearRemoveResolutionWithoutReplacingTrack() {
         val original = onlineSong("wy", "original", "Original", null)
         TrackRegistry.register(UiTrack.fromOnline(original))
-        TrackRegistry.notifyResolved(original.uid, "320k", "lx:script:old")
-        TrackRegistry.clearResolved(original.uid)
-        assertNull(TrackRegistry.resolved(original.uid))
+        val key = key(original.uid, 1)
+        val slot = TrackRegistry.registerSlot(key)
+        slot.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
+        slot.publish(null)
+        assertNull(slot.resolution)
         assertOriginalIdentity(original)
-        TrackRegistry.notifyResolved(original.uid, "flac", "lx:script:new")
+        slot.publish(TrackRegistry.Resolution("flac", "lx:script:new"))
         TrackRegistry.clear()
-        assertNull(TrackRegistry.resolved(original.uid))
+        assertNull(TrackRegistry.slot(key))
         assertNull(TrackRegistry.get(original.uid))
     }
 
     @Test
-    fun lateResolutionFromRetiredQueueCannotChangeAReenqueuedTrack() {
+    fun lateResolutionFromRetiredOccurrenceCannotChangeTheLiveDuplicate() {
         val track = UiTrack.fromOnline(onlineSong("wy", "original", "Original", null))
         val uid = track.uid
         TrackRegistry.register(track)
-        val retired = requireNotNull(TrackRegistry.entry(uid))
-        TrackRegistry.notifyResolved(uid, "320k", "lx:script:old", entry = retired)
+        val key = key(uid, 1)
+        val retired = TrackRegistry.registerSlot(key)
+        val live = slot(uid, 2)
+        retired.publish(TrackRegistry.Resolution("320k", "lx:script:old"))
+        live.publish(TrackRegistry.Resolution("flac", "lx:script:new"))
 
-        TrackRegistry.forget(setOf(uid))
-        assertNull(TrackRegistry.get(uid))
-        assertNull(TrackRegistry.resolved(uid))
+        TrackRegistry.forgetSlots(setOf(key))
+        assertSame(track, TrackRegistry.get(uid))
+        assertNull(TrackRegistry.slot(key))
 
-        TrackRegistry.register(track)
-        TrackRegistry.notifyResolved(uid, "flac", "lx:script:new")
-        TrackRegistry.notifyResolved(uid, "128k", "lx:script:late", entry = retired)
-        TrackRegistry.clearResolved(uid, retired)
-        assertEquals("lx:script:new", TrackRegistry.resolved(uid)?.resourceId)
-    }
-
-    @Test
-    fun clearingResolutionNotifiesOnceAndKeepsOtherPreloadedSources() {
-        val uid = "kw_reload"
-        val preloaded = "kw_next"
-        TrackRegistry.notifyResolved(uid, "320k", "lx:fixture:old", fromCompleteCache = true)
-        TrackRegistry.notifyResolved(preloaded, "flac", "lx:fixture:next", fromCompleteCache = true)
-        val pending = TrackRegistry.resolved(preloaded)
-        val changes = mutableListOf<Pair<String, TrackRegistry.Resolution?>>()
-        val listener: (String) -> Unit = { changes += it to TrackRegistry.resolved(it) }
+        val changes = mutableListOf<String>()
+        val listener: (String) -> Unit = { changes.add(it) }
         TrackRegistry.onResolved(listener)
         try {
-            TrackRegistry.clearResolved(uid)
-            TrackRegistry.clearResolved(uid)
-            assertEquals(listOf(uid to null), changes)
-            assertSame(pending, TrackRegistry.resolved(preloaded))
-            TrackRegistry.notifyResolved(uid, "128k", "lx:fixture:new")
-            assertEquals(2, changes.size)
-            assertEquals(false, changes.last().second?.fromCompleteCache)
+            retired.publish(TrackRegistry.Resolution("128k", "lx:script:late"))
+            retired.publish(null)
+            assertEquals(emptyList<String>(), changes)
+            assertEquals("lx:script:new", live.resolution?.resourceId)
         } finally {
             TrackRegistry.removeResolvedListener(listener)
         }
-        TrackRegistry.clearResolved(uid)
-        assertEquals(2, changes.size)
     }
+
+    @Test
+    fun resolvingAndClearingNextOccurrenceDoesNotChangeTheCurrentResource() {
+        val uid = "kw_reload"
+        val current = slot(uid)
+        val next = slot(uid, 2)
+        val playing = TrackRegistry.Resolution("320k", "lx:fixture:playing", fromCompleteCache = true)
+        current.publish(playing)
+        next.publish(TrackRegistry.Resolution("flac", "lx:fixture:next", fromCompleteCache = true))
+        val changes = mutableListOf<TrackRegistry.Resolution?>()
+        val listener: (String) -> Unit = { if (it == uid) changes += next.resolution }
+        TrackRegistry.onResolved(listener)
+        try {
+            assertSame(playing, current.resolution)
+            next.publish(null)
+            next.publish(null)
+            assertEquals(listOf<TrackRegistry.Resolution?>(null), changes)
+            assertSame(playing, current.resolution)
+            next.publish(TrackRegistry.Resolution("128k", "lx:fixture:new"))
+            assertEquals(2, changes.size)
+            assertEquals(false, changes.last()?.fromCompleteCache)
+        } finally {
+            TrackRegistry.removeResolvedListener(listener)
+        }
+    }
+
+    private fun key(uid: String, occurrence: Int) = PlaybackSlotKey(uid, "melora://song/$uid?play=$occurrence")
+
+    private fun slot(uid: String, occurrence: Int = 1) = TrackRegistry.registerSlot(key(uid, occurrence))
 
     private fun assertOriginalIdentity(original: OnlineSong) {
         val stored = requireNotNull(TrackRegistry.get(original.uid))
