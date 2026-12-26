@@ -39,7 +39,7 @@
     <string name="playlist_import_action">Import playlist</string>
     <string name="playlist_create_action">Create playlist</string>
     <string name="usb_direct_title">Enable bit-perfect USB audio?</string>
-    <string name="usb_direct_warning">At normal speed with effects off, direct output can bypass system volume. Turn down your USB device first. Keep system volume if your device has no volume control.</string>
+    <string name="usb_direct_warning">At normal speed with effects off, audio can play directly through USB.\nSystem volume may be bypassed. Turn down the USB device first. If it has no volume control, keep system volume.</string>
     <string name="usb_direct_allow">Enable for this connection</string>
     <string name="usb_direct_skip">Keep system volume</string>
 </resources>

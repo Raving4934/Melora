@@ -87,12 +87,16 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -102,7 +106,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.leyu.melora.R
 import com.leyu.melora.ui.theme.DarkGlass
@@ -547,6 +550,7 @@ private const val SHEET_BUTTON_MAX_LINES = 2
 private fun sheetButtonTextStyle(primary: Boolean) = LocalTextStyle.current.copy(
     fontSize = 14.sp,
     lineHeight = 18.sp,
+    textAlign = TextAlign.Center,
     fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
 )
 
@@ -561,13 +565,15 @@ internal fun MeloraConfirmSheet(
     onConfirm: () -> Unit,
     cancelText: String = "取消",
     destructive: Boolean = true,
+    confirmEnabled: Boolean = true,
+    options: @Composable (() -> Unit)? = null,
 ) {
     val palette = currentMeloraSheetPalette()
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
     MeloraBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier.fillMaxWidth().semantics { paneTitle = title }.verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
         ) {
             Text(
@@ -585,11 +591,13 @@ internal fun MeloraConfirmSheet(
                 lineHeight = 20.sp,
                 color = palette.textSub,
             )
+            options?.invoke()
             MeloraSheetActionBar(
                 secondaryText = cancelText,
                 onSecondary = { closeSheet(onDismiss) },
                 primaryText = confirmText,
                 onPrimary = { closeSheet(onConfirm) },
+                primaryEnabled = confirmEnabled,
                 minHeight = 48.dp,
                 stackWhenLabelsOverflow = true,
                 destructivePrimary = destructive,
@@ -641,7 +649,7 @@ internal fun MeloraSheetButton(
         color = fill,
         contentColor = content,
         border = border,
-        modifier = modifier.heightIn(min = minHeight),
+        modifier = modifier.heightIn(min = minHeight).semantics { role = Role.Button },
     ) {
         Box(Modifier.padding(horizontal = SheetButtonHorizontalPadding, vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(

@@ -38,7 +38,7 @@
     <string name="playlist_import_action">导入歌单</string>
     <string name="playlist_create_action">新建歌单</string>
     <string name="usb_direct_title">启用 USB 位完美输出？</string>
-    <string name="usb_direct_warning">本次连接在原速、关闭音效时可自动直出。系统音量可能失效，请先调低 USB 设备音量。没有独立音量控制时，请继续使用系统音量。</string>
+    <string name="usb_direct_warning">原速播放并关闭音效时，可自动直出。\n系统音量可能失效，请先调低 USB 设备音量。\n设备没有独立音量控制时，请选「使用系统音量」。</string>
     <string name="usb_direct_allow">本次连接启用</string>
     <string name="usb_direct_skip">使用系统音量</string>
 </resources>

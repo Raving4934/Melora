@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
+import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.OutputSignal
@@ -40,6 +41,7 @@ import com.leyu.melora.playback.PlaybackSignalKey
 import com.leyu.melora.playback.PlaybackSlotKey
 import com.leyu.melora.playback.formatAndroidEndpointDetail
 import com.leyu.melora.playback.formatUsbExclusiveEndpointDetail
+import com.leyu.melora.playback.UsbDirectOutput
 import com.leyu.melora.playback.UsbPcmMixer
 import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbAppliedVolume
@@ -457,7 +459,61 @@ class AudioSignalDialogTest {
     }
 
     @Test
-    fun dsdOutputRequiresConfirmationInAShortLargeFontDialog() {
+    fun usbDirectSheetAnswersOnlyTheVisibleConnection() {
+        val previous = AudioOutputSignal.state.value
+        val device = UsbDirectOutput.Endpoint(46_001, AudioDeviceInfo.TYPE_USB_DEVICE, "usb-sheet")
+        fun connect() {
+            UsbDirectOutput.added(device)
+            assertFalse(UsbDirectOutput.allowed(device))
+        }
+        val title = context.getString(R.string.usb_direct_title)
+        val allow = compose.onNodeWithText(context.getString(R.string.usb_direct_allow))
+        try {
+            AudioOutputSignal.publish(output)
+            connect()
+            compose.setContent {
+                MeloraTheme {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
+                        UsbDirectOutputSheet()
+                    }
+                }
+            }
+            allow.assertDoesNotExist()
+            compose.runOnIdle { AudioOutputSignal.publish(output.copy(usbDeviceId = device.id)) }
+            compose.awaitStable(compose.onNodeWithText(title))
+            compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, title)).assertExists()
+            compose.withDialogViewport(300, 220) {
+                compose.onNodeWithText(title).performScrollTo().assertIsDisplayed()
+                compose.onNodeWithText(context.getString(R.string.usb_direct_warning)).performScrollTo().assertIsDisplayed()
+                allow.performScrollTo().assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                compose.onNodeWithText(context.getString(R.string.usb_direct_skip)).performScrollTo().performClick()
+            }
+            compose.waitUntil(5_000) { UsbDirectOutput.request.value?.granted == false }
+            allow.assertDoesNotExist()
+            compose.runOnIdle {
+                UsbDirectOutput.removed(device.id)
+                connect()
+            }
+            compose.awaitStable(compose.onNodeWithText(title))
+            compose.onNodeWithContentDescription(context.getString(R.string.bottom_sheet_drag_handle))
+                .performSemanticsAction(SemanticsActions.Dismiss)
+            compose.waitUntil(5_000) { UsbDirectOutput.request.value?.granted == false }
+            compose.runOnIdle {
+                UsbDirectOutput.removed(device.id)
+                connect()
+            }
+            compose.awaitStable(compose.onNodeWithText(title))
+            allow.performScrollTo().performClick()
+            compose.waitUntil(5_000) { UsbDirectOutput.granted(device) }
+            allow.assertDoesNotExist()
+        } finally {
+            UsbDirectOutput.removed(device.id)
+            AudioOutputSignal.publish(previous)
+        }
+    }
+
+    @Test
+    fun dsdOutputRequiresConfirmationInAShortLargeFontSheet() {
         val modes = listOf(DsdOutputMode.DOP_S24_3LE, DsdOutputMode.NATIVE_U32_BE, DsdOutputMode.NATIVE_U32_LE)
         val shown = mutableStateOf(true)
         val dark = mutableStateOf(false)
@@ -470,7 +526,7 @@ class AudioSignalDialogTest {
                     CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
                         PlayerAppearanceProvider(dark = dark.value) {
                             WithMeloraSheetTheme(darkTheme = dark.value) {
-                                if (shown.value) DsdOutputDialog("DSD128", modes, DsdOutputMode.PCM_FALLBACK,
+                                if (shown.value) DsdOutputSheet("DSD128", modes, DsdOutputMode.PCM_FALLBACK,
                                     onDismiss = { shown.value = false }) { confirmed = it; shown.value = false }
                             }
                         }
@@ -490,12 +546,16 @@ class AudioSignalDialogTest {
                 compose.withDialogViewport(300, 220) {
                     reveal(context.getString(R.string.audio_dsd_output_warning))
                     reveal("PCM").assertIsSelected()
-                    reveal(context.getString(android.R.string.ok)).assertIsNotEnabled()
+                    val confirm = reveal(context.getString(android.R.string.ok)).assertIsNotEnabled()
+                    confirm.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                    val before = confirm.getUnclippedBoundsInRoot()
                     for (mode in modes) {
                         reveal(mode.layout).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
                             .performClick().assertIsSelected()
                     }
                     assertTrue(confirmed == null)
+                    reveal(context.getString(android.R.string.ok))
+                    assertTrue(before == confirm.getUnclippedBoundsInRoot())
                     val action = if (appearance < 2) android.R.string.cancel else android.R.string.ok
                     reveal(context.getString(action)).performClick()
                 }

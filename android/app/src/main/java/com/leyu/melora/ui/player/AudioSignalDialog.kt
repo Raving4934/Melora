@@ -38,11 +38,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -70,14 +72,15 @@ import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.BluetoothPlaybackCodecs
 import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.PlaybackSignalKey
+import com.leyu.melora.playback.UsbDirectOutput
 import com.leyu.melora.playback.isBluetoothAudioOutputDevice
 import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.playback.usb.UsbExclusiveAudio.Phase
 import com.leyu.melora.playback.usb.dsdRateLabel
 import com.leyu.melora.ui.common.DuotoneIcons
-import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
@@ -255,7 +258,7 @@ private fun UsbExclusiveControls(signal: OutputSignal?, usb: UsbExclusiveAudio.S
                 var choosing by remember(session, bitRate, key) { mutableStateOf(false) }
                 val label = dsdRateLabel(bitRate)
                 UsbAction(stringResource(R.string.audio_dsd_output_choice, label, selected.layout)) { choosing = true }
-                if (choosing) DsdOutputDialog(label, modes, selected, onDismiss = { choosing = false }) { mode ->
+                if (choosing) DsdOutputSheet(label, modes, selected, onDismiss = { choosing = false }) { mode ->
                     choosing = false
                     UsbExclusiveAudio.selectDsd(session, key, bitRate, mode)
                 }
@@ -346,49 +349,66 @@ private fun UsbAction(label: String, enabled: Boolean = true, onClick: () -> Uni
 }
 
 @Composable
-internal fun DsdOutputDialog(
+internal fun UsbDirectOutputSheet() {
+    val request by UsbDirectOutput.request.collectAsStateWithLifecycle()
+    val pending = request?.takeIf { it.granted == null } ?: return
+    val output by AudioOutputSignal.state.collectAsStateWithLifecycle()
+    if (pending.deviceId != output?.usbDeviceId) return
+
+    // 即使重连后复用同一个端口号，也不能继承上次请求的退场动作。
+    key(pending) {
+        MeloraConfirmSheet(
+            title = stringResource(R.string.usb_direct_title),
+            message = stringResource(R.string.usb_direct_warning),
+            cancelText = stringResource(R.string.usb_direct_skip),
+            confirmText = stringResource(R.string.usb_direct_allow),
+            destructive = false,
+            onDismiss = { UsbDirectOutput.answer(pending, false) },
+            onConfirm = { UsbDirectOutput.answer(pending, true) },
+        )
+    }
+}
+
+@Composable
+internal fun DsdOutputSheet(
     label: String,
     modes: List<DsdOutputMode>,
     selected: DsdOutputMode,
     onDismiss: () -> Unit,
     onConfirm: (DsdOutputMode) -> Unit,
 ) {
-    val colors = LocalPlayerColors.current
     val palette = currentMeloraSheetPalette()
-    var choice by remember(selected) { mutableStateOf(selected) }
-    MeloraAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.sheetBackground,
-        title = { Text(stringResource(R.string.audio_dsd_output_title, label), color = colors.textPrimary) },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.audio_dsd_output_warning), color = colors.textSecondary)
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup()) {
-                    for (mode in listOf(DsdOutputMode.PCM_FALLBACK) + modes) {
-                        val checked = choice == mode
-                        Row(
-                            Modifier.fillMaxWidth().selectable(checked, role = Role.RadioButton) { choice = mode }
-                                .heightIn(min = 48.dp).padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(mode.layout, Modifier.weight(1f), color = if (checked) palette.titleAction else colors.textPrimary)
-                            Box(Modifier.size(20.dp)) {
-                                if (checked) Icon(MeloraIcons.Check, null, tint = palette.titleAction)
-                            }
-                        }
+    val (choice, choose) = remember(selected, modes, label) { mutableStateOf(selected) }
+    MeloraConfirmSheet(
+        title = stringResource(R.string.audio_dsd_output_title, label),
+        message = stringResource(R.string.audio_dsd_output_warning),
+        cancelText = stringResource(android.R.string.cancel),
+        confirmText = stringResource(android.R.string.ok),
+        destructive = false,
+        confirmEnabled = choice != selected,
+        onDismiss = onDismiss,
+        onConfirm = { onConfirm(choice) },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp).selectableGroup()) {
+            for (mode in listOf(DsdOutputMode.PCM_FALLBACK) + modes) {
+                val checked = choice == mode
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(if (checked) palette.tintBlue else Color.Transparent)
+                        .selectable(checked, role = Role.RadioButton) { choose(mode) }
+                        .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(mode.layout, Modifier.weight(1f), fontSize = 15.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.Medium, color = if (checked) palette.brand else palette.textMain)
+                    Box(Modifier.size(20.dp)) {
+                        if (checked) Icon(MeloraIcons.Check, null, tint = palette.brand)
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = choice != selected, onClick = { onConfirm(choice) }) {
-                Text(stringResource(android.R.string.ok), color = if (choice == selected) colors.textSecondary else palette.titleAction)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel), color = colors.textSecondary) }
-        },
-    )
+        }
+    }
 }
 
 @Composable

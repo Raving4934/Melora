@@ -56,8 +56,8 @@
     <string name="audio_dsd_fallback_volume">软件音量已衰减，使用 PCM</string>
     <string name="audio_dsd_fallback_generic">使用 PCM</string>
     <string name="audio_dsd_output_choice">%1$s 输出偏好 · %2$s</string>
-    <string name="audio_dsd_output_title">%1$s 输出</string>
-    <string name="audio_dsd_output_warning">仅在 DAC 明确支持对应格式时选择直出。格式不匹配可能产生噪声。选择仅对本次连接和当前 DSD 规格有效。</string>
+    <string name="audio_dsd_output_title">%1$s 输出格式</string>
+    <string name="audio_dsd_output_warning">请选择 DAC 明确支持的格式，以免产生噪声。\n设置仅对本次连接和当前 DSD 规格生效。</string>
     <string name="audio_usb_clock_readback">USB 时钟读回 %1$s kHz</string>
     <string name="audio_usb_clock_requested">请求时钟 %1$s kHz</string>
     <string name="audio_usb_pcm_capabilities">PCM 能力 · %1$s</string>

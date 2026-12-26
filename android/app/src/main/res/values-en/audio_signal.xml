@@ -56,8 +56,8 @@
     <string name="audio_dsd_fallback_volume">Using PCM for software attenuation</string>
     <string name="audio_dsd_fallback_generic">Using PCM</string>
     <string name="audio_dsd_output_choice">%1$s output preference · %2$s</string>
-    <string name="audio_dsd_output_title">%1$s output</string>
-    <string name="audio_dsd_output_warning">Choose direct output only if your DAC explicitly supports the format. A mismatch may cause noise. This choice applies only to this connection and DSD rate.</string>
+    <string name="audio_dsd_output_title">%1$s output format</string>
+    <string name="audio_dsd_output_warning">Choose only a format your DAC supports. A mismatch can cause noise.\nThis choice applies only to this connection and DSD rate.</string>
     <string name="audio_usb_clock_readback">USB clock readback %1$s kHz</string>
     <string name="audio_usb_clock_requested">Requested clock %1$s kHz</string>
     <string name="audio_usb_pcm_capabilities">PCM capabilities · %1$s</string>

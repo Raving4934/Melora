@@ -27,13 +27,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.res.stringResource
-import com.leyu.melora.playback.AudioOutputSignal
-import com.leyu.melora.playback.UsbDirectOutput
-import com.leyu.melora.ui.common.MeloraAlertDialog
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
@@ -76,6 +69,7 @@ import com.leyu.melora.ui.common.LocalResetRootBack
 import com.leyu.melora.ui.common.RootBackCallback
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.shouldResetRootBackOnKeyEvent
+import com.leyu.melora.ui.player.UsbDirectOutputSheet
 import com.leyu.melora.ui.settings.AboutModal
 import com.leyu.melora.ui.settings.AboutModalSheet
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -252,25 +246,7 @@ class MainActivity : ComponentActivity() {
                                     initialTab = initialTab,
                                     modifier = if (glassBackdrop == null) Modifier else Modifier.hazeSource(glassBackdrop),
                                 )
-                                val usb by UsbDirectOutput.request.collectAsStateWithLifecycle()
-                                val output by AudioOutputSignal.state.collectAsStateWithLifecycle()
-                                usb?.takeIf { it.granted == null && it.deviceId == output?.usbDeviceId }?.let { request ->
-                                    val decline = { UsbDirectOutput.answer(request, false) }
-                                    MeloraAlertDialog(
-                                        onDismissRequest = decline,
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        title = { Text(stringResource(R.string.usb_direct_title)) },
-                                        text = { Text(stringResource(R.string.usb_direct_warning)) },
-                                        confirmButton = {
-                                            TextButton(onClick = { UsbDirectOutput.answer(request, true) }) {
-                                                Text(stringResource(R.string.usb_direct_allow))
-                                            }
-                                        },
-                                        dismissButton = {
-                                            TextButton(onClick = decline) { Text(stringResource(R.string.usb_direct_skip)) }
-                                        },
-                                    )
-                                }
+                                UsbDirectOutputSheet()
                                 val update by appUpdater.state.collectAsStateWithLifecycle()
                                 if (update.phase != ApkUpdatePhase.Idle) {
                                     AboutModalSheet(AboutModal.Update) { appUpdater.dismiss() }
