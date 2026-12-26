@@ -814,6 +814,12 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
         }
     }
 
+    // PCM 设备可能只支持设置时钟。直接传输 DSD 时必须确认载波。
+    if (rb_rate != (uint32_t)sample_rate && (rb_rate || dsd_mode != DSD_OUT_PCM_FALLBACK)) {
+        LOGW("Clock mismatch requested=%d readback=%u", sample_rate, rb_rate);
+        return 0;
+    }
+
     UsbAudioStream *st = (UsbAudioStream *)calloc(1, sizeof(*st));
     if (!st) return 0;
     if (pthread_mutex_init(&st->state_lock, NULL) != 0) {

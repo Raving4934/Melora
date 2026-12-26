@@ -23,15 +23,11 @@ import com.leyu.melora.playback.usb.DsdBlockReason
 import com.leyu.melora.playback.usb.DsdModeDecision
 import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
-import com.leyu.melora.playback.usb.selectClosestUsbRate
+import com.leyu.melora.playback.usb.RealUsbStreamBridge
+import com.leyu.melora.playback.usb.UsbAudioDeviceSession
+import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.selectDsdOutputMode
 import java.nio.ByteBuffer
-
-@androidx.annotation.OptIn(UnstableApi::class)
-internal interface UsbExclusiveConnector {
-    fun openPcm(formatConfig: AudioOutputProvider.FormatConfig): Pair<AudioOutputProvider.OutputConfig, AudioOutput>?
-    fun openDsd(decision: DsdModeDecision, sessionId: Int): Pair<AudioOutputProvider.OutputConfig, AudioOutput>?
-}
 
 /** 原始 PCM、DSD 直通与浮点处理共用同一个硬件输出、排空协议与播放头。 */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -41,7 +37,7 @@ internal class PcmOutputSink(
     private val probe: AudioOutputProbe,
     private val route: PcmOutputRoute,
     private val audioCapabilities: () -> AudioCapabilities?,
-    private val usbExclusive: UsbExclusiveConnector? = null,
+    private val attachUsb: (UsbDirectAudioOutput) -> AudioOutput = { it },
 ) : AudioSink {
     var flacBits = 0
     private val processors = PlaybackAudioProcessorChain(effects)
@@ -97,8 +93,9 @@ internal class PcmOutputSink(
         return !writing
     }
 
-    private fun evaluateDsdDecision(format: Format, speed: PlaybackParameters): DsdModeDecision {
-        val usbState = UsbExclusiveAudio.state.value
+    private fun evaluateDsdDecision(
+        format: Format, speed: PlaybackParameters, usbState: UsbExclusiveAudio.Snapshot,
+    ): DsdModeDecision {
         val session = usbState.activeSession
         if (session != null && failedDsdGeneration == usbState.generation) {
             return DsdModeDecision(DsdOutputMode.PCM_FALLBACK, DsdBlockReason.NO_DAC_SUPPORT)
@@ -124,7 +121,9 @@ internal class PcmOutputSink(
         val isDsd = format.sampleMimeType == MELORA_DSD_MIME_TYPE
         val speed = parameters
         val clean = speed == PlaybackParameters.DEFAULT && !effects.requestedPreset.enabled && route.volume == 1f
-        val dsdDecision = if (isDsd) evaluateDsdDecision(format, speed) else null
+        val usb = UsbExclusiveAudio.state.value
+        val session = usb.activeSession
+        val dsdDecision = if (isDsd) evaluateDsdDecision(format, speed, usb) else null
         val prevDecision = activeDsdDecision
         val dsdModeChanged = isDsd && (prevDecision == null ||
             prevDecision.mode != dsdDecision?.mode ||
@@ -158,7 +157,7 @@ internal class PcmOutputSink(
         val encoding = when (sourceEncoding) {
             C.ENCODING_PCM_16BIT -> sourceEncoding
             C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT ->
-                if (Build.VERSION.SDK_INT >= 31 || route.usbExclusiveEnabled) sourceEncoding else C.ENCODING_PCM_FLOAT
+                if (Build.VERSION.SDK_INT >= 31 || session != null) sourceEncoding else C.ENCODING_PCM_FLOAT
             else -> C.ENCODING_PCM_FLOAT
         }
         val channels = request.outputChannelMapping?.length() ?: effectiveFormat.channelCount
@@ -176,33 +175,31 @@ internal class PcmOutputSink(
         // 海信旧音轨异步释放完成前建轨会退回系统混音，由下一轮渲染继续。
         if (releasing != null) return false
         // 退出 USB 独占后等待内核重绑完成（上限 400ms），避免新建 AudioTrack 短暂漏音到手机扬声器。
-        if (!route.usbExclusiveEnabled && UsbExclusiveAudio.isHandingBackToKernel) return false
+        if (usb.generation != UsbExclusiveAudio.state.value.generation || UsbExclusiveAudio.isHandingBackToKernel) return false
         // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换曲目标识。
         val dsdBitRate = if (isDsd) format.sampleRate * 8 else 0
         route.configure(request, speed.speed, clean && exact, sourceEncoding, dsdBitRate, dsdDecision)
         pipeline?.close()
         pipeline = null
-        val directStream = if (targetDirectDsd != null) {
-            stream ?: usbExclusive?.openDsd(targetDirectDsd, sessionId)?.let { (outConfig, output) ->
-                Stream(output, format, format, outConfig, dsdDecision = targetDirectDsd).also {
-                    output.setVolume(route.volume)
-                    if (playing) output.play()
-                    stream = it
-                }
-            }
+        val directStream = if (targetDirectDsd != null && session != null) {
+            stream ?: openUsb(session, format, targetDirectDsd)?.also(::startStream)
         } else null
         if (directStream != null && targetDirectDsd != null) {
             activeDsdDecision = targetDirectDsd
             directStream.mark(presentationTimeUs, speed.speed)
         } else {
             val fallbackDecision = if (isDsd && targetDirectDsd != null) {
-                failedDsdGeneration = UsbExclusiveAudio.state.value.generation
+                failedDsdGeneration = usb.generation
                 DsdModeDecision(DsdOutputMode.PCM_FALLBACK, DsdBlockReason.NO_DAC_SUPPORT)
             } else dsdDecision
             if (fallbackDecision != dsdDecision) {
                 route.updateDsdState(dsdBitRate, fallbackDecision)
             }
-            val current = stream ?: open(outputFormat, effectiveFormat).also { stream = it }
+            val current = stream ?: if (session != null) {
+                openUsb(session, outputFormat)
+                    ?: throw AudioSink.InitializationException("USB PCM unavailable", 0, effectiveFormat, false, null)
+            } else openAndroid(outputFormat, effectiveFormat)
+            if (stream == null) startStream(current)
             val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
             if (route.direct && effects.isActive) effects.reset()
             val requestedMap = request.outputChannelMapping
@@ -229,7 +226,28 @@ internal class PcmOutputSink(
         return true
     }
 
-    private fun open(preferred: Format, input: Format): Stream {
+    private fun startStream(current: Stream) {
+        stream = current
+        current.output.setVolume(route.volume)
+        if (playing) current.output.play()
+    }
+
+    private fun openUsb(session: UsbAudioDeviceSession, preferred: Format, dsd: DsdModeDecision? = null): Stream? {
+        val opened = if (dsd != null) session.openDsdStream(dsd) else {
+            val bits = Util.getPcmFrameSize(preferred.pcmEncoding, 1) * 8
+            session.openPcmStream(preferred.sampleRate, bits, preferred.channelCount)
+        } ?: return null
+        val usb = UsbDirectAudioOutput(RealUsbStreamBridge(session, opened), sessionId, UsbExclusiveAudio::onStreamDisconnected)
+        val config = usb.outputConfig(attributes)
+        val actual = if (dsd != null) preferred else preferred.buildUpon()
+            .setPcmEncoding(config.encoding).setSampleRate(opened.sampleRate)
+            .setChannelCount(opened.alt.channels)
+            .setChannelMask(if (opened.alt.channels == preferred.channelCount) preferred.channelMask else Format.NO_VALUE)
+            .build()
+        return Stream(attachUsb(usb), preferred, actual, config, dsd)
+    }
+
+    private fun openAndroid(preferred: Format, input: Format): Stream {
         var failure: Exception? = null
         val encodings = when (preferred.pcmEncoding) {
             C.ENCODING_PCM_16BIT -> listOf(C.ENCODING_PCM_16BIT)
@@ -238,58 +256,8 @@ internal class PcmOutputSink(
         }
         // 先试完源采样率的所有字宽。部分系统只接受最高 192 kHz 的 AudioTrack。
         val rate = preferred.sampleRate
-        val rates = when (rate) {
-            352_800, 384_000 -> intArrayOf(rate, rate / 2, rate / 4, rate / 8)
-            176_400 -> if (route.usbExclusiveEnabled) intArrayOf(rate, rate / 2, rate / 4) else intArrayOf(rate)
-            88_200 -> if (route.usbExclusiveEnabled) intArrayOf(rate, rate / 2) else intArrayOf(rate)
-            else -> intArrayOf(rate)
-        }
-        // Pass 1: when exclusive USB is enabled, try exact/decimated/closest rates and mono->stereo upmix on the USB DAC first.
-        val usb = usbExclusive
-        val activeSession = UsbExclusiveAudio.state.value.activeSession
-        if (usb != null && route.usbExclusiveEnabled && activeSession != null) {
-            val usbRates = buildList {
-                add(rate)
-                when (rate) {
-                    384_000 -> { add(192_000); add(96_000); add(48_000) }
-                    352_800 -> { add(176_400); add(88_200); add(44_100) }
-                    192_000 -> { add(96_000); add(48_000) }
-                    176_400 -> { add(88_200); add(44_100) }
-                    96_000 -> add(48_000)
-                    88_200 -> add(44_100)
-                }
-                val supported = activeSession.descriptor.supportedPcmRates(
-                    activeSession.clockRates,
-                    activeSession.isHighSpeed,
-                )
-                val closest = selectClosestUsbRate(rate, supported)
-                if (closest > 0 && closest !in this) add(closest)
-            }
-            val usbChannels = if (preferred.channelCount == 1) intArrayOf(1, 2) else intArrayOf(preferred.channelCount)
-            for (targetChannels in usbChannels) {
-                for (sampleRate in usbRates) for (encoding in encodings) {
-                    val format = preferred.buildUpon()
-                        .setChannelCount(targetChannels)
-                        .setChannelMask(if (targetChannels != preferred.channelCount) Format.NO_VALUE else preferred.channelMask)
-                        .setSampleRate(sampleRate)
-                        .setPcmEncoding(encoding)
-                        .build()
-                    val spec = AudioOutputProvider.FormatConfig.Builder(format).setAudioAttributes(attributes)
-                        .setAudioSessionId(sessionId).setEnableHighResolutionPcmOutput(true).build()
-                    val (outConfig, output) = usb.openPcm(spec) ?: continue
-                    val actualFormat = format.buildUpon()
-                        .setPcmEncoding(outConfig.encoding)
-                        .setSampleRate(outConfig.sampleRate)
-                        .setChannelCount(targetChannels)
-                        .build()
-                    val result = Stream(output, preferred, actualFormat, outConfig)
-                    output.setVolume(route.volume)
-                    if (playing) output.play()
-                    return result
-                }
-            }
-        }
-        // Pass 2: standard Android AudioTrack output.
+        val rates = if (rate == 352_800 || rate == 384_000)
+            intArrayOf(rate, rate / 2, rate / 4, rate / 8) else intArrayOf(rate)
         for (sampleRate in rates) for (encoding in encodings) {
             val format = preferred.buildUpon().setSampleRate(sampleRate).setPcmEncoding(encoding).build()
             val spec = AudioOutputProvider.FormatConfig.Builder(format).setAudioAttributes(attributes)
@@ -314,10 +282,7 @@ internal class PcmOutputSink(
                 .setPcmEncoding(outConfig.encoding)
                 .setSampleRate(outConfig.sampleRate)
                 .build()
-            val result = Stream(output, preferred, actualFormat, outConfig)
-            output.setVolume(route.volume)
-            if (playing) output.play()
-            return result
+            return Stream(output, preferred, actualFormat, outConfig)
         }
         throw AudioSink.InitializationException("PCM output unavailable", 0, input, false, failure)
     }

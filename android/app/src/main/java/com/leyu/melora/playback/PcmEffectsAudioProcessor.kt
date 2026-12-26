@@ -39,7 +39,7 @@ internal class PcmEffectsAudioProcessor(
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding !in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT,
                 C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT) ||
-            inputAudioFormat.sampleRate !in 4_000..384_000 || inputAudioFormat.channelCount !in 1..8) {
+            inputAudioFormat.sampleRate !in PCM_PROCESSING_RATES || inputAudioFormat.channelCount !in 1..8) {
             publish(selection, AudioEffects.Phase.Failed, "不支持的PCM格式")
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }

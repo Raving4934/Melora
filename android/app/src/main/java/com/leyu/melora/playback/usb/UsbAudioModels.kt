@@ -1,5 +1,7 @@
 package com.leyu.melora.playback.usb
 
+import com.leyu.melora.playback.PCM_PROCESSING_RATES
+import com.leyu.melora.playback.canDecimatePcm
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -38,6 +40,7 @@ internal data class UsbAudioAltSetting(
     val discreteRates: IntArray = IntArray(0),
 ) {
     val isPcm: Boolean get() = (formatFlags and UsbFormatFlags.PCM) != 0
+    val isIntegerPcm: Boolean get() = isPcm && subslotSize in 2..4 && bitResolution in 1..subslotSize * 8
     val isRawData: Boolean get() = (formatFlags and UsbFormatFlags.RAW_DATA) != 0
 
     /** Exact peak packet size check without spurious +1 for rates divisible by pps (e.g. 384k / 8k = 48). */
@@ -93,7 +96,7 @@ internal data class UsbAudioDescriptor(
         var widen: UsbAudioAltSetting? = null
         var fallback: UsbAudioAltSetting? = null
         for (alt in alts) {
-            if (!alt.isPcm || alt.channels != channels || alt.subslotSize !in 2..4) continue
+            if (!alt.isIntegerPcm || alt.channels != channels) continue
             val rateOk = if (alt.uacVersion == 2) sampleRate in clockRates else sampleRate in alt.discreteRates
             if (!rateOk || !alt.supportsPacketRate(sampleRate, isHighSpeed)) continue
             when {
@@ -111,10 +114,40 @@ internal data class UsbAudioDescriptor(
         return exact ?: widen ?: fallback
     }
 
-    fun supportedPcmRates(clockRates: IntArray, isHighSpeed: Boolean): IntArray {
+    /** 先保持声道数和源采样率，再尝试同族整数变换，最后跨族重采样。 */
+    fun pcmCandidates(
+        clockRates: IntArray,
+        isHighSpeed: Boolean,
+        sourceRate: Int,
+        preferredBits: Int,
+        channels: Int,
+    ): Sequence<Pair<UsbAudioAltSetting, Int>> = sequence {
+        if (sourceRate <= 0 || channels !in 1..8) return@sequence
+        val channelOptions = if (channels == 1) intArrayOf(1, 2) else intArrayOf(channels)
+        for (count in channelOptions) {
+            val rates = supportedPcmRates(clockRates, isHighSpeed, count)
+                .filter { it in PCM_PROCESSING_RATES }
+                .sortedWith(compareBy<Int> {
+                    when {
+                        it == sourceRate -> 0
+                        it >= 44_100 && canDecimatePcm(sourceRate, it) -> 1
+                        it % sourceRate == 0 -> 2
+                        sourceRate % it == 0 -> 3
+                        it > sourceRate -> 4
+                        else -> 5
+                    }
+                }.thenBy { if (it < sourceRate) -it else it })
+            for (rate in rates) {
+                val alt = selectBestPcmAlt(clockRates, rate, preferredBits, count, isHighSpeed) ?: continue
+                yield(alt to rate)
+            }
+        }
+    }
+
+    fun supportedPcmRates(clockRates: IntArray, isHighSpeed: Boolean, channels: Int? = null): IntArray {
         val result = sortedSetOf<Int>()
         for (alt in alts) {
-            if (!alt.isPcm || alt.subslotSize !in 2..4) continue
+            if (!alt.isIntegerPcm || (channels != null && alt.channels != channels)) continue
             val candidates = if (alt.uacVersion == 2) clockRates else alt.discreteRates
             for (rate in candidates) {
                 if (rate > 0 && alt.supportsPacketRate(rate, isHighSpeed)) {
@@ -127,7 +160,7 @@ internal data class UsbAudioDescriptor(
 
     fun supportedPcmBitDepths(): IntArray = alts
         .asSequence()
-        .filter { it.isPcm && it.subslotSize in 2..4 && it.bitResolution > 0 }
+        .filter { it.isIntegerPcm }
         .map { it.bitResolution }
         .distinct()
         .sorted()
@@ -269,17 +302,6 @@ internal fun perceptualVolumeToGainQ15(
     if (clamped >= 0.999f && gain >= 0.999f) return 32_768
     val db = -60.0 * (1.0 - clamped.toDouble()) + if (gain >= 1f) 0.0 else 20.0 * log10(gain.toDouble())
     return (10.0.pow(db / 20.0) * 32_768.0).roundToInt().coerceIn(0, 32_768)
-}
-
-internal fun selectClosestUsbRate(sourceRate: Int, supportedRates: IntArray): Int {
-    val sorted = supportedRates.asSequence().filter { it > 0 }.distinct().sorted().toList()
-    if (sorted.isEmpty()) return 0
-    if (sourceRate <= 0) return sorted.first()
-    if (sourceRate in sorted) return sourceRate
-    sorted.firstOrNull { it > sourceRate && it % sourceRate == 0 }?.let { return it }
-    sorted.lastOrNull { it < sourceRate && sourceRate % it == 0 }?.let { return it }
-    sorted.firstOrNull { it > sourceRate }?.let { return it }
-    return sorted.last()
 }
 
 internal fun dsdRateLabel(dsdBitRate: Int): String = when {

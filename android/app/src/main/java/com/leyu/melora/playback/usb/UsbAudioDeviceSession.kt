@@ -104,11 +104,9 @@ internal class UsbAudioDeviceSession internal constructor(
         activeStream?.abort()
     }
 
-    fun openStream(sampleRate: Int, preferredBits: Int, channels: Int): UsbAudioStream? {
-        val alt = descriptor.selectBestPcmAlt(clockRates, sampleRate, preferredBits, channels, isHighSpeed)
-            ?: return null
-        return openStream(alt, sampleRate, DsdOutputMode.PCM_FALLBACK)
-    }
+    fun openPcmStream(sampleRate: Int, preferredBits: Int, channels: Int): UsbAudioStream? =
+        descriptor.pcmCandidates(clockRates, isHighSpeed, sampleRate, preferredBits, channels)
+            .firstNotNullOfOrNull { (alt, rate) -> openStream(alt, rate, DsdOutputMode.PCM_FALLBACK) }
 
     fun openDsdStream(decision: DsdModeDecision): UsbAudioStream? {
         val alt = descriptor.alts.getOrNull(decision.altIndex) ?: return null

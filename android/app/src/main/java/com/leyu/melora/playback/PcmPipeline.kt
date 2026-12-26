@@ -34,6 +34,12 @@ internal interface AudioPipeline : Closeable {
     override fun close() = Unit
 }
 
+internal fun canDecimatePcm(input: Int, output: Int): Boolean =
+    output > 0 && input % output == 0 && when (input / output) {
+        2, 4, 8 -> true
+        else -> false
+    }
+
 /** 一段连续的 PCM。裁剪和声道映射保持原始字宽，音效和 Sonic 之间只传浮点样本。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmPipeline(
@@ -67,10 +73,7 @@ internal class PcmPipeline(
             (effectsEnabled && input.encoding != encoding)
         if (floating && input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
         if (resample) {
-            val isPowerDecimation = input.sampleRate > outputRate &&
-                input.sampleRate % outputRate == 0 &&
-                (input.sampleRate / outputRate) in setOf(2, 4, 8)
-            if (isPowerDecimation) stages.add(PcmDecimator(input.sampleRate / outputRate))
+            if (canDecimatePcm(input.sampleRate, outputRate)) stages.add(PcmDecimator(input.sampleRate / outputRate))
             else stages.add(PcmResampler(outputRate))
         }
         if (effectsEnabled) {

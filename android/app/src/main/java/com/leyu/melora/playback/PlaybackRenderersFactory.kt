@@ -28,10 +28,7 @@ import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
-import com.leyu.melora.playback.usb.DsdModeDecision
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
-import com.leyu.melora.playback.usb.UsbDirectAudioOutputProvider
-import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,10 +142,6 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }.build()
-        val usbOutputs = UsbDirectAudioOutputProvider(
-            sessionProvider = { UsbExclusiveAudio.state.value.activeSession },
-            onDisconnected = UsbExclusiveAudio::onStreamDisconnected,
-        )
         fun wrapUsbOutput(usbOutput: UsbDirectAudioOutput): AudioOutput {
             val handle = UsbAudioHandle(usbOutput)
             outputRoute.attach(handle)
@@ -189,31 +182,7 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }
-        val usbConnector = object : UsbExclusiveConnector {
-            override fun openPcm(formatConfig: AudioOutputProvider.FormatConfig): Pair<AudioOutputProvider.OutputConfig, AudioOutput>? {
-                if (UsbExclusiveAudio.state.value.activeSession == null) return null
-                val config = try {
-                    usbOutputs.getOutputConfig(formatConfig)
-                } catch (_: AudioOutputProvider.ConfigurationException) {
-                    return null
-                }
-                val usbOutput = try {
-                    usbOutputs.getAudioOutput(config) as UsbDirectAudioOutput
-                } catch (_: AudioOutputProvider.InitializationException) {
-                    return null
-                }
-                return config to wrapUsbOutput(usbOutput)
-            }
-
-            override fun openDsd(decision: DsdModeDecision, sessionId: Int): Pair<AudioOutputProvider.OutputConfig, AudioOutput>? {
-                val (config, usbOutput) = usbOutputs.openDsdOutput(decision, sessionId) ?: return null
-                return config to wrapUsbOutput(usbOutput)
-            }
-        }
         val outputs = object : ForwardingAudioOutputProvider(tracks) {
-            override fun getOutputConfig(formatConfig: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig =
-                tracks.getOutputConfig(formatConfig)
-
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
                 val selection = route.prepare(config)
                 val output = try {
@@ -270,7 +239,7 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }
-        return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities, usbConnector)
+        return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities, ::wrapUsbOutput)
     }
 }
 

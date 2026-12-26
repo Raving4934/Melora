@@ -1,13 +1,12 @@
 package com.leyu.melora.playback.usb
 
 import androidx.media3.common.C
-import androidx.media3.common.Format
-import androidx.media3.common.MimeTypes
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -154,36 +153,23 @@ class UsbDirectAudioOutputTest {
         assertTrue(bridge.closed && released)
     }
 
-    @Test fun selectUsbAltForFormatMapsDepthsAndRejectsUnsupportedRates() {
-        val desc = UsbAudioDescriptor(
-            uacVersion = 2,
-            vendorId = 0x06cb,
-            productId = 0x1595,
-            acIface = 0,
-            asOutIface = 1,
-            clockId = 9,
-            featureId = 2,
-            masterFeatureFlags = 1,
-            ch1FeatureFlags = 2,
-            alts = listOf(
-                UsbAudioAltSetting(1, 1, 2, UsbFormatFlags.PCM, 2, 2, 16, 0x01, UsbSyncType.SYNC, 192, 1),
-                UsbAudioAltSetting(1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1),
-                UsbAudioAltSetting(1, 3, 2, UsbFormatFlags.PCM, 2, 4, 32, 0x01, UsbSyncType.SYNC, 384, 1),
-            ),
-        )
-        val rates = intArrayOf(44_100, 48_000, 96_000, 192_000, 384_000)
-        fun pcmFormat(encoding: Int, rate: Int, ch: Int = 2) = Format.Builder()
-            .setSampleMimeType(MimeTypes.AUDIO_RAW)
-            .setPcmEncoding(encoding)
-            .setSampleRate(rate)
-            .setChannelCount(ch)
-            .build()
-
-        assertEquals(1, selectUsbAltForFormat(desc, rates, true, pcmFormat(C.ENCODING_PCM_16BIT, 44_100))?.altSetting)
-        assertEquals(2, selectUsbAltForFormat(desc, rates, true, pcmFormat(C.ENCODING_PCM_24BIT, 96_000))?.altSetting)
-        assertEquals(3, selectUsbAltForFormat(desc, rates, true, pcmFormat(C.ENCODING_PCM_FLOAT, 384_000))?.altSetting)
-        assertNull(selectUsbAltForFormat(desc, rates, true, pcmFormat(C.ENCODING_PCM_24BIT, 176_400)))
-        assertNull(selectUsbAltForFormat(desc, rates, true, Format.Builder().setSampleMimeType(MimeTypes.AUDIO_FLAC).setSampleRate(48_000).setChannelCount(2).build()))
+    @Test fun openedAltDeterminesContainerSizeEvenWhenValidBitsDiffer() {
+        val packed = FakeBridge().alt.copy(bitResolution = 20)
+        val padded = packed.copy(altSetting = 3, subslotSize = 4, bitResolution = 24)
+        val desc = UsbAudioDescriptor(2, 0, 0, 0, 1, 9, 2, 1, 2, listOf(packed, padded))
+        for ((bits, encoding) in listOf(
+            16 to C.ENCODING_PCM_24BIT, 24 to C.ENCODING_PCM_32BIT, 32 to C.ENCODING_PCM_32BIT,
+        )) {
+            val (alt, rate) = desc.pcmCandidates(intArrayOf(48_000), true, 48_000, bits, 2).first()
+            val bridge = FakeBridge(sampleRate = rate, alt = alt)
+            val out = UsbDirectAudioOutput(bridge, 42, {})
+            val config = out.outputConfig(AudioAttributes.DEFAULT)
+            assertEquals(encoding, config.encoding)
+            assertEquals(alt.subslotSize * 2, Util.getPcmFrameSize(config.encoding, 2))
+            assertEquals(48_000, config.sampleRate)
+            assertEquals(42, config.audioSessionId)
+            out.release()
+        }
     }
 
     @Test fun descriptorReportsSupportedRatesBitDepthsAndDsdCapability() {

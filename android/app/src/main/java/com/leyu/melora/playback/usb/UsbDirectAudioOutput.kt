@@ -2,9 +2,13 @@ package com.leyu.melora.playback.usb
 
 import android.media.AudioDeviceInfo
 import android.os.SystemClock
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.util.Util
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
@@ -83,6 +87,24 @@ internal class UsbDirectAudioOutput(
 
     val headPositionFrames: Int get() = (bridge.stats()?.framesPlayed ?: 0L).toInt()
     val isPlaying: Boolean get() = playing && !released
+
+    // 从已经打开的接口构造 Media3 格式。有效位数不等于 USB 容器字宽。
+    fun outputConfig(attributes: AudioAttributes): AudioOutputProvider.OutputConfig {
+        val alt = bridge.alt
+        val encoding = when (alt.subslotSize) {
+            2 -> C.ENCODING_PCM_16BIT
+            3 -> C.ENCODING_PCM_24BIT
+            else -> C.ENCODING_PCM_32BIT
+        }
+        return AudioOutputProvider.OutputConfig.Builder()
+            .setEncoding(encoding)
+            .setSampleRate(bridge.sampleRate)
+            .setChannelMask(Util.getAudioTrackChannelConfig(alt.channels))
+            .setBufferSize(bufferSizeInFrames.toInt() * alt.channels * alt.subslotSize)
+            .setAudioAttributes(attributes)
+            .setAudioSessionId(sessionId)
+            .build()
+    }
 
     override fun play() {
         if (released) return

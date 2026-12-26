@@ -49,9 +49,10 @@ class UsbAudioDriverInstrumentedTest {
             val targets = listOf(44_100 to 16, 48_000 to 24, 96_000 to 24, 192_000 to 32, 384_000 to 32)
             for ((rate, bits) in targets) {
                 if (s.descriptor.uacVersion == 2 && rate !in s.clockRates) continue
-                val stream = s.openStream(rate, bits, 2)
+                val stream = s.openPcmStream(rate, bits, 2)
                 assertNotNull("openStream failed for $rate/$bits", stream)
                 stream!!.use { st ->
+                    assertEquals(rate, st.sampleRate)
                     val silence = ByteBuffer.allocateDirect(st.frameBytes * 4096)
                     val expected = st.write(silence) / st.frameBytes
                     assertTrue(expected > 0)
@@ -85,7 +86,7 @@ class UsbAudioDriverInstrumentedTest {
         val device = UsbAudioDeviceManager.findAudioDevices(context).firstOrNull()
         assumeTrue("No authorized USB DAC", device != null && UsbAudioDeviceManager.hasPermission(context, device))
         checkNotNull(UsbAudioDeviceManager.openSession(context, device!!)).use { session ->
-            val stream = checkNotNull(session.openStream(48_000, 16, 2))
+            val stream = checkNotNull(session.openPcmStream(48_000, 16, 2))
             val silence = ByteBuffer.allocateDirect(stream.frameBytes * 64)
             val writer = Executors.newSingleThreadExecutor()
             val writing = CountDownLatch(1)
@@ -124,7 +125,7 @@ class UsbAudioDriverInstrumentedTest {
         val session = UsbAudioDeviceManager.openSession(context, device)
         assertNotNull("openSession failed", session)
         session!!.use { s ->
-            val stream = s.openStream(96_000, 24, 2)
+            val stream = s.openPcmStream(96_000, 24, 2)
             assertNotNull("openStream 96k/24bit failed", stream)
             stream!!.use { st ->
                 assertEquals("expected 24-bit stereo frame size", 6, st.frameBytes)

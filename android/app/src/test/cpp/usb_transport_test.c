@@ -19,6 +19,8 @@ static int usb_poll(struct pollfd *fds, nfds_t count, int timeout);
 
 typedef enum {
     RUN,
+    CLOCK_MISMATCH,
+    CLOCK_UNKNOWN,
     HOLD_UNTIL_PAUSED,
     HOLD_AFTER_DSD_CARRY,
     INTERRUPTED,
@@ -73,7 +75,10 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
         case USBDEVFS_CONTROL: {
             struct usbdevfs_ctrltransfer *ctl = data;
             assert(ctl->wLength == 4);
-            if (ctl->bRequestType & 0x80u) write_u32_le(ctl->data, (uint32_t)usb.rate);
+            if (ctl->bRequestType & 0x80u) {
+                if (usb.scenario == CLOCK_UNKNOWN) return 0;
+                write_u32_le(ctl->data, usb.scenario == CLOCK_MISMATCH ? 44100u : (uint32_t)usb.rate);
+            }
             else usb.rate = (int)read_u32_le(ctl->data);
             return ctl->wLength;
         }
@@ -195,7 +200,10 @@ static jlong open_stream(Scenario scenario, int rate, int subslot, DsdOutputMode
     const jlong handle = USB_NATIVE(nativeOpenStream)(
         NULL, NULL, 999, 2, 0, 1, 1, 9, 1, 512, 1,
         scenario == FEEDBACK_ONLY ? 0x81 : 0, 4, 2, subslot, rate, MIN_RING_BYTES, dsd);
-    assert(handle != 0);
+    if (!handle) {
+        assert(scenario == CLOCK_MISMATCH || (scenario == CLOCK_UNKNOWN && dsd != DSD_OUT_PCM_FALLBACK));
+        return 0;
+    }
     usb.stream = (UsbAudioStream *)(intptr_t)handle;
     return handle;
 }
@@ -324,6 +332,12 @@ static void transport_failure(const char *case_name, Scenario scenario, int expe
 }
 
 int main(void) {
+    assert(!open_stream(CLOCK_MISMATCH, 48000, 2, DSD_OUT_PCM_FALLBACK));
+    assert(!open_stream(CLOCK_UNKNOWN, 192000, 3, DSD_OUT_DOP_S24_3LE));
+    const jlong unknown = open_stream(CLOCK_UNKNOWN, 48000, 2, DSD_OUT_PCM_FALLBACK);
+    assert(unknown && !usb.stream->readback_rate);
+    assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, unknown, JNI_FALSE));
+    puts("USB clock: rejected mismatch and unconfirmed DoP, kept unknown PCM unconfirmed");
     pcm_pause_and_wrap(44100, 2);
     pcm_pause_and_wrap(96000, 3);
     pcm_pause_and_wrap(384000, 4);

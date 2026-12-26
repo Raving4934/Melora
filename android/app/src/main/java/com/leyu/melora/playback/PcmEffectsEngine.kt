@@ -8,6 +8,8 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+internal val PCM_PROCESSING_RATES = 4_000..384_000
+
 /**
  * 单一软件音效链，仅由音频线程访问。系数在一段转场中保持固定，交叉淡化的是输出，
  * 不是滤波器系数。两组状态/延迟线在格式建立时一次分配，快速请求只覆盖下一个目标。
@@ -18,7 +20,7 @@ internal class PcmEffectsEngine(
     initialPreset: AudioEffects.Preset = AudioEffects.preset(AudioEffects.OFF),
 ) {
     init {
-        require(sampleRate in 4_000..384_000)
+        require(sampleRate in PCM_PROCESSING_RATES)
         require(channelCount in 1..8)
     }
 
