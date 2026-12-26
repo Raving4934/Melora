@@ -502,10 +502,24 @@ class PlayerLyricsPagingTest {
     @Test fun immersiveCoverLyricsCanBrowseWithNormalMiniLyricsDisabled() =
         assertImmersiveCoverBrowse(wide = false, miniLyrics = false)
 
+    private fun browseCoverLyrics(firstLine: String) {
+        val preview = compose.onNodeWithTag("player-mini-lyrics", useUnmergedTree = true)
+        compose.awaitStable(preview)
+        compose.onNode(
+            hasText(firstLine) and hasAnyAncestor(hasTestTag("player-mini-lyrics")),
+            useUnmergedTree = true,
+        ).performTouchInput { click(center) }
+        compose.mainClock.advanceTimeBy(1_500)
+        assertCoverPageSettled()
+        preview.performTouchInput {
+            swipe(Offset(center.x, height * 0.8f), Offset(center.x, height * 0.2f), durationMillis = 600)
+        }
+        compose.mainClock.advanceTimeBy(600)
+    }
+
     private fun assertImmersiveCoverBrowse(wide: Boolean, miniLyrics: Boolean = true) {
         val lines = List(20) { LyricLine(it * 5_000L, "测试歌词 ${it + 1}") }
         showPlayer(immersive = true, wide = wide, miniLyrics = miniLyrics, lines = lines)
-        val preview = compose.onNodeWithTag("player-mini-lyrics", useUnmergedTree = true).assertIsDisplayed()
         val guide = compose.onNodeWithTag("lyric-browse-play", useUnmergedTree = true)
         val time = compose.onNodeWithTag("lyric-browse-time", useUnmergedTree = true)
         val list = compose.onNode(
@@ -518,20 +532,9 @@ class PlayerLyricsPagingTest {
         val before = scrollPosition()
         compose.mainClock.autoAdvance = false
         try {
-            val firstLine = compose.onNode(
-                hasText(lines.first().text) and hasAnyAncestor(hasTestTag("player-mini-lyrics")),
-                useUnmergedTree = true,
-            )
-            firstLine.performTouchInput { click(center) }
-            compose.mainClock.advanceTimeBy(1_500)
-            assertCoverPageSettled()
-
-            preview.performTouchInput {
-                swipe(Offset(center.x, height * 0.8f), Offset(center.x, height * 0.2f), durationMillis = 600)
-            }
-            compose.mainClock.advanceTimeBy(600)
+            browseCoverLyrics(lines.first().text)
             assertTrue("垂直拖动应滚动封面页的沉浸歌词", scrollPosition() > before)
-            guide.assertIsDisplayed()
+            compose.awaitStable(guide)
             time.assertIsDisplayed().performTouchInput { click(center) }
             compose.mainClock.advanceTimeBy(1_500)
             guide.assertDoesNotExist()
@@ -552,20 +555,9 @@ class PlayerLyricsPagingTest {
 
     @Test fun immersiveCoverWithoutLyricsStaysOnTheCover() {
         showPlayer(immersive = true, lines = emptyList())
-        val preview = compose.onNodeWithTag("player-mini-lyrics", useUnmergedTree = true).assertIsDisplayed()
-        val placeholder = compose.onNode(
-            hasText("暂无歌词") and hasAnyAncestor(hasTestTag("player-mini-lyrics")),
-            useUnmergedTree = true,
-        )
         compose.mainClock.autoAdvance = false
         try {
-            placeholder.performTouchInput { click(center) }
-            compose.mainClock.advanceTimeBy(1_500)
-            assertCoverPageSettled()
-            preview.performTouchInput {
-                swipe(Offset(center.x, height * 0.8f), Offset(center.x, height * 0.2f), durationMillis = 600)
-            }
-            compose.mainClock.advanceTimeBy(600)
+            browseCoverLyrics("暂无歌词")
             compose.onNodeWithTag("lyric-browse-play", useUnmergedTree = true).assertDoesNotExist()
             assertCoverPageSettled()
         } finally {

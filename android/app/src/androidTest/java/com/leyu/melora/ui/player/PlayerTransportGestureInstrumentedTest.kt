@@ -28,6 +28,7 @@ import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -425,10 +426,10 @@ class PlayerTransportGestureInstrumentedTest {
             )
         }
         val slider = compose.onNodeWithTag("player-mini-seek-slider")
-        val initial = slider.fetchSemanticsNode().boundsInRoot
+        val initial = compose.awaitStable(slider)
         for (value in listOf(600_000L, 5_999_999L, 6_000_000L)) {
             compose.runOnIdle { position.value = value }
-            assertEquals(initial, slider.fetchSemanticsNode().boundsInRoot)
+            assertEquals(initial, compose.boundsInSameFrame(slider).single())
         }
     }
 
