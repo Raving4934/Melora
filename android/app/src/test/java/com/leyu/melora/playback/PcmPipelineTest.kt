@@ -13,6 +13,8 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import com.google.common.primitives.ImmutableIntArray
+import com.leyu.melora.playback.usb.UsbDirectAudioOutput
+import com.leyu.melora.playback.usb.UsbDirectAudioOutputTest.FakeBridge
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -251,11 +253,42 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun closedUsbDoesNotHoldSonicTailOrBlockTheNextStream() {
+        for (failFirst in listOf(false, true)) RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val bridge = FakeBridge(sampleRate = 48_000).apply { maxAcceptBytes = Int.MAX_VALUE }
+            var failures = 0
+            val usb = UsbDirectAudioOutput(bridge, 0, { failures++ }, { 0L })
+            playback.nextOutput = usb
+            val sink = playback.sink
+            sink.setPlaybackParameters(PlaybackParameters(1.5f))
+            playback.write(data(12_007 * 2), 0)
+            if (failFirst) {
+                bridge.returnDisconnect = true
+                assertFalse(usb.write(data(2), 1, 0))
+                assertEquals(1, failures)
+            }
+            bridge.closedFlag = true
+            if (failFirst) {
+                playback.write(data(12_007 * 2), 300_000)
+                assertTrue(playback.bytes.size() > 0)
+            } else {
+                repeat(3) { sink.playToEndOfStream() }
+                assertTrue(sink.isEnded)
+                assertEquals(0, playback.bytes.size())
+            }
+            assertTrue(bridge.closed)
+            assertFalse(bridge.eosSignaled)
+            assertFalse(bridge.flushed)
+            assertFalse(sink.hasPendingData())
+        }
+    }
+
     private class RecordingSink(preset: AudioEffects.Preset) : AutoCloseable {
         private val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
             .setSampleRate(48_000).setChannelCount(1).setPcmEncoding(C.ENCODING_PCM_16BIT).build()
         val config = AudioSink.AudioSinkConfig.Builder(format).build()
         val bytes = ByteArrayOutputStream()
+        var nextOutput: AudioOutput? = null
         private val outputs = object : AudioOutputProvider {
             override fun getFormatSupport(config: AudioOutputProvider.FormatConfig) =
                 AudioOutputProvider.FormatSupport.Builder()
@@ -271,7 +304,10 @@ class PcmPipelineTest {
                     .setBufferSize(8_192).setAudioSessionId(spec.audioSessionId)
                     .setAudioAttributes(spec.audioAttributes).build()
 
-            override fun getAudioOutput(config: AudioOutputProvider.OutputConfig) = object : AudioOutput {
+            override fun getAudioOutput(config: AudioOutputProvider.OutputConfig) =
+                nextOutput?.also { nextOutput = null } ?: recordingOutput(config)
+
+            private fun recordingOutput(config: AudioOutputProvider.OutputConfig) = object : AudioOutput {
                 override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
                     val chunk = ByteArray(minOf(146, buffer.remaining()))
                     buffer.get(chunk)

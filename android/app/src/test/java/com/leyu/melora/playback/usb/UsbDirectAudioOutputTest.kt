@@ -12,7 +12,7 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class UsbDirectAudioOutputTest {
-    private class FakeBridge(
+    internal class FakeBridge(
         override val sampleRate: Int = 96_000,
         override val alt: UsbAudioAltSetting = UsbAudioAltSetting(
             1, 2, 2, UsbFormatFlags.PCM, 2, 3, 24, 0x01, UsbSyncType.SYNC, 288, 1,
