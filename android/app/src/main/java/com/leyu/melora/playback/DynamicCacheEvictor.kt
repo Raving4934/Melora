@@ -102,10 +102,11 @@ class DynamicCacheEvictor(
         return max > 0L && (!blocked || currentBytes < max)
     }
 
-    /** 清空全部缓存内容（播放服务运行中安全清理）。 */
+    /** 主动清理未占用的缓存。播放与下载仍可能跨分片读取，整个资源都需保留。 */
     fun clearAll(target: Cache) {
         withCacheLock(target) {
-            val failed = target.keys.toList().filter { key -> runCatching { target.removeResource(key) }.isFailure }
+            val failed = target.keys.filterNot(::isProtected)
+                .filter { key -> runCatching { target.removeResource(key) }.isFailure }
             // 部分删除失败后按真实缓存重建账本，不能把仍存在的数据报成0字节。
             refreshFromCacheLocked(target)
             if (failed.isNotEmpty()) throw IOException("${failed.size} 项音频缓存无法删除，请重试")
