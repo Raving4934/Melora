@@ -63,7 +63,10 @@ internal object UsbExclusiveAudio {
     private var lastSystemVolume: SystemVolume? = null
     private var pendingVolume: UsbAudioDeviceSession? = null
     private var pendingFailure: UsbAudioDeviceSession? = null
-    private var pendingPreflight: Snapshot? = null
+    private class Preflight(val snapshot: Snapshot)
+    @Volatile private var pendingPreflight: Preflight? = null
+    // 仅在 USB 执行器访问，后续准备前先关闭旧的未接管连接。
+    private var unclaimedConnection: UsbAudioDeviceManager.PreparedDevice? = null
     private var player: ExoPlayer? = null
     private var onOutputStopped: ((Boolean) -> Unit)? = null
 
@@ -176,8 +179,9 @@ internal object UsbExclusiveAudio {
     private fun startClaim(context: Context, device: UsbDevice) {
         val player = player ?: return
         val current = state.value
-        if (pendingPreflight === current) return
-        pendingPreflight = current
+        if (pendingPreflight?.snapshot === current) return
+        val request = Preflight(current)
+        pendingPreflight = request
         val stateAtRequest = player.playbackState
         val resumeIndex = if (player.playWhenReady &&
             (stateAtRequest == Player.STATE_READY || stateAtRequest == Player.STATE_BUFFERING)
@@ -185,11 +189,15 @@ internal object UsbExclusiveAudio {
         val mediaId = player.currentMediaItem?.mediaId
         val main = Handler(Looper.getMainLooper())
         ioExecutor.execute {
+            if (pendingPreflight !== request) return@execute
+            unclaimedConnection?.close()
             val prepared = UsbAudioDeviceManager.prepareDevice(context, device)
+            unclaimedConnection = prepared
             main.post ready@{
-                if (pendingPreflight === current) pendingPreflight = null
-                if (state.value !== current || this.player !== player) {
-                    if (prepared != null) ioExecutor.execute(prepared::close)
+                val accepted = pendingPreflight === request
+                if (accepted) pendingPreflight = null
+                if (!accepted || state.value !== current || this.player !== player) {
+                    if (prepared != null) ioExecutor.execute { releasePrepared(prepared) }
                     return@ready
                 }
                 if (prepared == null) {
@@ -200,6 +208,7 @@ internal object UsbExclusiveAudio {
                 mutableState.value = current.copy(phase = Phase.CLAIMING, generation = generation)
                 val rendering = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
                 transferAfterStop(player.takeIf { rendering }) {
+                    if (unclaimedConnection === prepared) unclaimedConnection = null
                     val session = prepared.use {
                         if (state.value.generation != generation) return@transferAfterStop
                         activateSession(context, it, generation)
@@ -218,6 +227,11 @@ internal object UsbExclusiveAudio {
                 }
             }
         }
+    }
+
+    private fun releasePrepared(prepared: UsbAudioDeviceManager.PreparedDevice) {
+        if (unclaimedConnection === prepared) unclaimedConnection = null
+        prepared.close()
     }
 
     // 接管和交还都排在播放线程的停轨操作之后。服务销毁时由 release() 停轨。
@@ -347,6 +361,7 @@ internal object UsbExclusiveAudio {
     }
 
     fun disable(interrupted: Boolean = false) {
+        pendingPreflight = null
         val toClose = synchronized(lock) {
             val prev = mutableState.value
             when (prev.phase) {
