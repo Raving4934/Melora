@@ -307,20 +307,21 @@ export default {
     })
       .then(({ body }) => {
         if (body.code != 0) return this.search(text, page, limit, ++retryNum)
-        // console.log(body.data.list)
         return {
           list: body.data.list.map(item => {
-            if (!item?.dissid) return null
+            if (!item?.dissid || typeof item.dissname !== 'string') return null
+            const author = item.creator?.name
             return {
               play_count: formatPlayCount(item.listennum),
               id: String(item.dissid),
-              author: decodeName(item.creator?.name),
+              author: typeof author === 'string' ? decodeName(author) : '',
               name: decodeName(item.dissname),
               time: dateFormat(item.createtime, 'Y-M-D'),
               img: item.imgurl,
               // grade: item.favorcnt / 10,
               total: item.song_count,
-              desc: decodeName(decodeName(item.introduction)).replace(/<br>/g, '\n'),
+              desc: typeof item.introduction === 'string'
+                ? decodeName(decodeName(item.introduction)).replace(/<br>/g, '\n') : '',
               source: 'tx',
             }
           }),

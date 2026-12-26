@@ -182,7 +182,7 @@ class SearchScreenInstrumentedTest {
     }
 
     @Test fun tappingPlaylistSuggestionSubmitsItsNameInsidePlaylistSearch() {
-        val name = "用于提交的歌单联想"
+        val name = "用于提交的歌单联想-$keyword"
         val result = "提交后返回的歌单"
         cachePlaylistSearch(platform, keyword, name)
         cachePlaylistSearch(platform, name, result)
@@ -195,7 +195,8 @@ class SearchScreenInstrumentedTest {
         suggestion.performClick()
         compose.awaitStable(compose.onNodeWithText(result))
         field.assertTextContains(name)
-        compose.runOnIdle { assertEquals(name, UserLibrary.searchHistory.value.first()) }
+        compose.waitUntil(5_000) { UserLibrary.searchHistory.value.firstOrNull() == name }
+        compose.runOnIdle { assertEquals(name, UserLibrary.searchHistory.value.firstOrNull()) }
     }
 
     @Test fun emptyPlaylistSuggestionsStillAllowKeyboardSearch() {
@@ -492,6 +493,31 @@ class SearchScreenInstrumentedTest {
         resultsList().performTouchInput { swipeUp() }
         loading.assertDoesNotExist()
         compose.runOnIdle { assertEquals(listOf(2, 3), pages.requests) }
+    }
+
+    @Test fun emptyPlaylistPageFillsOnceAndThenAllowsExplicitContinuation() {
+        val pages = showPlaylists(IntRange.EMPTY)
+        val loading = compose.onNodeWithText("正在加载…")
+        compose.awaitStable(loading)
+        compose.runOnIdle {
+            assertEquals(listOf(2), pages.requests)
+            pages.complete(SearchResults(page = 2, hasMore = true))
+        }
+
+        val continueSearch = compose.onNode(hasText("当前页暂无可显示的歌单，点击继续查找") and hasClickAction())
+        compose.awaitStable(continueSearch)
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.runOnIdle { assertEquals(listOf(2), pages.requests) }
+
+        continueSearch.performClick()
+        compose.awaitStable(loading)
+        compose.runOnIdle {
+            assertEquals(listOf(2, 3), pages.requests)
+            pages.complete(SearchResults(page = 3, playlists = listOf(playlist(41)), hasMore = false))
+        }
+        compose.awaitStable(compose.onNodeWithText("测试歌单 41"))
+        continueSearch.assertDoesNotExist()
+        loading.assertDoesNotExist()
     }
 
     private fun showPlaylists(firstPage: IntRange): PlaylistPages {

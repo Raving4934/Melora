@@ -106,6 +106,8 @@ internal fun SearchResultsContent(
     val source = if (category == SearchCategory.Audiobook) sourceAliasDisplay("kw", "酷我")
         else sourceAliasDisplay(selectedPlatform.id, selectedPlatform.label)
     val footerKey = if (songResults) results.songs.size else results.playlists.size
+    val continuePlaylistSearch = category == SearchCategory.Playlist && results.isEmpty &&
+        results.hasMore && !loading && error == null
     LoadMoreOnScroll(
         listState, enabled = results.hasMore && error == null, loading = loading,
         contentCount = footerKey,
@@ -161,12 +163,13 @@ internal fun SearchResultsContent(
                 item(footerKey) {
                     Box(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .then(if (error != null) Modifier.clickable(onClick = onLoadPage) else Modifier),
+                            .then(if (error != null || continuePlaylistSearch) Modifier.clickable(onClick = onLoadPage) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {
                         val status = when {
                             error != null -> "加载失败，点击重试"
                             loading -> "正在加载…"
+                            continuePlaylistSearch -> "当前页暂无可显示的歌单，点击继续查找"
                             results.isEmpty -> "当前页暂无匹配内容，上滑继续查找"
                             else -> null
                         }
