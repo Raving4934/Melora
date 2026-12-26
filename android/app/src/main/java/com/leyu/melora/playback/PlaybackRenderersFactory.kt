@@ -102,7 +102,7 @@ internal class PlaybackRenderersFactory(
                     active?.let { (it.sampleRate / 20).coerceAtLeast(1) } ?: 1,
                     inputEnded = active != null && hasReadStreamToEnd(),
                 )
-                val failure = message as? AudioOutputProbe.Failure ?: return
+                val failure = message as? MonitoredPlaybackFailure.Stalled ?: return
                 // 有效播放令牌由主线程暂停/切项时取消；renderer提前disabled本身可能就是故障，不能永久排除。
                 if (outputProbe.stillStalled(failure)) {
                     // 这是当前播放项的健康错误；TYPE_RENDERER会被SDK归因到预读项并强制跳集。

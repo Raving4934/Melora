@@ -18,6 +18,24 @@ import com.leyu.melora.playback.sdk.OnlineSong
 internal const val ERROR_CODE_AUDIO_OUTPUT_STALLED = PlaybackException.CUSTOM_ERROR_CODE_BASE + 1
 internal const val ERROR_CODE_AUDIO_PREVIEW = PlaybackException.CUSTOM_ERROR_CODE_BASE + 2
 
+/** 监测线程提交的错误只能由原播放槽接收。试听判定还依赖当时的资源。 */
+internal sealed class MonitoredPlaybackFailure(
+    private val slot: PlaybackSlotKey, private val index: Int, message: String,
+) : IllegalStateException(message) {
+    @Volatile var cancelled = false
+
+    fun matches(current: PlaybackSlotKey, itemIndex: Int, resource: String?) =
+        slot == current && index == itemIndex && (this !is Preview || resourceId == resource)
+
+    class Stalled(
+        val snapshot: AudioOutputProbe.Snapshot, slot: PlaybackSlotKey, index: Int,
+        val resumePositionMs: Long, val recoveryGeneration: Long,
+    ) : MonitoredPlaybackFailure(slot, index, "Playback position advanced without audio output")
+
+    class Preview(slot: PlaybackSlotKey, index: Int, val resourceId: String) :
+        MonitoredPlaybackFailure(slot, index, "Audio is much shorter than the catalog recording")
+}
+
 /** 字节和播放头均在播放线程采集，主线程只观察不可变快照。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class AudioOutputProbe {
@@ -28,15 +46,6 @@ internal class AudioOutputProbe {
         val periodUid: Any? = null,
         val inputEnded: Boolean = false,
     )
-    class Failure(
-        val snapshot: Snapshot,
-        val slot: PlaybackSlotKey,
-        val itemIndex: Int,
-        val resumePositionMs: Long,
-        val recoveryGeneration: Long,
-    ) : IllegalStateException("Playback position advanced without audio output") {
-        @Volatile var cancelled = false
-    }
 
     @Volatile var snapshot = Snapshot()
         private set
@@ -64,7 +73,7 @@ internal class AudioOutputProbe {
         }
     }
 
-    fun stillStalled(failure: Failure): Boolean = !failure.cancelled && snapshot == failure.snapshot
+    fun stillStalled(failure: MonitoredPlaybackFailure.Stalled): Boolean = !failure.cancelled && snapshot == failure.snapshot
 
     companion object {
         const val CHECK_OUTPUT = Renderer.MSG_CUSTOM_BASE
@@ -78,13 +87,7 @@ internal class AudioOutputMonitor(
     private val probe: AudioOutputProbe,
     private val watchdog: AudioOutputWatchdog = AudioOutputWatchdog(),
 ) : Player.Listener, AnalyticsListener {
-    class PreviewFailure(val slot: PlaybackSlotKey, val itemIndex: Int, val resourceId: String) :
-        IllegalStateException("Audio is much shorter than the catalog recording") {
-        @Volatile var cancelled = false
-    }
-
-    private var pendingFailure: AudioOutputProbe.Failure? = null
-    private var pendingPreview: PreviewFailure? = null
+    private var pendingFailure: MonitoredPlaybackFailure? = null
     private var closed = false
     private var previousOutput = probe.snapshot
     private var healthySinceMs: Long? = null
@@ -108,7 +111,7 @@ internal class AudioOutputMonitor(
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
-        if (closed || pendingPreview != null || pendingFailure != null || !player.isPlaying ||
+        if (closed || pendingFailure != null || !player.isPlaying ||
             !events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY) ||
             player.isPlayingAd || player.isCurrentMediaItemLive || player.isCurrentMediaItemDynamic
@@ -119,8 +122,8 @@ internal class AudioOutputMonitor(
         val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return
         if (song.source == LocalSong.SOURCE || !isPreviewDuration(song.intervalSeconds, player.duration)) return
 
-        val failure = PreviewFailure(item.playbackSlotKey(), player.currentMediaItemIndex, resource)
-        pendingPreview = failure
+        val failure = MonitoredPlaybackFailure.Preview(item.playbackSlotKey(), player.currentMediaItemIndex, resource)
+        pendingFailure = failure
         Log.w(TAG, "preview uid=${playbackDiagnosticId(uid)} expectedSeconds=${song.intervalSeconds} durationMs=${player.duration}")
         // 在播放线程结束旧资源，让控制器从 IDLE 使用同一套错误恢复。
         this.player.createMessage { _, _ ->
@@ -147,7 +150,7 @@ internal class AudioOutputMonitor(
     }
 
     fun check(nowMs: Long = SystemClock.elapsedRealtime()) {
-        if (closed || pendingPreview != null) return
+        if (closed || pendingFailure is MonitoredPlaybackFailure.Preview) return
         // 普通采样与报错前的最终复查都在播放线程读硬件，主线程不会查询或持有 AudioTrack。
         val output = probe.snapshot
         val item = player.currentMediaItem
@@ -173,7 +176,7 @@ internal class AudioOutputMonitor(
             "generation=${output.generation} writtenBytes=${output.writtenBytes} playedFrames=${output.playedFrames} " +
             "input=${counters?.queuedInputBufferCount} output=${counters?.renderedOutputBufferCount} " +
             formatDescription(player.audioFormat))
-        val failure = AudioOutputProbe.Failure(output, item.playbackSlotKey(), player.currentMediaItemIndex,
+        val failure = MonitoredPlaybackFailure.Stalled(output, item.playbackSlotKey(), player.currentMediaItemIndex,
             watchdog.resumePositionMs, PlaybackController.recoveryGeneration)
         pendingFailure = failure
         player.createMessage(probe.renderer).setType(AudioOutputProbe.CHECK_OUTPUT).setPayload(failure).send()
@@ -213,8 +216,6 @@ internal class AudioOutputMonitor(
     private fun reset() {
         pendingFailure?.cancelled = true
         pendingFailure = null
-        pendingPreview?.cancelled = true
-        pendingPreview = null
         watchdog.reset()
         healthySinceMs = null
     }

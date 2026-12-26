@@ -814,21 +814,17 @@ object PlaybackController {
     private fun handlePlayerError(error: PlaybackException) {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
-        val expectedUid = item.mediaId
+        val expectedIndex = player.currentMediaItemIndex
         val expectedSlot = item.playbackSlotKey()
-        val itemUri = item.localConfiguration?.uri
-        val resolution = TrackRegistry.resolved(expectedUid, itemUri)
-        val stall = error.cause as? AudioOutputProbe.Failure
-        if (stall != null && (stall.slot != expectedSlot || stall.itemIndex != player.currentMediaItemIndex ||
+        val slot = TrackRegistry.slot(expectedSlot)
+        val resolution = slot?.resolution
+        val monitored = error.cause as? MonitoredPlaybackFailure
+        if (monitored != null && (!monitored.matches(expectedSlot, expectedIndex, resolution?.resourceId) ||
                 player.playbackState != Player.STATE_IDLE || player.playerError?.timestampMs != error.timestampMs)) return
-        val preview = error.cause as? AudioOutputMonitor.PreviewFailure
-        if (preview != null && (preview.slot != expectedSlot || preview.itemIndex != player.currentMediaItemIndex ||
-                resolution?.resourceId != preview.resourceId ||
-                player.playbackState != Player.STATE_IDLE || player.playerError?.timestampMs != error.timestampMs)) return
+        val stall = monitored as? MonitoredPlaybackFailure.Stalled
         val resumeAt = stall?.takeIf { it.recoveryGeneration == recoveryGeneration }?.resumePositionMs
         interruptRecovery()
         val generation = recoveryGeneration
-        val expectedIndex = player.currentMediaItemIndex
         fun isCurrent(): Boolean =
             controller === player && generation == recoveryGeneration &&
                 player.currentMediaItemIndex == expectedIndex && player.currentMediaItem?.playbackSlotKey() == expectedSlot
@@ -873,9 +869,8 @@ object PlaybackController {
                 showMessage("加载失败，点击播放重试", Kind.Failure)
                 return@launch
             }
-            val track = failedTrack ?: _state.value.current?.takeIf { it.audioUid == expectedUid } ?: return@launch
+            val track = failedTrack ?: _state.value.current?.takeIf { it.audioUid == expectedSlot.uid } ?: return@launch
             val resourceId = resolution?.resourceId
-            val slot = TrackRegistry.slot(track.audioUid, itemUri)
             if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
                 if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || uri == null || slot == null ||
                     !errorRecovery.allowLocalRetry(uri, SystemClock.elapsedRealtime())
@@ -884,7 +879,7 @@ object PlaybackController {
                 slot.invalidate()
                 return@launch prepare("本地文件无法播放，正在尝试其它可用资源…")
             }
-            if (resourceId != null && slot != null) {
+            if (resourceId != null) {
                 if (error.rejectsAudioFile()) SourceResolver.rejectResource(resourceId)
                 val expiredUrl = error.expiredPlaybackUrl()
                 if (expiredUrl != null) SourceResolver.invalidateUrl(expiredUrl)

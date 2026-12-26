@@ -6,7 +6,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioOutputProbeTest {
-    private fun AudioOutputProbe.failure() = AudioOutputProbe.Failure(snapshot, PlaybackSlotKey("chapter", "fixture://chapter"), 0, 0, 0)
+    private fun AudioOutputProbe.failure() = MonitoredPlaybackFailure.Stalled(snapshot, PlaybackSlotKey("chapter", "fixture://chapter"), 0, 0, 0)
+
+    @Test fun monitorErrorsNeverFollowARepeatedSlotOrChangedPreviewSource() {
+        val slot = PlaybackSlotKey("chapter", "fixture://chapter")
+        val repeat = slot.copy(uri = "fixture://repeat")
+        val stall = AudioOutputProbe().failure()
+        val preview = MonitoredPlaybackFailure.Preview(slot, 0, "source-A")
+        for (failure in listOf(stall, preview)) {
+            assertTrue(failure.matches(slot, 0, "source-A"))
+            assertFalse(failure.matches(repeat, 0, "source-A"))
+            assertFalse(failure.matches(slot, 1, "source-A"))
+        }
+        assertFalse(preview.matches(slot, 0, "source-B"))
+        assertFalse(preview.matches(slot, 0, null))
+        assertTrue(stall.matches(slot, 0, null))
+    }
 
     @Test fun resumedOutputInvalidatesAnAlreadyQueuedFailure() {
         val probe = AudioOutputProbe()
