@@ -28,7 +28,7 @@ internal class UsbAudioStream internal constructor(
     }
 
     @Synchronized
-    fun start(): Boolean = !isClosed && owner.clockSelected(alt) && NativeUsbAudio.nativeStartStream(handle)
+    fun start(): Boolean = !isClosed && NativeUsbAudio.nativeStartStream(handle)
 
     @Synchronized
     fun pause() {
@@ -136,13 +136,6 @@ internal class UsbAudioDeviceSession internal constructor(
         return null
     }
 
-    // 设备面板可在授权或暂停后切换时钟，开流与恢复前都要核对。
-    internal fun clockSelected(alt: UsbAudioAltSetting): Boolean {
-        val selector = alt.selector ?: return true
-        val pin = NativeUsbAudio.nativeClockPin(connection.fileDescriptor, descriptor.acIface, selector.id)
-        return selector.source(pin) == alt.clockId
-    }
-
     @Synchronized
     private fun openStream(alt: UsbAudioAltSetting, sampleRate: Int, mode: DsdOutputMode): UsbAudioStream? {
         if (isClosing) return null
@@ -152,7 +145,6 @@ internal class UsbAudioDeviceSession internal constructor(
             val byteRate = sampleRate * if (mode.isNative) 4 else 2
             (byteRate / 5) * 2
         } else (sampleRate / 3) * alt.channels * alt.subslotSize
-        if (!clockSelected(alt)) return null
         val handle = NativeUsbAudio.nativeOpenStream(
             fd = connection.fileDescriptor,
             uacVersion = alt.uacVersion,
@@ -160,6 +152,10 @@ internal class UsbAudioDeviceSession internal constructor(
             asIface = alt.ifaceNum,
             altSetting = alt.altSetting,
             clockId = alt.clockId,
+            selectorId = alt.selector?.id ?: 0,
+            selectorPins = alt.selector?.sources?.foldIndexed(0) { index, pins, source ->
+                if (source == alt.clockId) pins or (1 shl index) else pins
+            } ?: 0,
             epAddr = alt.epAddr,
             epMps = alt.maxPacketSize,
             epInterval = alt.interval,

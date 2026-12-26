@@ -43,6 +43,8 @@ internal object NativeUsbAudio {
         asIface: Int,
         altSetting: Int,
         clockId: Int,
+        selectorId: Int,
+        selectorPins: Int,
         epAddr: Int,
         epMps: Int,
         epInterval: Int,
