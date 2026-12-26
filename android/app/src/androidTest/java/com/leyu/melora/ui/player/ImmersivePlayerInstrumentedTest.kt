@@ -562,7 +562,15 @@ class ImmersivePlayerInstrumentedTest {
     fun largePortraitLyricFocusReturnsWithoutOvershoot() =
         verifyPortraitLyricReturn(DpSize(640.dp, 900.dp))
 
-    private fun verifyPortraitLyricReturn(viewport: DpSize) {
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun vinylPortraitLyricFocusReturnsWithoutOvershoot() =
+        verifyPortraitLyricReturn(DpSize(360.dp, 780.dp), PlayerCoverStyle.Vinyl)
+
+    private fun verifyPortraitLyricReturn(
+        viewport: DpSize,
+        style: PlayerCoverStyle = PlayerCoverStyle.Circle,
+    ) {
         val originalMiniLyrics = MeloraSettings.miniLyricsEnabled.value
         val originalHideStatusBar = MeloraSettings.hideStatusBar.value
         val activeText = "沿着海边走过那条长街一路听见远方的灯火与潮声"
@@ -575,7 +583,7 @@ class ImmersivePlayerInstrumentedTest {
             showPlayer(
                 motionEnabled = true,
                 viewport = viewport,
-                artworkStyle = PlayerCoverStyle.Circle,
+                artworkStyle = style,
                 linesOverride = mutableStateOf(lines),
                 positionMs = 42_000L,
                 simulateSystemBars = true,
@@ -583,38 +591,39 @@ class ImmersivePlayerInstrumentedTest {
             val focus = compose.onNodeWithText(activeText, useUnmergedTree = true)
             compose.runOnIdle { dispatchPlayerBars(statusVisible = false, navigationVisible = true) }
             val normalY = compose.awaitStable(focus).center.y
-            compose.runOnIdle {
-                immersive.value = true
-                dispatchPlayerBars(statusVisible = false)
-            }
-            val immersiveY = compose.awaitStable(focus).center.y
-
             compose.mainClock.autoAdvance = false
-            compose.runOnIdle { immersive.value = false }
-            val during = List(36) { frameIndex ->
-                if (frameIndex == 7) {
-                    compose.runOnIdle { dispatchPlayerBars(statusVisible = false, navigationVisible = true) }
+            fun transition(enter: Boolean, start: Float): Float {
+                val label = if (enter) "进入" else "退出"
+                compose.runOnIdle {
+                    immersive.value = enter
+                    if (enter) dispatchPlayerBars(statusVisible = false)
                 }
-                compose.mainClock.advanceTimeByFrame()
-                val bounds = compose.boundsInSameFrame(focus).single()
-                assertFalse("退出沉浸第 ${frameIndex + 1} 帧丢失当前歌词", bounds.isEmpty)
-                bounds.center.y
+                val during = List(36) { frameIndex ->
+                    if (!enter && frameIndex == 7) {
+                        compose.runOnIdle { dispatchPlayerBars(statusVisible = false, navigationVisible = true) }
+                    }
+                    compose.mainClock.advanceTimeByFrame()
+                    val bounds = compose.boundsInSameFrame(focus).single()
+                    assertFalse("${label}沉浸第 ${frameIndex + 1} 帧丢失当前歌词", bounds.isEmpty)
+                    bounds.center.y
+                }
+                compose.mainClock.advanceTimeBy(1_000)
+                val end = compose.boundsInSameFrame(focus).single().center.y
+                val trajectory = listOf(start) + during + end
+                val direction = if (end >= start) 1f else -1f
+                var furthest = 0f
+                for (y in trajectory) {
+                    val travelled = (y - start) * direction
+                    assertTrue("${label}时当前句不应折返，轨迹=$trajectory", travelled >= furthest - 4f)
+                    furthest = maxOf(travelled, furthest)
+                }
+                val maximumStep = maxOf(5f, abs(end - start) * 0.24f)
+                assertTrue("${label}时当前句不能突然跳位，轨迹=$trajectory",
+                    trajectory.zipWithNext().all { (before, after) -> abs(before - after) <= maximumStep })
+                return end
             }
-            compose.mainClock.advanceTimeBy(1_000)
-            val restoredY = compose.boundsInSameFrame(focus).single().center.y
-            assertEquals(normalY, restoredY, 1f)
-
-            val trajectory = listOf(immersiveY) + during + restoredY
-            val direction = if (normalY >= immersiveY) 1f else -1f
-            var furthest = 0f
-            for (y in trajectory) {
-                val travelled = (y - immersiveY) * direction
-                assertTrue("退出时当前句不应折返，轨迹=$trajectory", travelled >= furthest - 4f)
-                furthest = maxOf(travelled, furthest)
-            }
-            val maximumStep = maxOf(5f, abs(normalY - immersiveY) * 0.24f)
-            assertTrue("退出时当前句不能突然跳位，轨迹=$trajectory",
-                trajectory.zipWithNext().all { (before, after) -> abs(before - after) <= maximumStep })
+            val immersiveY = transition(enter = true, start = normalY)
+            assertEquals(normalY, transition(enter = false, start = immersiveY), 1f)
         } finally {
             compose.mainClock.autoAdvance = true
             MeloraSettings.miniLyricsEnabled.value = originalMiniLyrics
