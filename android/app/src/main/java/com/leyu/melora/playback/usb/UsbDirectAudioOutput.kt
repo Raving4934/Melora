@@ -150,14 +150,14 @@ internal class UsbDirectAudioOutput(
 
     override fun getPositionUs(): Long {
         val s = bridge.stats()
-        if (stopped && (bridge.isClosed || s == null || s.disconnected)) return Long.MAX_VALUE
+        if (stopped && (bridge.isClosed || s == null || s.lastErrno != 0)) return Long.MAX_VALUE
         return bridge.positionUs()
     }
 
     override fun getPlaybackParameters(): PlaybackParameters = params
     override fun isStalled(): Boolean {
         val s = bridge.stats()
-        return bridge.isClosed || s == null || s.disconnected
+        return bridge.isClosed || s == null || s.lastErrno != 0
     }
     override fun addListener(listener: AudioOutput.Listener) { listeners.add(listener) }
     override fun removeListener(listener: AudioOutput.Listener) { listeners.remove(listener) }

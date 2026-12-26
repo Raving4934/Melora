@@ -51,6 +51,7 @@ enum {
     MIN_RING_BYTES = 65536,
     MAX_RING_BYTES = 2097152,
     ALT_ENTRY_INTS = 13,
+    OUT_PROGRESS_TIMEOUT_MS = 300,
 };
 
 static int64_t now_ms(void) {
@@ -122,9 +123,11 @@ static int cmp_u32(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static bool is_disconnect_errno(int err) {
-    return err == ENODEV || err == ESHUTDOWN || err == EPROTO || err == EBADF;
-}
+typedef enum {
+    IO_PLAY,
+    IO_DRAIN,
+    IO_CANCEL,
+} UsbIoRequest;
 
 typedef struct {
     struct usbdevfs_urb *urb;
@@ -138,23 +141,17 @@ typedef struct {
 typedef struct {
     pthread_mutex_t state_lock;
     int fd;
-    int uac_version;
-    int ac_iface;
     int as_iface;
     int alt_setting;
-    int clock_id;
     uint8_t ep_addr;
     int ep_mps;
-    int ep_interval;
     uint8_t fb_ep_addr;
     int fb_mps;
-    int channels;
     int subslot_size;
     int frame_bytes;
     int sample_rate;
     uint32_t readback_rate;
     bool is_hs;
-    uint32_t pkts_per_sec;
     int pkts_per_urb;
     bool use_fb;
 
@@ -166,14 +163,13 @@ typedef struct {
     size_t dsd_read_cap;
     uint32_t dsd_preroll_frames;
     _Atomic bool dsd_eos;
-    _Atomic bool dsd_mute_silence;
     _Atomic uint64_t dsd_bytes_written;
     UrbSlot out_slots[OUT_URB_COUNT];
     UrbSlot fb_slots[FB_URB_COUNT];
 
     bool running;
     pthread_t io_thread;
-    _Atomic bool stop_flag;
+    _Atomic UsbIoRequest io_request;
 
     _Atomic uint64_t frames_written;
     _Atomic uint64_t frames_played;
@@ -181,25 +177,34 @@ typedef struct {
     _Atomic uint64_t urb_errors;
     _Atomic uint64_t pkt_errors;
     _Atomic int last_errno;
-    _Atomic bool disconnected;
     _Atomic int32_t sw_gain_q15;
 } UsbAudioStream;
 
-static UrbSlot alloc_urb_slot(int pkts, size_t buf_cap) {
-    UrbSlot s;
-    memset(&s, 0, sizeof(s));
-    s.pkts = pkts;
-    s.buf_cap = buf_cap;
-    s.urb = (struct usbdevfs_urb *)calloc(
-        1, sizeof(struct usbdevfs_urb) + (size_t)pkts * sizeof(struct usbdevfs_iso_packet_desc));
-    s.buf = (uint8_t *)calloc(1, buf_cap);
-    return s;
+static bool allocate_slots(UrbSlot *slots, int count, int packets, size_t capacity) {
+    for (int i = 0; i < count; i++) {
+        UrbSlot *slot = &slots[i];
+        slot->pkts = packets;
+        slot->buf_cap = capacity;
+        slot->urb = calloc(1, sizeof(*slot->urb) + (size_t)packets * sizeof(struct usbdevfs_iso_packet_desc));
+        slot->buf = calloc(1, capacity);
+        if (!slot->urb || !slot->buf) return false;
+    }
+    return true;
 }
 
-static void free_urb_slot(UrbSlot *s) {
-    free(s->urb);
-    free(s->buf);
-    memset(s, 0, sizeof(*s));
+static void free_stream(UsbAudioStream *st) {
+    for (int i = 0; i < OUT_URB_COUNT; i++) {
+        free(st->out_slots[i].urb);
+        free(st->out_slots[i].buf);
+    }
+    for (int i = 0; i < FB_URB_COUNT; i++) {
+        free(st->fb_slots[i].urb);
+        free(st->fb_slots[i].buf);
+    }
+    free(st->dsd_read_buf);
+    uac_ring_destroy(&st->ring);
+    pthread_mutex_destroy(&st->state_lock);
+    free(st);
 }
 
 static void fill_out_urb(UsbAudioStream *st, UrbSlot *s) {
@@ -231,53 +236,48 @@ static void fill_out_urb(UsbAudioStream *st, UrbSlot *s) {
         size_t written = 0;
         uint32_t audio_frames = 0;
 
-        if (atomic_load_explicit(&st->dsd_mute_silence, memory_order_acquire)) {
-            dsd_packer_emit_silence(&st->dsd_packer, rem_frames, s->buf, total_bytes);
-            s->frames_sent = 0;
-        } else {
-            if (st->dsd_preroll_frames > 0) {
-                size_t pre = rem_frames < st->dsd_preroll_frames ? rem_frames : st->dsd_preroll_frames;
-                written += dsd_packer_emit_silence(&st->dsd_packer, pre, s->buf + written, total_bytes - written);
-                st->dsd_preroll_frames -= (uint32_t)pre;
-                rem_frames -= pre;
-            }
-            while (rem_frames > 0 && st->dsd_read_buf != NULL && out_fb > 0 && in_per_out > 0) {
-                size_t need_in_frames = rem_frames * in_per_out;
-                if (st->dsd_packer.carry_frames >= need_in_frames) {
-                    need_in_frames = 0;
-                } else {
-                    need_in_frames -= st->dsd_packer.carry_frames;
-                }
-                size_t need_in_bytes = need_in_frames * 2u;
-                if (need_in_bytes > st->dsd_read_cap) need_in_bytes = st->dsd_read_cap;
-                need_in_bytes &= ~(size_t)1u;
-                size_t got = need_in_bytes > 0 ? uac_ring_read(&st->ring, st->dsd_read_buf, need_in_bytes) : 0;
-                if (got == 0) {
-                    if (atomic_load_explicit(&st->dsd_eos, memory_order_acquire) && st->dsd_packer.carry_frames > 0) {
-                        size_t flushed = dsd_packer_flush(&st->dsd_packer, s->buf + written, rem_frames * out_fb);
-                        if (flushed > 0) {
-                            size_t nf = flushed / out_fb;
-                            written += flushed;
-                            audio_frames += (uint32_t)nf;
-                            rem_frames -= nf;
-                        }
-                    }
-                    break;
-                }
-                size_t consumed = 0;
-                size_t packed = dsd_packer_pack(
-                    &st->dsd_packer, st->dsd_read_buf, got, &consumed, s->buf + written, rem_frames * out_fb);
-                if (packed == 0) break;
-                size_t nf = packed / out_fb;
-                written += packed;
-                audio_frames += (uint32_t)nf;
-                rem_frames -= nf;
-            }
-            if (rem_frames > 0) {
-                dsd_packer_emit_silence(&st->dsd_packer, rem_frames, s->buf + written, total_bytes - written);
-            }
-            s->frames_sent = audio_frames;
+        if (st->dsd_preroll_frames > 0) {
+            size_t pre = rem_frames < st->dsd_preroll_frames ? rem_frames : st->dsd_preroll_frames;
+            written += dsd_packer_emit_silence(&st->dsd_packer, pre, s->buf + written, total_bytes - written);
+            st->dsd_preroll_frames -= (uint32_t)pre;
+            rem_frames -= pre;
         }
+        while (rem_frames > 0 && st->dsd_read_buf != NULL && out_fb > 0 && in_per_out > 0) {
+            size_t need_in_frames = rem_frames * in_per_out;
+            if (st->dsd_packer.carry_frames >= need_in_frames) {
+                need_in_frames = 0;
+            } else {
+                need_in_frames -= st->dsd_packer.carry_frames;
+            }
+            size_t need_in_bytes = need_in_frames * 2u;
+            if (need_in_bytes > st->dsd_read_cap) need_in_bytes = st->dsd_read_cap;
+            need_in_bytes &= ~(size_t)1u;
+            size_t got = need_in_bytes > 0 ? uac_ring_read(&st->ring, st->dsd_read_buf, need_in_bytes) : 0;
+            if (got == 0) {
+                if (atomic_load_explicit(&st->dsd_eos, memory_order_acquire) && st->dsd_packer.carry_frames > 0) {
+                    size_t flushed = dsd_packer_flush(&st->dsd_packer, s->buf + written, rem_frames * out_fb);
+                    if (flushed > 0) {
+                        size_t nf = flushed / out_fb;
+                        written += flushed;
+                        audio_frames += (uint32_t)nf;
+                        rem_frames -= nf;
+                    }
+                }
+                break;
+            }
+            size_t consumed = 0;
+            size_t packed = dsd_packer_pack(
+                &st->dsd_packer, st->dsd_read_buf, got, &consumed, s->buf + written, rem_frames * out_fb);
+            if (packed == 0) break;
+            size_t nf = packed / out_fb;
+            written += packed;
+            audio_frames += (uint32_t)nf;
+            rem_frames -= nf;
+        }
+        if (rem_frames > 0) {
+            dsd_packer_emit_silence(&st->dsd_packer, rem_frames, s->buf + written, total_bytes - written);
+        }
+        s->frames_sent = audio_frames;
     }
 
     s->urb->type = USBDEVFS_URB_TYPE_ISO;
@@ -301,157 +301,175 @@ static void fill_fb_urb(UsbAudioStream *st, UrbSlot *s) {
     s->urb->usercontext = s;
 }
 
-static void discard_and_reap(UsbAudioStream *st) {
-    for (int i = 0; i < OUT_URB_COUNT; i++) {
-        if (st->out_slots[i].in_flight) ioctl(st->fd, USBDEVFS_DISCARDURB, st->out_slots[i].urb);
+static bool fail_stream(UsbAudioStream *st, int error, const char *operation) {
+    int success = 0;
+    if (atomic_compare_exchange_strong(&st->last_errno, &success, error)) {
+        LOGW("%s failed errno=%d", operation, error);
     }
-    if (st->use_fb) {
-        for (int i = 0; i < FB_URB_COUNT; i++) {
-            if (st->fb_slots[i].in_flight) ioctl(st->fd, USBDEVFS_DISCARDURB, st->fb_slots[i].urb);
+    return false;
+}
+
+static int urb_ioctl(UsbAudioStream *st, unsigned long op, void *arg) {
+    int rc;
+    do {
+        rc = ioctl(st->fd, op, arg);
+    } while (rc < 0 && errno == EINTR);
+    return rc;
+}
+
+static bool submit_next(UsbAudioStream *st, UrbSlot *slot, bool feedback) {
+    if (feedback) fill_fb_urb(st, slot);
+    else fill_out_urb(st, slot);
+    if (urb_ioctl(st, USBDEVFS_SUBMITURB, slot->urb) < 0) {
+        const int error = errno;
+        atomic_fetch_add(&st->urb_errors, 1);
+        return fail_stream(st, error, "SUBMITURB");
+    }
+    slot->in_flight = true;
+    return true;
+}
+
+static int cancel_slots(UsbAudioStream *st, UrbSlot *slots, int count) {
+    int pending = 0;
+    for (int i = 0; i < count; i++) {
+        if (!slots[i].in_flight) continue;
+        pending++;
+        if (urb_ioctl(st, USBDEVFS_DISCARDURB, slots[i].urb) < 0 && errno != EINVAL) {
+            fail_stream(st, errno, "DISCARDURB");
         }
     }
-    int64_t end = now_ms() + 300;
-    while (now_ms() < end) {
-        bool any = false;
-        for (int i = 0; i < OUT_URB_COUNT; i++) if (st->out_slots[i].in_flight) any = true;
-        if (st->use_fb) {
-            for (int i = 0; i < FB_URB_COUNT; i++) if (st->fb_slots[i].in_flight) any = true;
-        }
-        if (!any) break;
-        struct usbdevfs_urb *reaped = NULL;
-        int rc = ioctl(st->fd, USBDEVFS_REAPURBNDELAY, &reaped);
-        if (rc == 0 && reaped) {
-            ((UrbSlot *)reaped->usercontext)->in_flight = false;
-            continue;
-        }
-        if (rc < 0 && errno != EAGAIN) break;
-        usleep(5000);
+    return pending;
+}
+
+static void end_transfers(UsbAudioStream *st) {
+    // DISCARDURB waits for cancellation. EINVAL means the completion may
+    // already be queued. Always reap those completions before reusing the fd.
+    int pending = cancel_slots(st, st->out_slots, OUT_URB_COUNT);
+    pending += cancel_slots(st, st->fb_slots, FB_URB_COUNT);
+    if (usb_set_interface(st->fd, (uint32_t)st->as_iface, 0) < 0) {
+        fail_stream(st, errno, "SET_INTERFACE(0)");
     }
-    for (int i = 0; i < OUT_URB_COUNT; i++) st->out_slots[i].in_flight = false;
-    if (st->use_fb) {
-        for (int i = 0; i < FB_URB_COUNT; i++) st->fb_slots[i].in_flight = false;
+    while (pending-- > 0) {
+        struct usbdevfs_urb *completed = NULL;
+        if (urb_ioctl(st, USBDEVFS_REAPURBNDELAY, &completed) < 0) {
+            fail_stream(st, errno, "REAP canceled URB");
+            break;
+        }
+        ((UrbSlot *)completed->usercontext)->in_flight = false;
     }
+}
+
+static bool complete_out_urb(UsbAudioStream *st, UrbSlot *slot) {
+    const struct usbdevfs_urb *urb = slot->urb;
+    int error = -urb->status;
+    atomic_fetch_add(&st->urb_completed, 1);
+    if (error) atomic_fetch_add(&st->urb_errors, 1);
+    for (int i = 0; i < urb->number_of_packets; i++) {
+        const struct usbdevfs_iso_packet_desc *packet = &urb->iso_frame_desc[i];
+        if (packet->status || packet->actual_length != packet->length) {
+            atomic_fetch_add(&st->pkt_errors, 1);
+            if (!error) error = packet->status ? -(int)packet->status : EIO;
+        }
+    }
+    if (error) return fail_stream(st, error, "USB audio OUT");
+    atomic_fetch_add(&st->frames_played, slot->frames_sent);
+    return true;
 }
 
 static void *io_thread_main(void *arg) {
     UsbAudioStream *st = (UsbAudioStream *)arg;
     setpriority(PRIO_PROCESS, 0, -19);
+    int out_pending = OUT_URB_COUNT;
+    int64_t deadline = now_ms() + OUT_PROGRESS_TIMEOUT_MS;
+    int64_t drain_deadline = 0;
 
-    for (int i = 0; i < OUT_URB_COUNT; i++) {
-        fill_out_urb(st, &st->out_slots[i]);
-        if (ioctl(st->fd, USBDEVFS_SUBMITURB, st->out_slots[i].urb) < 0) {
-            int err = errno;
-            LOGW("Initial SUBMITURB failed errno=%d", err);
-            atomic_store(&st->last_errno, err);
-            atomic_fetch_add(&st->urb_errors, 1);
-            if (is_disconnect_errno(err)) atomic_store(&st->disconnected, true);
-            break;
-        }
-        st->out_slots[i].in_flight = true;
-    }
-    if (st->use_fb && !atomic_load(&st->disconnected)) {
-        for (int i = 0; i < FB_URB_COUNT; i++) {
-            fill_fb_urb(st, &st->fb_slots[i]);
-            if (ioctl(st->fd, USBDEVFS_SUBMITURB, st->fb_slots[i].urb) == 0) {
-                st->fb_slots[i].in_flight = true;
-            }
-        }
-    }
-
-    while (!atomic_load_explicit(&st->stop_flag, memory_order_acquire) &&
-           !atomic_load_explicit(&st->disconnected, memory_order_acquire)) {
-        struct pollfd pfd = { .fd = st->fd, .events = POLLOUT, .revents = 0 };
-        int prc = poll(&pfd, 1, 50);
-        if (prc < 0) {
-            if (errno == EINTR) continue;
-            int err = errno;
-            atomic_store(&st->last_errno, err);
-            if (is_disconnect_errno(err)) atomic_store(&st->disconnected, true);
-            break;
-        }
-        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-            atomic_store(&st->last_errno, ENODEV);
-            atomic_store(&st->disconnected, true);
+    while (out_pending > 0) {
+        UsbIoRequest request = atomic_load(&st->io_request);
+        if (request == IO_CANCEL) break;
+        const int64_t now = now_ms();
+        if (request == IO_DRAIN && !drain_deadline) drain_deadline = now + OUT_PROGRESS_TIMEOUT_MS;
+        const int64_t until = drain_deadline ? drain_deadline : deadline;
+        if (now >= until) {
+            fail_stream(st, ETIMEDOUT, "USB audio OUT progress");
             break;
         }
 
-        while (1) {
-            struct usbdevfs_urb *reaped = NULL;
-            int rrc = ioctl(st->fd, USBDEVFS_REAPURBNDELAY, &reaped);
-            if (rrc < 0) {
-                if (errno == EAGAIN) break;
-                int err = errno;
-                LOGW("REAPURBNDELAY failed errno=%d", err);
-                atomic_store(&st->last_errno, err);
-                if (is_disconnect_errno(err)) atomic_store(&st->disconnected, true);
+        struct usbdevfs_urb *completed = NULL;
+        if (urb_ioctl(st, USBDEVFS_REAPURBNDELAY, &completed) < 0) {
+            if (errno != EAGAIN) {
+                fail_stream(st, errno, "REAPURBNDELAY");
                 break;
             }
-            if (!reaped) break;
-            UrbSlot *slot = (UrbSlot *)reaped->usercontext;
-            slot->in_flight = false;
-
-            bool is_fb = st->use_fb && reaped->endpoint == st->fb_ep_addr;
-            if (is_fb) {
-                if (reaped->status == 0 && reaped->iso_frame_desc[0].status == 0 &&
-                    reaped->iso_frame_desc[0].actual_length >= 3) {
-                    uac_pacer_update_feedback(
-                        &st->pacer, slot->buf, reaped->iso_frame_desc[0].actual_length, st->is_hs);
-                }
-                if (!atomic_load_explicit(&st->stop_flag, memory_order_acquire) &&
-                    !atomic_load_explicit(&st->disconnected, memory_order_acquire)) {
-                    fill_fb_urb(st, slot);
-                    if (ioctl(st->fd, USBDEVFS_SUBMITURB, slot->urb) == 0) slot->in_flight = true;
-                }
-            } else {
-                atomic_fetch_add(&st->urb_completed, 1);
-                bool any_err = false;
-                if (reaped->status != 0) {
-                    atomic_fetch_add(&st->urb_errors, 1);
-                    any_err = true;
-                    if (is_disconnect_errno(-reaped->status)) atomic_store(&st->disconnected, true);
-                }
-                for (int p = 0; p < reaped->number_of_packets; p++) {
-                    if (reaped->iso_frame_desc[p].status != 0) {
-                        atomic_fetch_add(&st->pkt_errors, 1);
-                        any_err = true;
-                    }
-                }
-                if (!any_err) {
-                    atomic_fetch_add(&st->frames_played, slot->frames_sent);
-                }
-                if (!atomic_load_explicit(&st->stop_flag, memory_order_acquire) &&
-                    !atomic_load_explicit(&st->disconnected, memory_order_acquire)) {
-                    fill_out_urb(st, slot);
-                    if (ioctl(st->fd, USBDEVFS_SUBMITURB, slot->urb) < 0) {
-                        int err = errno;
-                        LOGW("Resubmit SUBMITURB failed errno=%d", err);
-                        atomic_store(&st->last_errno, err);
-                        atomic_fetch_add(&st->urb_errors, 1);
-                        if (is_disconnect_errno(err)) atomic_store(&st->disconnected, true);
-                        break;
-                    }
-                    slot->in_flight = true;
-                }
+            // Check for stop requests even when the device stops completing URBs.
+            const int timeout = (int)(until - now);
+            struct pollfd pfd = { .fd = st->fd, .events = POLLOUT, .revents = 0 };
+            const int rc = poll(&pfd, 1, timeout < 50 ? timeout : 50);
+            if (rc < 0 && errno != EINTR) {
+                fail_stream(st, errno, "USB poll");
+                break;
             }
+            if (rc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                fail_stream(st, ENODEV, "USB poll");
+                break;
+            }
+            continue;
+        }
+
+        UrbSlot *slot = completed->usercontext;
+        slot->in_flight = false;
+        const bool feedback = (completed->endpoint & 0x80u) != 0;
+        if (!feedback) {
+            out_pending--;
+            if (!complete_out_urb(st, slot)) break;
+            deadline = now_ms() + OUT_PROGRESS_TIMEOUT_MS;
+        } else if (completed->status == 0 && completed->iso_frame_desc[0].status == 0 &&
+            completed->iso_frame_desc[0].actual_length >= 3) {
+            uac_pacer_update_feedback(
+                &st->pacer, slot->buf, completed->iso_frame_desc[0].actual_length, st->is_hs);
+        }
+        if (atomic_load(&st->io_request) == IO_PLAY) {
+            if (!submit_next(st, slot, feedback)) break;
+            if (!feedback) out_pending++;
         }
     }
 
-    discard_and_reap(st);
+    end_transfers(st);
     return NULL;
 }
 
-static void stop_locked(UsbAudioStream *st) {
-    if (!st->running) return;
-    if (st->dsd_mode != DSD_OUT_PCM_FALLBACK && !atomic_load(&st->disconnected)) {
-        atomic_store_explicit(&st->dsd_mute_silence, true, memory_order_release);
-        usleep(25000);
+static bool start_locked(UsbAudioStream *st, useconds_t settle_time) {
+    if (atomic_load(&st->last_errno)) return false;
+    if (st->running) return true;
+    if (usb_set_interface(st->fd, (uint32_t)st->as_iface, (uint32_t)st->alt_setting) < 0) {
+        return fail_stream(st, errno, "SET_INTERFACE(alt)");
     }
-    atomic_store_explicit(&st->stop_flag, true, memory_order_release);
+    usleep(settle_time);
+    uac_pacer_init(&st->pacer, (uint32_t)st->sample_rate, st->pacer.packets_per_sec,
+        (uint32_t)(st->ep_mps / st->frame_bytes));
+    // DoP needs fresh lock time when the endpoint restarts. Keep its pending
+    // raw data and EOS across a pause, including an incomplete last frame.
+    if (st->dsd_mode != DSD_OUT_PCM_FALLBACK) st->dsd_preroll_frames = (uint32_t)(st->sample_rate / 40);
+    bool ready = true;
+    for (int i = 0; i < OUT_URB_COUNT && ready; i++) ready = submit_next(st, &st->out_slots[i], false);
+    for (int i = 0; st->use_fb && i < FB_URB_COUNT && ready; i++) ready = submit_next(st, &st->fb_slots[i], true);
+    if (ready) {
+        atomic_store(&st->io_request, IO_PLAY);
+        const int error = pthread_create(&st->io_thread, NULL, io_thread_main, st);
+        if (error == 0) {
+            st->running = true;
+            return true;
+        }
+        fail_stream(st, error, "pthread_create");
+    }
+    end_transfers(st);
+    return false;
+}
+
+static void stop_locked(UsbAudioStream *st, UsbIoRequest request) {
+    if (!st->running) return;
+    atomic_store(&st->io_request, request);
     pthread_join(st->io_thread, NULL);
     st->running = false;
-    if (!atomic_load(&st->disconnected)) {
-        usb_set_interface(st->fd, (uint32_t)st->as_iface, 0);
-    }
 }
 
 static bool parse_from_java(JNIEnv *env, jbyteArray raw_desc, UacDeviceInfo *out) {
@@ -798,25 +816,22 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
 
     UsbAudioStream *st = (UsbAudioStream *)calloc(1, sizeof(*st));
     if (!st) return 0;
-    pthread_mutex_init(&st->state_lock, NULL);
+    if (pthread_mutex_init(&st->state_lock, NULL) != 0) {
+        free(st);
+        return 0;
+    }
     st->fd = fd;
-    st->uac_version = uac_version;
-    st->ac_iface = ac_iface;
     st->as_iface = as_iface;
     st->alt_setting = alt_setting;
-    st->clock_id = clock_id;
     st->ep_addr = (uint8_t)ep_addr;
     st->ep_mps = ep_mps;
-    st->ep_interval = ep_interval;
     st->fb_ep_addr = (uint8_t)fb_ep_addr;
     st->fb_mps = fb_mps;
-    st->channels = channels;
     st->subslot_size = subslot_size;
     st->frame_bytes = frame_bytes;
     st->sample_rate = sample_rate;
     st->readback_rate = rb_rate;
     st->is_hs = is_hs;
-    st->pkts_per_sec = pps;
     st->pkts_per_urb = is_hs ? MAX_PKTS_PER_URB : 4;
     st->use_fb = fb_ep_addr != 0 && fb_mps >= 3 && fb_mps <= 64;
     st->dsd_mode = dsd_mode;
@@ -825,8 +840,7 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
     uac_pacer_init(&st->pacer, (uint32_t)sample_rate, pps, (uint32_t)(ep_mps / frame_bytes));
     size_t ring_cap = round_up_pow2_clamped(ring_bytes);
     if (uac_ring_init(&st->ring, ring_cap) != 0) {
-        pthread_mutex_destroy(&st->state_lock);
-        free(st);
+        free_stream(st);
         return 0;
     }
 
@@ -838,16 +852,14 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
         st->dsd_read_cap = (urb_cap / out_fb) * in_per_out * 2u + 64u;
         st->dsd_read_buf = (uint8_t *)calloc(1, st->dsd_read_cap);
         if (!st->dsd_read_buf) {
-            uac_ring_destroy(&st->ring);
-            pthread_mutex_destroy(&st->state_lock);
-            free(st);
+            free_stream(st);
             return 0;
         }
-        st->dsd_preroll_frames = (uint32_t)(sample_rate / 40);
     }
-    for (int i = 0; i < OUT_URB_COUNT; i++) st->out_slots[i] = alloc_urb_slot(st->pkts_per_urb, urb_cap);
-    if (st->use_fb) {
-        for (int i = 0; i < FB_URB_COUNT; i++) st->fb_slots[i] = alloc_urb_slot(1, (size_t)fb_mps);
+    if (!allocate_slots(st->out_slots, OUT_URB_COUNT, st->pkts_per_urb, urb_cap) ||
+        (st->use_fb && !allocate_slots(st->fb_slots, FB_URB_COUNT, 1, (size_t)fb_mps))) {
+        free_stream(st);
+        return 0;
     }
     return (jlong)(intptr_t)st;
 }
@@ -859,37 +871,9 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st) return JNI_FALSE;
     pthread_mutex_lock(&st->state_lock);
-    if (atomic_load(&st->disconnected)) {
-        pthread_mutex_unlock(&st->state_lock);
-        return JNI_FALSE;
-    }
-    if (st->running) {
-        pthread_mutex_unlock(&st->state_lock);
-        return JNI_TRUE;
-    }
-    if (usb_set_interface(st->fd, (uint32_t)st->as_iface, (uint32_t)st->alt_setting) < 0) {
-        LOGW("SET_INTERFACE(alt=%d) failed errno=%d", st->alt_setting, errno);
-        atomic_store(&st->last_errno, errno);
-        pthread_mutex_unlock(&st->state_lock);
-        return JNI_FALSE;
-    }
-    usleep(30000);
-    if (st->dsd_mode != DSD_OUT_PCM_FALLBACK) {
-        atomic_store_explicit(&st->dsd_mute_silence, false, memory_order_release);
-        atomic_store_explicit(&st->dsd_eos, false, memory_order_release);
-        dsd_packer_reset(&st->dsd_packer);
-        st->dsd_preroll_frames = (uint32_t)(st->sample_rate / 40);
-    }
-    atomic_store_explicit(&st->stop_flag, false, memory_order_release);
-    if (pthread_create(&st->io_thread, NULL, io_thread_main, st) != 0) {
-        LOGW("pthread_create io_thread failed errno=%d", errno);
-        usb_set_interface(st->fd, (uint32_t)st->as_iface, 0);
-        pthread_mutex_unlock(&st->state_lock);
-        return JNI_FALSE;
-    }
-    st->running = true;
+    const bool started = start_locked(st, 30000);
     pthread_mutex_unlock(&st->state_lock);
-    return JNI_TRUE;
+    return started ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativePauseStream(
@@ -899,7 +883,7 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativePa
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st) return;
     pthread_mutex_lock(&st->state_lock);
-    stop_locked(st);
+    stop_locked(st, IO_DRAIN);
     pthread_mutex_unlock(&st->state_lock);
 }
 
@@ -978,7 +962,7 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWr
     (void)thiz;
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st || !buffer || offset < 0 || length < 0) return -1;
-    if (atomic_load_explicit(&st->disconnected, memory_order_acquire)) return -1;
+    if (atomic_load(&st->last_errno)) return -1;
     if (length == 0) return 0;
 
     jint align = st->dsd_mode != DSD_OUT_PCM_FALLBACK ? 2 : st->frame_bytes;
@@ -1044,7 +1028,12 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSi
     (void)thiz;
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st) return;
-    atomic_store_explicit(&st->dsd_eos, true, memory_order_release);
+    if (st->dsd_mode != DSD_OUT_PCM_FALLBACK) {
+        const size_t raw_frame_bytes = dsd_packer_input_frames_per_out(st->dsd_mode) * 2u;
+        const uint64_t bytes = atomic_load(&st->dsd_bytes_written);
+        atomic_store(&st->frames_written, bytes / raw_frame_bytes + (bytes % raw_frame_bytes != 0));
+        atomic_store_explicit(&st->dsd_eos, true, memory_order_release);
+    }
 }
 
 JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSelectDsdMode(
@@ -1097,27 +1086,17 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeFl
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
     if (!st) return;
     pthread_mutex_lock(&st->state_lock);
-    bool was_running = st->running;
-    stop_locked(st);
+    const bool was_running = st->running;
+    stop_locked(st, IO_CANCEL);
     uac_ring_reset(&st->ring);
     if (st->dsd_mode != DSD_OUT_PCM_FALLBACK) {
         dsd_packer_reset(&st->dsd_packer);
-        atomic_store_explicit(&st->dsd_eos, false, memory_order_release);
-        atomic_store_explicit(&st->dsd_mute_silence, false, memory_order_release);
-        st->dsd_preroll_frames = (uint32_t)(st->sample_rate / 40);
+        atomic_store(&st->dsd_eos, false);
         atomic_store(&st->dsd_bytes_written, 0);
     }
     atomic_store(&st->frames_written, 0);
     atomic_store(&st->frames_played, 0);
-    if (was_running && !atomic_load(&st->disconnected)) {
-        if (usb_set_interface(st->fd, (uint32_t)st->as_iface, (uint32_t)st->alt_setting) == 0) {
-            usleep(10000);
-            atomic_store_explicit(&st->stop_flag, false, memory_order_release);
-            if (pthread_create(&st->io_thread, NULL, io_thread_main, st) == 0) {
-                st->running = true;
-            }
-        }
-    }
+    if (was_running) start_locked(st, 10000);
     pthread_mutex_unlock(&st->state_lock);
 }
 
@@ -1125,11 +1104,12 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
     JNIEnv *env, jobject thiz, jlong handle, jlongArray out) {
     (void)thiz;
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
-    if (!st || !out || (*env)->GetArrayLength(env, out) < 11) return JNI_FALSE;
+    if (!st || !out || (*env)->GetArrayLength(env, out) < 10) return JNI_FALSE;
     size_t unit_bytes = st->dsd_mode != DSD_OUT_PCM_FALLBACK
         ? dsd_packer_input_frames_per_out(st->dsd_mode) * 2u
         : (size_t)st->frame_bytes;
-    jlong vals[11] = {
+    const int error = atomic_load(&st->last_errno);
+    jlong vals[10] = {
         (jlong)atomic_load(&st->frames_written),
         (jlong)atomic_load(&st->frames_played),
         (jlong)atomic_load(&st->urb_completed),
@@ -1137,31 +1117,30 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
         (jlong)atomic_load(&st->pkt_errors),
         (jlong)atomic_load(&st->ring.underruns),
         (jlong)st->readback_rate,
-        (jlong)atomic_load(&st->last_errno),
-        atomic_load(&st->disconnected) ? 1L : 0L,
+        error,
         (jlong)(unit_bytes > 0 ? st->ring.capacity / unit_bytes : 0),
         (jlong)(unit_bytes > 0 ? uac_ring_available(&st->ring) / unit_bytes : 0),
     };
-    (*env)->SetLongArrayRegion(env, out, 0, 11, vals);
+    (*env)->SetLongArrayRegion(env, out, 0, 10, vals);
     return JNI_TRUE;
 }
 
-JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeCloseStream(
-    JNIEnv *env, jobject thiz, jlong handle) {
+JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeCloseStream(
+    JNIEnv *env, jobject thiz, jlong handle, jboolean connection_closed) {
     (void)env;
     (void)thiz;
     UsbAudioStream *st = (UsbAudioStream *)(intptr_t)handle;
-    if (!st) return;
+    if (!st) return JNI_TRUE;
     pthread_mutex_lock(&st->state_lock);
-    stop_locked(st);
+    stop_locked(st, IO_CANCEL);
     pthread_mutex_unlock(&st->state_lock);
 
-    for (int i = 0; i < OUT_URB_COUNT; i++) free_urb_slot(&st->out_slots[i]);
-    if (st->use_fb) {
-        for (int i = 0; i < FB_URB_COUNT; i++) free_urb_slot(&st->fb_slots[i]);
+    if (!connection_closed) {
+        // The owner must close the usbfs connection before freeing pointers
+        // that the kernel has not returned. It then calls close again.
+        for (int i = 0; i < OUT_URB_COUNT; i++) if (st->out_slots[i].in_flight) return JNI_FALSE;
+        for (int i = 0; i < FB_URB_COUNT; i++) if (st->fb_slots[i].in_flight) return JNI_FALSE;
     }
-    free(st->dsd_read_buf);
-    uac_ring_destroy(&st->ring);
-    pthread_mutex_destroy(&st->state_lock);
-    free(st);
+    free_stream(st);
+    return JNI_TRUE;
 }

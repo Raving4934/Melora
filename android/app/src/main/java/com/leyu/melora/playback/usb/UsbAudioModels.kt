@@ -356,7 +356,6 @@ internal data class UsbStreamStats(
     val underruns: Long,
     val readbackRate: Int,
     val lastErrno: Int,
-    val disconnected: Boolean,
     val bufferCapacityFrames: Long,
     val bufferedFrames: Long,
 )

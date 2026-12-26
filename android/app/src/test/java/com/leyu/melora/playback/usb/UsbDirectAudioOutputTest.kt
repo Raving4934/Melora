@@ -36,7 +36,6 @@ class UsbDirectAudioOutputTest {
         var maxAcceptBytes = 12
         var returnDisconnect = false
         var playedFrames = 0L
-        var disconnected = false
         var lastErrno = 0
         var lastVolume = -1f
 
@@ -58,7 +57,6 @@ class UsbDirectAudioOutputTest {
 
         override fun write(buffer: ByteBuffer): Int {
             if (returnDisconnect) {
-                disconnected = true
                 lastErrno = 19 // ENODEV
                 return -1
             }
@@ -81,7 +79,6 @@ class UsbDirectAudioOutputTest {
             underruns = 0,
             readbackRate = readbackRate,
             lastErrno = lastErrno,
-            disconnected = disconnected,
             bufferCapacityFrames = 16_384,
             bufferedFrames = 0,
         )

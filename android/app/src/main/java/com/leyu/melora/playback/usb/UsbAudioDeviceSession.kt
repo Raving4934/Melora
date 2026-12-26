@@ -8,7 +8,8 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 
 internal class UsbAudioStream internal constructor(
-    private var handle: Long,
+    private val owner: UsbAudioDeviceSession,
+    private val handle: Long,
     val alt: UsbAudioAltSetting,
     val sampleRate: Int,
     val dsdMode: DsdOutputMode = DsdOutputMode.PCM_FALLBACK,
@@ -63,9 +64,15 @@ internal class UsbAudioStream internal constructor(
 
     override fun close() {
         abort()
-        synchronized(this) {
-            if (handle != 0L) NativeUsbAudio.nativeCloseStream(handle)
-            handle = 0L
+        owner.closeStream(this)
+    }
+
+    // 只从持有会话锁的所有者进入，统一按会话、流的顺序加锁。
+    @Synchronized
+    internal fun releaseNative(closeConnection: () -> Unit) {
+        if (!NativeUsbAudio.nativeCloseStream(handle, false)) {
+            closeConnection()
+            NativeUsbAudio.nativeCloseStream(handle, true)
         }
     }
 }
@@ -140,7 +147,7 @@ internal class UsbAudioDeviceSession internal constructor(
             dsdMode = mode.code,
         )
         if (handle == 0L) return null
-        val stream = UsbAudioStream(handle, alt, sampleRate, mode)
+        val stream = UsbAudioStream(this, handle, alt, sampleRate, mode)
         activeStream = stream
         if (isClosing) {
             stream.close()
@@ -212,12 +219,23 @@ internal class UsbAudioDeviceSession internal constructor(
     }
 
     @Synchronized
+    internal fun closeStream(stream: UsbAudioStream) {
+        if (activeStream !== stream) return
+        activeStream = null
+        stream.releaseNative(::closeConnection)
+    }
+
+    @Synchronized
     override fun close() {
-        if (closed) return
-        closed = true
         beginClose()
         activeStream?.close()
-        activeStream = null
+        closeConnection()
+    }
+
+    private fun closeConnection() {
+        if (closed) return
+        isClosing = true
+        closed = true
         val fd = connection.fileDescriptor
         for (usbIf in claimedInterfaces.asReversed()) {
             try {

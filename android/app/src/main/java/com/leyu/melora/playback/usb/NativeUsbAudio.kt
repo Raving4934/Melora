@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 
 internal object NativeUsbAudio {
     private const val ALT_ENTRY_INTS = 13
-    private const val STATS_LONGS = 11
+    private const val STATS_LONGS = 10
 
     init {
         System.loadLibrary("melora_usb_audio")
@@ -64,7 +64,8 @@ internal object NativeUsbAudio {
     external fun nativeSignalEndOfStream(handle: Long)
     external fun nativeFlush(handle: Long)
     external fun nativeGetStats(handle: Long, out: LongArray): Boolean
-    external fun nativeCloseStream(handle: Long)
+    // false 表示仍有内核持有的请求，必须关闭连接后才能释放。
+    external fun nativeCloseStream(handle: Long, connectionClosed: Boolean): Boolean
 
     external fun nativeSelectDsdMode(
         rawDesc: ByteArray,
@@ -146,9 +147,8 @@ internal object NativeUsbAudio {
             underruns = out[5],
             readbackRate = out[6].toInt(),
             lastErrno = out[7].toInt(),
-            disconnected = out[8] != 0L,
-            bufferCapacityFrames = out[9],
-            bufferedFrames = out[10],
+            bufferCapacityFrames = out[8],
+            bufferedFrames = out[9],
         )
     }
 }
