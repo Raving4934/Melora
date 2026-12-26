@@ -64,11 +64,11 @@ internal object UsbExclusiveAudio {
     private var pendingVolume: UsbAudioDeviceSession? = null
     private var pendingFailure: UsbAudioDeviceSession? = null
     private var player: ExoPlayer? = null
-    private var onInterrupted: (() -> Unit)? = null
+    private var onOutputStopped: ((Boolean) -> Unit)? = null
 
-    fun attach(context: Context, player: ExoPlayer, onOutputLost: () -> Unit): Closeable {
+    fun attach(context: Context, player: ExoPlayer, onOutputStopped: (interrupted: Boolean) -> Unit): Closeable {
         this.player = player
-        onInterrupted = onOutputLost
+        this.onOutputStopped = onOutputStopped
         val appContext = context.applicationContext
         val current = UsbAudioDeviceManager.findAudioDevices(appContext).firstOrNull()
         synchronized(lock) {
@@ -138,7 +138,7 @@ internal object UsbExclusiveAudio {
 
         return Closeable {
             this.player = null
-            onInterrupted = null
+            this.onOutputStopped = null
             try {
                 appContext.unregisterReceiver(usbReceiver)
             } catch (_: IllegalArgumentException) {
@@ -349,7 +349,7 @@ internal object UsbExclusiveAudio {
                 synchronized(lock) { mutableState.value = mutableState.value.copy(phase = Phase.SYSTEM) }
             }
         }
-        if (interrupted) onInterrupted?.invoke()
+        onOutputStopped?.invoke(interrupted)
     }
 
     fun onStreamFailure(session: UsbAudioDeviceSession) {

@@ -103,8 +103,9 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, meloraExtractorsFactory()))
             .setHandleAudioBecomingNoisy(true)
             .build()
-        usbExclusiveWatch = UsbExclusiveAudio.attach(this, player) {
-            PlaybackController.postMessage(this, getString(R.string.usb_exclusive_interrupted))
+        usbExclusiveWatch = UsbExclusiveAudio.attach(this, player) { interrupted ->
+            PlaybackController.cancelPendingPlayback()
+            if (interrupted) PlaybackController.postMessage(this, getString(R.string.usb_exclusive_interrupted))
         }
         audioOutputMonitor = AudioOutputMonitor(player, renderers.outputProbe)
         serviceScope.launch {
@@ -157,6 +158,12 @@ class PlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             private var playlistChanged = false
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                    PlaybackController.cancelPendingPlayback()
+                }
+            }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 val queueChanged = PlaybackController.onPlaybackTimelineChanged(player, timeline)

@@ -1699,7 +1699,6 @@ object PlaybackController {
         val player = controller ?: return
         if (player.mediaItemCount == 0) return
         cancelPendingPlayback()
-        bookQueue?.cancelAdvance()
         if (player.currentPosition > 3_000) {
             player.seekTo(0)
         } else {
@@ -1711,8 +1710,7 @@ object PlaybackController {
     fun seekTo(positionMs: Long, play: Boolean = false) {
         interruptRecovery()
         val player = controller ?: return
-        if (play) cancelPendingPlayback()
-        bookQueue?.cancelAdvance()
+        if (play) cancelPendingPlayback() else bookQueue?.cancelAdvance()
         player.seekTo(positionMs)
         // 播放出错后仍可能保留播放意图，但处于 IDLE 时仅定位不会重新准备。
         if (play && (player.playbackState == Player.STATE_IDLE || !player.playWhenReady)) {
@@ -1726,7 +1724,6 @@ object PlaybackController {
         val player = controller ?: return
         if (index !in 0 until player.mediaItemCount) return
         cancelPendingPlayback()
-        bookQueue?.cancelAdvance()
         player.seekToDefaultPosition(index)
         saveQueue(force = true)
         player.prepareAndPlay()
@@ -1776,6 +1773,7 @@ object PlaybackController {
 
     internal fun cancelPendingPlayback() {
         startupPlayback.cancelAutoPlay()
+        bookQueue?.cancelAdvance()
         playbackPreflight?.cancel()
         playbackPreflight = null
         // 撤销播放意图必须独立于MediaController是否已经连接。

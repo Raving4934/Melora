@@ -496,6 +496,30 @@ class PlaybackExitInstrumentedTest {
         }
     }
 
+    private fun servicePlayer(): Player = PlaybackController.sleepTimer.run {
+        javaClass.getDeclaredField("player").apply { isAccessible = true }.get(this) as Player
+    }
+
+    @Test fun noisyRouteRetiresPendingPlaybackBeforeTheDirectoryReturns() {
+        main { controller().play() }
+        await { controller().isPlaying }
+        main {
+            val job = Job()
+            val owner = PlaybackController
+            owner.javaClass.getDeclaredField("queueLoadJob").apply { isAccessible = true }.set(owner, job)
+            val player = servicePlayer()
+            // 系统广播受保护，从真实 ExoPlayer 的同一入口触发路由中断。
+            val listener = player.javaClass.getDeclaredField("componentListener").apply { isAccessible = true }
+                .get(player) as androidx.media3.common.audio.AudioBecomingNoisyManager.Listener
+            listener.onAudioBecomingNoisy()
+            assertFalse(player.playWhenReady)
+            assertTrue(job.isCancelled)
+        }
+        await { !controller().playWhenReady }
+        main { PlaybackController.toggle() }
+        await { controller().isPlaying && controller().currentMediaItem?.mediaId == "local_exit_selected" }
+    }
+
     @Test fun exitDuringConnectionCannotRestoreOrAutoPlayFromALateCallback() {
         exitFromNotification()
         val savedQueue = prefs.getString("queue", null)
@@ -566,9 +590,7 @@ class PlaybackExitInstrumentedTest {
         main {
             PlaybackController.setSleepTimer(0, extendToFinishTrack = true)
             // 使用服务绑定的真实 ExoPlayer，不能用不产生 Media3 回调的代理证明此契约。
-            val timer = PlaybackController.sleepTimer
-            val player = timer.javaClass.getDeclaredField("player").apply { isAccessible = true }
-                .get(timer) as Player
+            val player = servicePlayer()
             syncNotificationMetadata(player, null, lyricsEnabled = false, coverEnabled = false)
             syncNotificationMetadata(player, null, lyricsEnabled = true, coverEnabled = false)
             assertEquals(0, PlaybackController.sleepRemaining.value)
