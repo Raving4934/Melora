@@ -100,7 +100,8 @@ internal class UsbAudioDeviceSession internal constructor(
     internal val stateLock = Any()
     private var requested = UsbVolumeRequest(0f, true, 1f)
     private var control = initialVolume
-    @Volatile var volume = UsbAppliedVolume(hardware = initialVolume)
+    // 查询只确认静音通道，音量写入成功后才能放行硬件增益路径。
+    @Volatile var volume = UsbAppliedVolume(initialVolume.copy(supported = false))
         private set
 
     @Volatile var isClosing = false
