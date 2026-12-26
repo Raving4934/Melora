@@ -810,7 +810,11 @@ class PlaybackResolutionInstrumentedTest {
         val nextSlot = PlaybackSlotKey(chapter.audioUid, TrackRegistry.songUri(chapter.audioUid).toString())
         try {
             val slot = checkNotNull(TrackRegistry.slot(firstSlot))
-            assertTrue(slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac24bit", candidate, generation)))
+            val playing = TrackRegistry.Resolution(first.quality, first.resourceId)
+            val initial = TrackRegistry.createPeriodId()
+            slot.beginPeriod(initial)
+            slot.publish(initial, playing)
+            assertTrue(slot.reselect(playing, TrackRegistry.NextSource.Alternative("flac24bit", candidate, generation)))
             assertEquals(first, SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true))
             val other = checkNotNull(TrackRegistry.slot(nextSlot))
             val period = TrackRegistry.createPeriodId()

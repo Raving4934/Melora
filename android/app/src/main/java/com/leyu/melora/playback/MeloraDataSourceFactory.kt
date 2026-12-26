@@ -70,6 +70,7 @@ object TrackRegistry {
             override fun isCurrent() = generation == SourceResolver.cacheGeneration && !SourceResolver.isRejected(source.resourceId)
         }
 
+        data object SkipLocal : NextSource
         data class Retry(val resources: Set<String>, val urls: Set<String>) : NextSource
     }
 
@@ -98,46 +99,34 @@ object TrackRegistry {
         }
 
         fun publish(period: Long, value: Resolution?) {
-            val changed = synchronized(this) {
+            synchronized(this) {
                 requirePeriod(period)
-                replace(value)
+                if (resolution === value) return
+                resolution = value
             }
-            notifyResolution(changed)
+            notifyResolution()
         }
 
-        fun selectNextSource(candidate: NextSource): Boolean {
-            val changed = synchronized(this) {
-                if (slot(key) !== this || !candidate.isCurrent()) return false
-                fence(candidate)
+        /** 本地检查、网络候选都可能晚到。核对同一次打开，再一次性撤销旧读取并安排新来源。 */
+        fun reselect(expected: Resolution, next: NextSource? = null): Boolean {
+            val uri = if (next === NextSource.SkipLocal) expected.localUri ?: return false else null
+            val alias = uri?.let { LocalMediaStore.findByUri(it)?.uri }
+            synchronized(this) {
+                if (slot(key) !== this || resolution !== expected || next?.isCurrent() == false) return false
+                if (uri != null) excludedLocalUris = excludedLocalUris + listOfNotNull(uri, alias)
+                firstAllowedPeriod = periodIds.get() + 1
+                sourcePlan = next
+                resolution = null
             }
-            notifyResolution(changed)
+            notifyResolution()
             return true
         }
 
-        fun invalidate() = notifyResolution(synchronized(this) { fence(null) })
-
-        private fun fence(candidate: NextSource?): Boolean {
-            firstAllowedPeriod = periodIds.get() + 1
-            sourcePlan = candidate
-            return replace(null)
-        }
-
-        private fun replace(value: Resolution?): Boolean {
-            if (resolution === value) return false
-            resolution = value
-            return true
-        }
-
-        private fun notifyResolution(changed: Boolean) {
-            if (changed && slot(key) === this) resolvedListeners.forEach { it(key.uid) }
+        private fun notifyResolution() {
+            if (slot(key) === this) resolvedListeners.forEach { it(key.uid) }
         }
 
         private fun retiredPeriod() = InterruptedIOException("播放期已替换")
-
-        fun rejectLocalUri(uri: String) {
-            val alias = LocalMediaStore.findByUri(uri)?.uri
-            synchronized(this) { excludedLocalUris = excludedLocalUris + listOfNotNull(uri, alias) }
-        }
 
         @Synchronized
         fun resetLocalFailures() { excludedLocalUris = emptySet() }

@@ -366,6 +366,7 @@ object PlaybackController {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (controller !== player || !player.isConnected) return
                     Log.w(TAG, "播放错误: ${error.errorCodeName}", error)
                     handlePlayerError(error)
                 }
@@ -669,10 +670,9 @@ object PlaybackController {
                         }
                         if (generation != recoveryGeneration || controller !== player ||
                             !MeloraSettings.autoSwitchSource.value || !player.isCurrentMediaItemSeekable ||
-                            NetworkState.playQuality(context) != preference ||
-                            slot.resolution?.resourceId != previousResource) return@launch
+                            NetworkState.playQuality(context) != preference) return@launch
                         if (restartBufferedMediaItem(player, window) {
-                            slot.selectNextSource(TrackRegistry.NextSource.Alternative(preference, alternative, resolverGeneration))
+                            slot.reselect(resolution, TrackRegistry.NextSource.Alternative(preference, alternative, resolverGeneration))
                         }) {
                             completed = true
                             showMessage("当前音源较慢，已尝试同音质备用资源", Kind.Recovery)
@@ -827,11 +827,8 @@ object PlaybackController {
         val generation = recoveryGeneration
         fun isCurrent(): Boolean =
             controller === player && generation == recoveryGeneration &&
-                player.currentMediaItemIndex == expectedIndex && player.currentMediaItem?.playbackSlotKey() == expectedSlot
-        fun stop(message: String) {
-            player.pause()
-            showMessage(message, Kind.Failure)
-        }
+                player.currentMediaItemIndex == expectedIndex && player.currentMediaItem?.playbackSlotKey() == expectedSlot &&
+                TrackRegistry.slot(expectedSlot) === slot && slot?.resolution === resolution
         fun prepare(message: String) {
             showMessage(message, Kind.Recovery)
             if (resumeAt != null && player.isCurrentMediaItemSeekable && resumeAt < player.currentPosition) {
@@ -844,76 +841,85 @@ object PlaybackController {
             // 系统建轨、写轨失败应重建输出，不能因此隔离输入文件。
             if (player.playWhenReady && error.isOutputFailure()) {
                 if (errorRecovery.allowOutputRestart()) return@launch prepare("音频输出中断，正在恢复播放…")
-                if (stall == null) return@launch stop("音频输出失败，点击播放重试")
+                if (stall == null) return@launch player.pauseAfterFailure("音频输出失败，点击播放重试")
             }
-            val fixedDownload = failedTrack?.downloadUri != null
-            val uri = failedTrack?.let { resolution?.localUri ?: it.explicitLocalResourceUri() }
+            val local = failedTrack?.let { localQueueResource(it, resolution) }
             val context = appContext
-            if (uri != null && context != null) {
-                val folder = resolution?.localFile?.folder ?: failedTrack.raw?.optString("localFolder")
-                val presence = withContext(Dispatchers.IO) { localFilePresence(context, uri, folder) }
+            if (local != null && context != null) {
+                val presence = withContext(Dispatchers.IO) { localFilePresence(context, local.uri, local.folder) }
                 if (!isCurrent()) return@launch
                 if (presence == LocalFilePresence.Missing) {
-                    val ids = if (failedTrack.source == LocalSong.SOURCE) setOf(failedTrack.uid.removePrefix("${LocalSong.SOURCE}_")) else emptySet()
-                    onLocalFilesDeleted(context, ids, setOf(uri)).join()
+                    onLocalFilesDeleted(context, setOfNotNull(local.id), setOf(local.uri)).join()
                     return@launch
                 }
-                if (presence == LocalFilePresence.Unknown && (fixedDownload || !failedTrack.isOnline || failedTrack.source == LocalSong.SOURCE)) {
-                    stop("本地文件暂时无法访问，请检查文件或目录权限")
-                    return@launch
+                if (presence == LocalFilePresence.Unknown && local.track.requiresLocalFile) {
+                    return@launch player.pauseAfterFailure("本地文件暂时无法访问，请检查文件或目录权限")
                 }
             }
-            if (!isCurrent()) return@launch
             // 已暂停时仍可能收到在途读取的错误；不能因重试/跳曲覆盖用户刚发出的暂停。
             if (!player.playWhenReady) {
                 showMessage("加载失败，点击播放重试", Kind.Failure)
                 return@launch
             }
             val track = failedTrack ?: _state.value.current?.takeIf { it.audioUid == expectedSlot.uid } ?: return@launch
-            val resourceId = resolution?.resourceId
-            if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
-                if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || uri == null || slot == null ||
-                    !errorRecovery.allowLocalRetry(uri, SystemClock.elapsedRealtime())
-                ) return@launch stop("本地文件无法播放，请检查文件和下载目录权限")
-                slot.rejectLocalUri(uri)
-                slot.invalidate()
-                return@launch prepare("本地文件无法播放，正在尝试其它可用资源…")
-            }
-            if (resourceId != null) {
-                if (error.rejectsAudioFile()) SourceResolver.rejectResource(resourceId)
-                val expiredUrl = error.expiredPlaybackUrl()
-                if (expiredUrl != null) SourceResolver.invalidateUrl(expiredUrl)
-                val retry = errorRecovery.networkRetry(
-                    resourceId, expiredUrl, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
-                )
-                if (retry != null && slot.selectNextSource(retry)) {
-                    return@launch prepare(when {
-                        error.errorCode == ERROR_CODE_AUDIO_PREVIEW -> "当前音源只有试听片段，正在尝试其它可用资源…"
-                        expiredUrl != null -> "播放链接失效，正在尝试其它可用资源…"
-                        else -> "当前音源无法播放，正在尝试其它可用资源…"
-                    })
+            if (track.requiresLocalFile || resolution?.resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
+                if (track.requiresLocalFile || resolution?.localUri == null ||
+                    !errorRecovery.allowLocalRetry(resolution.localUri, SystemClock.elapsedRealtime())
+                ) return@launch player.pauseAfterFailure("本地文件无法播放，请检查文件和下载目录权限")
+                if (slot.reselect(resolution, TrackRegistry.NextSource.SkipLocal)) {
+                    prepare("本地文件无法播放，正在尝试其它可用资源…")
                 }
+                return@launch
             }
-            // 按已耗尽恢复机会的曲目计数，而不是把同曲第二次换源当成第三首失败。
-            consecutiveErrors++
-            if (consecutiveErrors >= 3) {
-                consecutiveErrors = 0
-                return@launch stop("多个播放链接解析失败，已停止播放")
+            if (resolution != null) {
+                error.retryNetworkSource(slot, resolution)?.let { return@launch prepare(it) }
             }
-            val reason = when {
-                error.errorCode == ERROR_CODE_AUDIO_PREVIEW -> "音源只有试听片段"
-                error.errorCodeName.contains("TIMEOUT", ignoreCase = true) -> "网络连接超时"
-                error.errorCodeName.contains("NETWORK", ignoreCase = true) -> "网络连接失败"
-                error.errorCodeName.contains("IO", ignoreCase = true) -> "音源无法访问"
-                error.errorCodeName.contains("PARSING", ignoreCase = true) || error.errorCodeName.contains("DECODER", ignoreCase = true) -> "音频解码失败"
-                else -> "音源不可用"
-            }
-            val failure = "播放失败（$reason）"
-            val stopAfterFailure = { stop("$failure，点击播放重试") }
-            if (advanceToNext(player, stopAfterFailure)) {
-                showMessage("$failure，已尝试跳过", Kind.Recovery)
-            } else stopAfterFailure()
+            if (isCurrent()) player.advanceAfterFailure(error)
         }
+    }
+
+    private fun PlaybackException.retryNetworkSource(
+        slot: TrackRegistry.Slot,
+        resolution: TrackRegistry.Resolution,
+    ): String? {
+        val resourceId = resolution.resourceId ?: return null
+        if (rejectsAudioFile()) SourceResolver.rejectResource(resourceId)
+        val expiredUrl = expiredPlaybackUrl()
+        if (expiredUrl != null) SourceResolver.invalidateUrl(expiredUrl)
+        val retry = errorRecovery.networkRetry(
+            resourceId, expiredUrl, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
+        ) ?: return null
+        if (!slot.reselect(resolution, retry)) return null
+        return when {
+            errorCode == ERROR_CODE_AUDIO_PREVIEW -> "当前音源只有试听片段，正在尝试其它可用资源…"
+            expiredUrl != null -> "播放链接失效，正在尝试其它可用资源…"
+            else -> "当前音源无法播放，正在尝试其它可用资源…"
+        }
+    }
+
+    private fun Player.pauseAfterFailure(message: String) {
+        pause()
+        showMessage(message, Kind.Failure)
+    }
+
+    private fun Player.advanceAfterFailure(error: PlaybackException) {
+        // 按已耗尽恢复机会的曲目计数，而不是把同曲第二次换源当成第三首失败。
+        if (++consecutiveErrors >= 3) {
+            consecutiveErrors = 0
+            return pauseAfterFailure("多个播放链接解析失败，已停止播放")
+        }
+        val code = error.errorCodeName
+        val reason = when {
+            error.errorCode == ERROR_CODE_AUDIO_PREVIEW -> "音源只有试听片段"
+            code.contains("TIMEOUT", ignoreCase = true) -> "网络连接超时"
+            code.contains("NETWORK", ignoreCase = true) -> "网络连接失败"
+            code.contains("IO", ignoreCase = true) -> "音源无法访问"
+            code.contains("PARSING", ignoreCase = true) || code.contains("DECODER", ignoreCase = true) -> "音频解码失败"
+            else -> "音源不可用"
+        }
+        val failure = "播放失败（$reason）"
+        val stop = { pauseAfterFailure("$failure，点击播放重试") }
+        if (advanceToNext(this, stop)) showMessage("$failure，已尝试跳过", Kind.Recovery) else stop()
     }
 
     internal fun buildItem(track: UiTrack): MediaItem {
@@ -1573,9 +1579,9 @@ object PlaybackController {
                 for (index in 0 until player.mediaItemCount) {
                     val item = player.getMediaItemAt(index)
                     val slot = TrackRegistry.slot(item.mediaId, item.localConfiguration?.uri) ?: continue
-                    val resolution = slot.resolution
-                    if (resolution?.localFile?.id in deleted.ids || resolution?.localUri in deleted.uris) {
-                        slot.invalidate()
+                    val resolution = slot.resolution ?: continue
+                    if (resolution.localFile?.id in deleted.ids || resolution.localUri in deleted.uris) {
+                        slot.reselect(resolution)
                     }
                 }
                 player.removeDeletedLocalItems(deleted)
@@ -1658,19 +1664,23 @@ object PlaybackController {
                     }.mapTo(hashSetOf(), LocalQueueResource::uri)
                 }
                 if (missing.isNotEmpty()) {
-                    val ids = resources.filter { it.uri in missing && it.track.source == LocalSong.SOURCE }
-                        .mapTo(hashSetOf()) { it.track.uid.removePrefix("${LocalSong.SOURCE}_") }
+                    val ids = resources.mapNotNullTo(hashSetOf()) { if (it.uri in missing) it.id else null }
                     onLocalFilesDeleted(context, ids, missing).join()
                 }
             }
         }.also { localQueueCheck = it }
     }
 
-    private data class LocalQueueResource(val track: UiTrack, val uri: String, val folder: String?)
+    private val UiTrack.requiresLocalFile: Boolean
+        get() = downloadUri != null || !isOnline || source == LocalSong.SOURCE
+
+    private data class LocalQueueResource(val track: UiTrack, val uri: String, val folder: String?) {
+        val id: String? get() = if (track.source == LocalSong.SOURCE) track.uid.removePrefix("${LocalSong.SOURCE}_") else null
+    }
 
     private fun localQueueResource(track: UiTrack, resolution: TrackRegistry.Resolution? = null): LocalQueueResource? {
-        val uri = track.downloadUri ?: resolution?.localUri ?: track.explicitLocalResourceUri() ?: return null
-        val folder = track.raw?.optString("localFolder")?.takeIf(String::isNotBlank) ?: resolution?.localFile?.folder
+        val uri = resolution?.localUri ?: track.explicitLocalResourceUri() ?: return null
+        val folder = resolution?.localFile?.folder?.takeIf(String::isNotBlank) ?: track.raw?.optString("localFolder")
         return LocalQueueResource(track, uri, folder)
     }
 

@@ -5,6 +5,7 @@ import java.io.InterruptedIOException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -97,7 +98,7 @@ class TrackRegistryTest {
         val slot = TrackRegistry.registerSlot(key)
         val period = slot.startPeriod()
         slot.publish(period, TrackRegistry.Resolution("320k", "lx:script:old"))
-        slot.invalidate()
+        assertTrue(slot.reselect(checkNotNull(slot.resolution)))
         assertNull(slot.resolution)
         assertOriginalIdentity(original)
         slot.publish(slot.startPeriod(), TrackRegistry.Resolution("flac", "lx:script:new"))
@@ -129,7 +130,7 @@ class TrackRegistryTest {
             assertThrows(InterruptedIOException::class.java) {
                 retired.publish(retiredPeriod, TrackRegistry.Resolution("128k", "lx:script:late"))
             }
-            retired.invalidate()
+            assertFalse(retired.reselect(checkNotNull(retired.resolution)))
             assertEquals(emptyList<String>(), changes)
             assertEquals("lx:script:new", live.resolution?.resourceId)
         } finally {
@@ -185,7 +186,13 @@ class TrackRegistryTest {
         val precreated = TrackRegistry.createPeriodId()
         val retry = TrackRegistry.NextSource.Retry(setOf("lx:fixture:failed"), emptySet())
 
-        assertTrue(slot.selectNextSource(retry))
+        val failed = TrackRegistry.Resolution("320k", "lx:fixture:failed")
+        slot.publish(old, failed)
+        val current = failed.copy()
+        slot.publish(old, current)
+        assertFalse(slot.reselect(failed, retry))
+        assertSame(current, slot.resolution)
+        assertTrue(slot.reselect(current, retry))
         assertThrows(InterruptedIOException::class.java) { slot.beginPeriod(old) }
         assertThrows(InterruptedIOException::class.java) { slot.beginPeriod(precreated) }
         val next = TrackRegistry.createPeriodId()

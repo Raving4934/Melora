@@ -144,13 +144,17 @@ class PlaybackPauseInstrumentedTest {
                 await { controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady }
                 assertTrue(stream.blocked.await(3, TimeUnit.SECONDS))
                 val slot = onMain { TrackRegistry.registerSlot(checkNotNull(player.currentMediaItem).playbackSlotKey()) }
+                val playing = TrackRegistry.Resolution("flac", "lx:fixture:playing")
+                val period = TrackRegistry.createPeriodId()
+                slot.beginPeriod(period)
+                slot.publish(period, playing)
                 val buffered = onMain {
                     val current = requireNotNull(controller.currentPlaybackWindow())
                     assertFalse(restartBufferedMediaItem(controller, current) {
-                        slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", candidate, oldGeneration))
+                        slot.reselect(playing, TrackRegistry.NextSource.Alternative("flac", candidate, oldGeneration))
                     })
                     assertFalse(restartBufferedMediaItem(controller, current) {
-                        slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", rejected, generation))
+                        slot.reselect(playing, TrackRegistry.NextSource.Alternative("flac", rejected, generation))
                     })
                     assertNull(SourceResolver.peek(song, "flac"))
                     assertEquals(1, stream.opens.get())
@@ -163,7 +167,7 @@ class PlaybackPauseInstrumentedTest {
                 await { controller.currentMediaItem?.mediaMetadata?.title == "当前歌词" }
                 onMain {
                     assertTrue(restartBufferedMediaItem(controller, buffered) {
-                        slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", candidate, generation))
+                        slot.reselect(playing, TrackRegistry.NextSource.Alternative("flac", candidate, generation))
                     })
                     val next = TrackRegistry.createPeriodId()
                     assertEquals(candidate, (slot.beginPeriod(next) as? TrackRegistry.NextSource.Alternative)?.source)
