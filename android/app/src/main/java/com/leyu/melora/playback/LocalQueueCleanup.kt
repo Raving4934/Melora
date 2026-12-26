@@ -18,18 +18,21 @@ internal data class DeletedLocalFiles(val ids: Set<String>, val uris: Set<String
         track.downloadUri in uris || matches(track.source, track.uid, track.raw?.optString("localUri"))
 }
 
-/** 倒序合并相邻区间；批量删除当前曲之前先去掉后方无效条目，避免短暂跳到另一首待删歌曲。 */
-internal fun Player.removeDeletedLocalItems(deleted: DeletedLocalFiles, trackFor: (String) -> UiTrack? = TrackRegistry::get) {
-    fun isDeleted(index: Int): Boolean {
+internal fun Player.removeDeletedLocalItems(deleted: DeletedLocalFiles, trackFor: (String) -> UiTrack? = TrackRegistry::get) =
+    removeQueueItems(0 until mediaItemCount) { index ->
         val item = getMediaItemAt(index)
-        return item.downloadedAudioUri() in deleted.uris || trackFor(item.mediaId)?.let(deleted::matches) == true
+        item.downloadedAudioUri() in deleted.uris || trackFor(item.mediaId)?.let(deleted::matches) == true
     }
-    val restartSingle = repeatMode == Player.REPEAT_MODE_ONE && mediaItemCount > 0 && isDeleted(currentMediaItemIndex)
-    var end = mediaItemCount
-    while (end > 0) {
-        if (!isDeleted(end - 1)) { end--; continue }
+
+/** 单项与本地批量删除共用后继定位。只遍历目标区间，倒序合并相邻命中项。 */
+internal fun Player.removeQueueItems(indices: IntRange, matches: (Int) -> Boolean = { true }) {
+    val current = currentMediaItemIndex
+    val restartSingle = repeatMode == Player.REPEAT_MODE_ONE && current in indices && matches(current)
+    var end = indices.last + 1
+    while (end > indices.first) {
+        if (!matches(end - 1)) { end--; continue }
         var start = end - 1
-        while (start > 0 && isDeleted(start - 1)) start--
+        while (start > indices.first && matches(start - 1)) start--
         removeMediaItems(start, end)
         end = start
     }

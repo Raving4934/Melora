@@ -1660,13 +1660,11 @@ object PlaybackController {
     }
 
     fun removeFromQueue(index: Int) {
-        controller?.let { player ->
-            if (index in 0 until player.mediaItemCount) {
-                player.removeMediaItem(index)
-                saveQueue(force = true)
-                publish()
-            }
-        }
+        val player = controller ?: return
+        if (index !in 0 until player.mediaItemCount) return
+        player.removeQueueItems(index..index)
+        saveQueue(force = true)
+        publish()
     }
 
     /** 各播放入口都可接管冷启动恢复出的未准备队列，不依赖是否曾按过播放键。 */

@@ -128,6 +128,19 @@ class LocalQueueCleanupTest {
         assertTrue(kept.insertSingle)
     }
 
+    @Test fun manualRemovalRespectsTheSelectedSlotAndDoesNotPlayOrChangeRepeatMode() {
+        val queue = Queue(listOf(local("a"), local("a"), local("b")), Player.REPEAT_MODE_ONE)
+        queue.player.removeQueueItems(1..1)
+        assertTrue(queue.seeks.isEmpty())
+        queue.player.removeQueueItems(0..0)
+        assertEquals(listOf(0), queue.seeks)
+        assertEquals("local_b", queue.items.single().mediaId)
+        assertEquals(0, queue.pauses)
+        queue.player.removeQueueItems(0..0)
+        assertEquals(1, queue.pauses)
+        assertEquals(listOf(0), queue.seeks)
+    }
+
     @Test fun singleRepeatCurrentDeletionExplicitlyPositionsSurvivor() {
         val queue = Queue(listOf(local("a"), local("b")), Player.REPEAT_MODE_ONE)
         queue.player.removeDeletedLocalItems(DeletedLocalFiles(setOf("a"), emptySet()), queue.tracks::get)

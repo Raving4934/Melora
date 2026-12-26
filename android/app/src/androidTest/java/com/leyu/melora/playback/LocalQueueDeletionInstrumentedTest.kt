@@ -78,6 +78,17 @@ class LocalQueueDeletionInstrumentedTest {
         main { assertNull(player.currentMediaItem) }
     }
 
+    @Test fun removingTheCurrentQueueSlotKeepsSingleRepeatPlaying() = withQueue { player, controller, _ ->
+        main {
+            controller.repeatMode = Player.REPEAT_MODE_ONE
+            controller.play()
+            val index = controller.currentMediaItemIndex
+            controller.removeQueueItems(index..index)
+        }
+        await { player.currentMediaItem?.mediaId == "local_2" && player.isPlaying }
+        main { assertEquals(Player.REPEAT_MODE_ONE, player.repeatMode) }
+    }
+
     @Test fun repeatOneCannotRepeatDeletedTrack() = withQueue { player, controller, tracks ->
         main {
             controller.repeatMode = Player.REPEAT_MODE_ONE
