@@ -17,6 +17,46 @@ import org.junit.Test
 
 class LibraryTabsTest {
     @Test
+    fun recentStackReservesFinalPositionsOnEntryAndWaitsForNewArtworkBeforeMoving() {
+        val covers = listOf("a", "b", "c")
+        val initial = RecentCoverStack("1", covers)
+        assertFalse(initial.moving)
+        assertSame(initial, initial.update("1", covers, emptyList()))
+        assertSame(initial, initial.update("1", covers, listOf("c", "a")))
+        val next = listOf("d", "a", "b")
+        assertSame(initial, initial.update("4", next, covers.reversed()))
+        val moved = initial.update("4", next, covers + "d")
+        assertTrue(moved.moving)
+        assertEquals(next, moved.urls)
+        assertSame(moved, moved.update("4", next, next))
+        assertTrue(moved.update("2", listOf("b", "d", "a"), next).moving)
+    }
+
+    @Test
+    fun recentStackDoesNotMoveForLateArtworkSharedCoversOrFailedImages() {
+        val initial = RecentCoverStack("1", listOf("a", "b"))
+        val shared = initial.update("2", initial.urls, initial.urls)
+        assertFalse(shared.moving)
+        val filled = listOf("d", "a", "b")
+        assertEquals(RecentCoverStack("2", filled), shared.update("2", filled, filled))
+        assertEquals(RecentCoverStack("1", listOf("b")), initial.update("1", listOf("b"), listOf("b")))
+        assertEquals(RecentCoverStack("1", emptyList()), initial.update("1", emptyList(), initial.urls))
+    }
+
+    @Test
+    fun recentStackKeepsOldSlotsUntilReplacementsAreReadyEvenAfterRapidSkips() {
+        val initial = RecentCoverStack("1", listOf("a", "b", "c"))
+        val corrected = listOf("new-a", "b", "c")
+        assertSame(initial, initial.update("1", corrected, initial.urls))
+        assertEquals(RecentCoverStack("1", corrected), initial.update("1", corrected, corrected))
+
+        val skipped = listOf("e", "d", "a")
+        assertSame(initial, initial.update("5", skipped, initial.urls + "d"))
+        assertSame(initial, initial.update("5", skipped, initial.urls + "e"))
+        assertEquals(RecentCoverStack("5", skipped, moving = true), initial.update("5", skipped, skipped))
+    }
+
+    @Test
     fun recentMusicExcludesChaptersAndStacksThreeDifferentCoversInOrder() {
         fun track(id: Int, image: String, chapter: Boolean = false) = OnlineSong(
             JSONObject().put("source", "kw").put("songmid", id.toString())
