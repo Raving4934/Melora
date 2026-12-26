@@ -99,11 +99,11 @@ androidComponents.finalizeDsl { extension ->
     extension.buildTypes.matching { it.name in setOf("benchmarkRelease", "nonMinifiedRelease") }.forEach {
         it.applicationIdSuffix = ".benchmark"
         it.signingConfig = extension.signingConfigs.getByName("debug")
-    }
-    // 插件复用release的sourceSet；离线测试目录提供器仅显式加入benchmark变体。
-    extension.sourceSets.getByName("benchmarkRelease").apply {
-        java.directories.add("src/benchmarkRelease/java")
-        manifest.srcFile("src/benchmarkRelease/AndroidManifest.xml")
+        // 采集基线和测帧共用隔离曲库，不进入日常安装包。
+        extension.sourceSets.getByName(it.name).apply {
+            kotlin.directories.add("src/benchmarkRelease/java")
+            manifest.srcFile("src/benchmarkRelease/AndroidManifest.xml")
+        }
     }
 }
 
