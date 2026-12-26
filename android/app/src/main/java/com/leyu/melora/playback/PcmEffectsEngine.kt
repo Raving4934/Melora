@@ -67,7 +67,7 @@ internal class PcmEffectsEngine(
         var frameOffset = 0
         while (frameOffset < frameCount) {
             if (transitionPosition < 0 && current.preset != requested) {
-                next.configure(requested)
+                next.configure(requested, clearRoom = !current.preset.concert)
                 transitionPosition = 0
             }
             if (transitionPosition < 0) {
@@ -82,8 +82,10 @@ internal class PcmEffectsEngine(
                 val startSample = frameOffset * channelCount
                 val sampleCount = chunk * channelCount
                 samples.copyInto(nextChunkBuf, 0, startSample, startSample + sampleCount)
-                current.processBlock(samples, startSample, chunk, channelBuf)
-                next.processBlock(nextChunkBuf, 0, chunk, channelBuf)
+                // 大厅保持开启时，先淡化频响，再让同一套延迟线接续上一次输出。
+                val keepRoom = current.preset.concert && next.preset.concert
+                current.processBlock(samples, startSample, chunk, channelBuf, filtersOnly = keepRoom)
+                next.processBlock(nextChunkBuf, 0, chunk, channelBuf, filtersOnly = keepRoom)
                 val curActive = current.active
                 val nxtActive = next.active
                 val denom = (transitionFrames - 1).toDouble()
@@ -103,8 +105,10 @@ internal class PcmEffectsEngine(
                         if (fIdx + 1 > modEnd) modEnd = fIdx + 1
                     }
                 }
+                if (keepRoom) current.finishBlock(samples, startSample, chunk)
                 transitionPosition += chunk
                 if (transitionPosition == transitionFrames) {
+                    if (keepRoom) next.takeRoomFrom(current)
                     val previous = current
                     current = next
                     next = previous
@@ -213,7 +217,7 @@ internal class PcmEffectsEngine(
 
     private class Bank(sampleRate: Int, private val channels: Int) {
         private val filters = Filters(sampleRate, channels)
-        private val room = Room(sampleRate, channels)
+        private var room = Room(sampleRate, channels)
         private val peakRelease = 1.0 - exp(-1.0 / (sampleRate * 0.12))
         private val peakHoldFrames = (sampleRate * 0.015).toInt()
         private var peakGain = 1.0
@@ -223,17 +227,31 @@ internal class PcmEffectsEngine(
         var active = false
             private set
 
-        fun configure(preset: AudioEffects.Preset) {
+        fun configure(preset: AudioEffects.Preset, clearRoom: Boolean = true) {
             this.preset = preset
             peakGain = 1.0
             peakHold = 0
-            if (preset.concert) room.clear()
+            if (preset.concert && clearRoom) room.clear()
             filters.configure(preset.equalizer)
             active = preset.concert || filters.active
         }
 
-        fun processBlock(samples: FloatArray, startSample: Int, count: Int, channelBuf: DoubleArray) {
+        fun takeRoomFrom(previous: Bank) {
+            val spare = room
+            room = previous.room
+            previous.room = spare
+            peakGain = previous.peakGain
+            peakHold = previous.peakHold
+        }
+
+        fun processBlock(
+            samples: FloatArray, startSample: Int, count: Int, channelBuf: DoubleArray, filtersOnly: Boolean = false,
+        ) {
             filters.processBlock(samples, startSample, count, channelBuf)
+            if (!filtersOnly) finishBlock(samples, startSample, count)
+        }
+
+        fun finishBlock(samples: FloatArray, startSample: Int, count: Int) {
             if (preset.concert) {
                 room.processBlock(samples, startSample, count)
             }

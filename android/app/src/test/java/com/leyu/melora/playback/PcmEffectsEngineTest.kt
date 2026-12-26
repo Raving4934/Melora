@@ -189,6 +189,27 @@ class PcmEffectsEngineTest {
     }
 
     @Test
+    fun adjustingEqKeepsTheExistingConcertTail() {
+        val rate = 48_000
+        val hall = AudioEffects.hall
+        val tunedHall = hall.copy(equalizer = GraphicEq(List(10) { if (it == 9) 0.1f else 0f }))
+        fun tail(change: Boolean): FloatArray {
+            val engine = PcmEffectsEngine(rate, 1, hall)
+            val impulse = FloatArray(rate / 20)
+            impulse[0] = 0.8f
+            engine.processBlock(impulse, impulse.size)
+            if (change) engine.request(tunedHall)
+            val transition = FloatArray(rate / 20)
+            engine.processBlock(transition, transition.size)
+            return FloatArray(rate / 5).also { engine.processBlock(it, it.size) }
+        }
+
+        val baseline = tail(change = false)
+        assertTrue(baseline.sumOf { it.toDouble() * it } > 0.001)
+        assertArrayEquals(baseline, tail(change = true), 0.000001f)
+    }
+
+    @Test
     fun offTransitionReachesExactUnityWithoutAnEndpointJump() {
         val engine = PcmEffectsEngine(48_000, 1, AudioEffects.preset("speech"))
         val input = floatArrayOf(0.5f); val output = FloatArray(1)
