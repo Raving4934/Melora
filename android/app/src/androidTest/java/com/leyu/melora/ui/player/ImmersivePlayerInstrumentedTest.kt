@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -131,7 +132,19 @@ class ImmersivePlayerInstrumentedTest {
             if (!simulateSystemBars) {
                 SystemBarsAppearance(darkStatusIcons = false, forceHideStatusBar = immersive.value)
             }
-            val density = if (simulateSystemBars || viewport != null) Density(1f) else LocalDensity.current
+            val density = when {
+                // 横屏视口仍会读取宿主挖孔的真实像素，避免将高密度手机的安全区按 1 px/dp 放大。
+                simulateSystemBars && viewport != null && viewport.width > viewport.height -> {
+                    val size = LocalWindowInfo.current.containerSize
+                    Density(minOf(
+                        size.width / viewport.width.value,
+                        size.height / viewport.height.value,
+                        LocalDensity.current.density,
+                    ).coerceAtLeast(1f))
+                }
+                simulateSystemBars || viewport != null -> Density(1f)
+                else -> LocalDensity.current
+            }
             CompositionLocalProvider(LocalDensity provides density) {
                 PlayerAppearanceProvider(dark = true) {
                     FullPlayerPageContent(
@@ -785,6 +798,9 @@ class ImmersivePlayerInstrumentedTest {
             val coverPage = compose.onNodeWithTag("player-page-1")
             val viewportBounds = compose.awaitStable("immersive-test-viewport")
             val normal = compose.awaitStable(cover)
+            val transport = compose.onNodeWithTag("player-transport")
+            val initialTransport = compose.awaitStable(transport)
+            transport.assertIsDisplayed()
             compose.waitUntil(5_000) { coversSameColor(coverPixel(cover), sourceColor) }
             val normalArtworkId = cover.fetchSemanticsNode().id
 
@@ -815,7 +831,8 @@ class ImmersivePlayerInstrumentedTest {
             assertEquals(normal.center.y, restored.center.y, 2f)
             assertEquals(normal.width, restored.width, 2f)
             assertEquals(normalArtworkId, cover.fetchSemanticsNode().id)
-            compose.onNodeWithTag("player-transport").assertIsDisplayed()
+            transport.assertIsDisplayed()
+            assertEquals(initialTransport.center.y, compose.boundsInSameFrame(transport).single().center.y, 2f)
             tab.assertIsSelected()
         } finally {
             compose.mainClock.autoAdvance = true

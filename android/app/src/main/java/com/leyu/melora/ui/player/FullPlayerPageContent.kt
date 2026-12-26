@@ -50,6 +50,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import androidx.compose.ui.draw.alpha
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
@@ -271,6 +272,7 @@ import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 
@@ -335,7 +337,7 @@ internal fun FullPlayerPageContent(
 
     // 弹窗状态管理
     val lyricsConfig by MeloraSettings.playerLyrics.collectAsStateWithLifecycle()
-    var showTimerSettings by remember { mutableStateOf(false) }
+    var showTimerSettings by rememberSaveable { mutableStateOf(false) }
     var showMoreActions by remember { mutableStateOf(false) }
     var showAudioEffects by remember { mutableStateOf(false) }
     var showCoverPicker by remember { mutableStateOf(false) }
@@ -1354,7 +1356,7 @@ internal fun SongsCollectionPage(
     val isArtist = collection.albumName == null
     val artistName = collection.artistName?.takeIf { it.isNotBlank() } ?: collection.title
     val artistKey = "${collection.source}_$artistName"
-    var artwork by remember(collection) { mutableStateOf(collection.artwork) }
+    var artwork by remember(collection) { mutableStateOf(collection.artwork?.takeIf(String::isNotBlank)) }
     var albumProfile by remember(collection) { mutableStateOf<AlbumProfile?>(null) }
     var artistProfile by remember(collection) { mutableStateOf<ArtistProfile?>(null) }
     val albumKey = collection.albumName
@@ -1372,17 +1374,22 @@ internal fun SongsCollectionPage(
     val useNeteaseCatalog = collection.source == "wy" && !collection.preferBook
     var catalogId by remember(collection) { mutableStateOf(collection.albumCatalogId()) }
 
+    // 专辑资料和首曲可并行返回，只接收当前页面的第一张有效封面。
+    fun offerArtwork(image: String?) {
+        if (artwork == null && !image.isNullOrBlank()) artwork = image
+    }
+
     suspend fun loadProfile(): String? {
         val album = collection.albumName
         return if (album == null) {
             val profile = CatalogMetadata.artist(artistName)
             artistProfile = profile
-            if (artwork.isNullOrBlank()) artwork = profile?.image
+            offerArtwork(profile?.image)
             profile?.id
         } else {
             val profile = CatalogMetadata.album(album, collection.artistName)
             albumProfile = profile
-            if (artwork.isNullOrBlank()) artwork = profile?.image
+            offerArtwork(profile?.image)
             profile?.id
         }
     }
@@ -1392,7 +1399,9 @@ internal fun SongsCollectionPage(
         if (!useNeteaseCatalog || catalogId != null) loadProfile()
     }
     LaunchedEffect(collection, firstSong?.uid) {
-        if (!isArtist && artwork.isNullOrBlank() && firstSong != null) artwork = CoverLoader.resolve(context, firstSong)
+        if (isArtist || artwork != null || firstSong == null) return@LaunchedEffect
+        val image = CoverLoader.resolve(context, firstSong)
+        if (isActive && songs.firstOrNull()?.uid == firstSong.uid) offerArtwork(image)
     }
 
     val search = remember(collection) { CollectionSearch(collection) }
@@ -1464,7 +1473,7 @@ internal fun SongsCollectionPage(
                     }) { page -> OnlineRepository.search(context, collection.source, collection.keyword, page) }
                 }
             }.onFailure {
-                if (songs.isEmpty()) error = it.message ?: "加载失败" else loadMoreFailed = true
+                if (songs.isEmpty()) error = it.catalogMessage("加载失败") else loadMoreFailed = true
             }
         } finally {
             loading = false
