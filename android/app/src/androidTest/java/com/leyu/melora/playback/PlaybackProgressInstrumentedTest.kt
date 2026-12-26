@@ -24,6 +24,9 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -133,17 +136,33 @@ class PlaybackProgressInstrumentedTest {
         val next = onlineTrack("sleep-next", book = true, interval = null)
         val song = requireNotNull(OnlineSong.from(chapter.raw))
         withSession { player, controller ->
+            val scope = CoroutineScope(Dispatchers.Main.immediate)
+            val timer = PlaybackSleepTimer(scope)
+            var pauseReason: Int? = null
+            val observer = object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!playWhenReady) pauseReason = reason
+                }
+            }
+            onMain {
+                timer.attach(player)
+                player.addListener(observer)
+            }
             val progress = progressFor(player, listOf(chapter, next).associateBy(UiTrack::audioUid))
             try {
                 prepare(controller, listOf(chapter to shortWav, next to shortWav))
                 seekPaused(controller, SHORT_DURATION_MS - 1_000L)
+                await { player.playbackState == Player.STATE_READY && player.currentPosition >= SHORT_DURATION_MS - 1_100L }
                 onMain {
-                    player.setPauseAtEndOfMediaItems(true)
-                    controller.play()
+                    player.play()
+                    timer.start(0, extendToFinishTrack = true)
+                    assertEquals(0, timer.remaining.value)
                 }
                 await { !player.playWhenReady && BookListeningProgress.readChapter(context, song).completed }
                 onMain {
-                    player.setPauseAtEndOfMediaItems(false)
+                    assertEquals(Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM, pauseReason)
+                    assertEquals(Player.STATE_READY, player.playbackState)
+                    assertTrue(timer.remaining.value == null)
                     assertEquals(0, player.currentMediaItemIndex)
                     repeat(3) { progress.checkpoint() }
                 }
@@ -155,7 +174,12 @@ class PlaybackProgressInstrumentedTest {
                 assertFalse(point.completed)
                 assertEquals(2_000L, point.positionMs)
             } finally {
-                onMain { progress.close() }
+                onMain {
+                    player.removeListener(observer)
+                    timer.attach(null)
+                    scope.cancel()
+                    progress.close()
+                }
             }
         }
     }
