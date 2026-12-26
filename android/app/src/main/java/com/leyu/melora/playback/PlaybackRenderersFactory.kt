@@ -133,6 +133,7 @@ internal class PlaybackRenderersFactory(
         enableAudioOutputPlaybackParams: Boolean,
     ): AudioSink {
         val route = PcmOutputRoute(context, effects, publish)
+        val playbackHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(checkNotNull(Looper.myLooper())) }
         var usesWiredBuffer = false
         val tracks = AudioTrackAudioOutputProvider.Builder(context).apply {
             if (route.hasHisenseHifi) {
@@ -148,7 +149,6 @@ internal class PlaybackRenderersFactory(
             outputRoute.attach(handle)
             outputProbe.reset()
             route.attach(handle, wiredBuffer)
-            val playbackHandler = Handler(checkNotNull(Looper.myLooper()))
             fun refresh() {
                 if (outputRoute.track !== handle) return
                 outputRoute.refresh(handle)
@@ -195,8 +195,17 @@ internal class PlaybackRenderersFactory(
 
         val outputs = object : ForwardingAudioOutputProvider(tracks) {
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+                route.watchAndroidDevices(playbackHandler)
                 val output = route.openAndroid(config) { tracks.getAudioOutput(config) }
                 return observe(output, AudioTrackHandle(output.audioTrack), usesWiredBuffer)
+            }
+
+            override fun release() {
+                try {
+                    route.release()
+                } finally {
+                    super.release()
+                }
             }
         }
         return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities) {

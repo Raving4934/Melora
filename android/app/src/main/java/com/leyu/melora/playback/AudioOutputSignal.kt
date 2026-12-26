@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.AudioProfile
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.Timeline
@@ -309,7 +310,7 @@ private fun AudioTrack.outputSignal(
     )
 }
 
-private fun AudioDeviceInfo.isUsbOutput() =
+internal fun AudioDeviceInfo.isUsbOutput() =
     type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET
 
 private fun AudioDeviceInfo.isWiredOutput() =
@@ -456,7 +457,11 @@ internal class PcmOutputRoute(
         }
     }
 
+    fun watchAndroidDevices(handler: Handler) = mixer.watchDevices(handler)
+
     fun clearPreference() = mixer.clear()
+
+    fun release() = mixer.release()
 
     fun attach(handle: ActiveAudioHandle, usesWiredBuffer: Boolean = false) {
         if (handle is UsbAudioHandle) {
@@ -490,7 +495,6 @@ internal class PcmOutputRoute(
         val liveUsb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
         if (liveDevices.isNotEmpty()) {
             androidRoute.observe(liveUsb, liveDevices.singleOrNull()?.isWiredOutput() == true)
-            if (UsbDirectOutput.request.value?.deviceId != liveUsb) UsbDirectOutput.reset()
             lastRoutes = liveDevices
         }
         val displayDevices = if (value.playState == AudioTrack.PLAYSTATE_PAUSED) lastRoutes else liveDevices

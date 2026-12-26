@@ -2,34 +2,76 @@ package com.leyu.melora.playback
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Handler
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioOutputProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** 同一 USB 连接只询问一次。授权不持久化，不会随备份转移到别的设备。 */
 internal object UsbDirectOutput {
+    data class Endpoint(val id: Int, val type: Int, val address: String)
+
     class Request(val deviceId: Int, val granted: Boolean? = null)
-    val request = kotlinx.coroutines.flow.MutableStateFlow<Request?>(null)
+    private class Connected(val endpoint: Endpoint, var request: Request? = null)
 
-    fun allowed(id: Int): Boolean {
-        val current = request.value
-        if (current?.deviceId == id) return current.granted == true
-        request.value = Request(id)
-        return false
+    private val connected = mutableMapOf<Int, Connected>()
+    private val mutableRequest = MutableStateFlow<Request?>(null)
+    val request = mutableRequest.asStateFlow()
+
+    @Synchronized
+    fun added(endpoint: Endpoint) {
+        if (connected[endpoint.id]?.endpoint == endpoint) return
+        removed(endpoint.id)
+        connected[endpoint.id] = Connected(endpoint)
     }
 
+    @Synchronized
+    fun removed(id: Int) {
+        connected.remove(id)
+        if (request.value?.deviceId == id) mutableRequest.value = null
+    }
+
+    @Synchronized
+    fun allowed(endpoint: Endpoint): Boolean {
+        val device = connected[endpoint.id]?.takeIf { it.endpoint == endpoint }
+        if (device == null) {
+            // 当前策略已识别为不同端点时，不能继续依赖旧 ID 的授权。
+            removed(endpoint.id)
+            return false
+        }
+        val current = device.request ?: Request(endpoint.id).also { device.request = it }
+        mutableRequest.value = current
+        return current.granted == true
+    }
+
+    @Synchronized
+    fun granted(endpoint: Endpoint): Boolean =
+        connected[endpoint.id]?.takeIf { it.endpoint == endpoint }?.request?.granted == true
+
+    @Synchronized
     fun answer(current: Request, granted: Boolean) {
-        request.compareAndSet(current, Request(current.deviceId, granted))
+        val device = connected[current.deviceId] ?: return
+        if (request.value !== current || device.request !== current) return
+        val answered = Request(current.deviceId, granted)
+        device.request = answered
+        mutableRequest.value = answered
     }
 
-    fun reset() { request.value = null }
+    @Synchronized
+    fun reset() {
+        connected.clear()
+        mutableRequest.value = null
+    }
 }
 
 /** 系统偏好按媒体路由和 UID 生效。播放器只为即将建立的 USB 输出请求匹配的配置。 */
@@ -55,6 +97,14 @@ internal class UsbPcmMixer(context: Context) {
 
     fun needsReopen(clean: Boolean, encoding: Int) = Build.VERSION.SDK_INT >= 34 && platform?.needsReopen(clean, encoding) == true
 
+    fun watchDevices(handler: Handler) {
+        if (Build.VERSION.SDK_INT >= 34) platform?.watchDevices(handler)
+    }
+
+    fun release() {
+        if (Build.VERSION.SDK_INT >= 34) platform?.release()
+    }
+
     /** 播放中的 AudioTrack 必须命中系统接受的格式和当前 USB 路由。 */
     fun isActive(track: AudioTrack, selection: Selection): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && platform?.isActive(track, selection) == true
@@ -69,6 +119,7 @@ internal class UsbPcmMixer(context: Context) {
         private class Preference(
             val selection: Selection,
             val device: AudioDeviceInfo,
+            val endpoint: UsbDirectOutput.Endpoint,
             val attributes: AudioAttributes,
             val mixer: AudioMixerAttributes,
         )
@@ -76,13 +127,50 @@ internal class UsbPcmMixer(context: Context) {
         private var active: Preference? = null
         val selection get() = active?.selection
 
-        private var directDevice: Int? = null
+        private var deviceCallback: AudioDeviceCallback? = null
+        private var directDevice: UsbDirectOutput.Endpoint? = null
         private var directEncoding = AudioFormat.ENCODING_INVALID
         private var requestedDirect = false
 
+        fun watchDevices(handler: Handler) {
+            if (deviceCallback != null) return
+            val callback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                    if (deviceCallback !== this) return
+                    addedDevices.forEach { it.usbEndpoint()?.let(UsbDirectOutput::added) }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                    if (deviceCallback !== this) return
+                    removedDevices.forEach { it.usbEndpoint()?.let { endpoint -> UsbDirectOutput.removed(endpoint.id) } }
+                }
+            }
+            deviceCallback = callback
+            try {
+                manager.registerAudioDeviceCallback(callback, handler)
+            } catch (error: RuntimeException) {
+                deviceCallback = null
+                Log.w(TAG, "监听 USB 音频设备失败", error)
+            }
+        }
+
+        fun release() {
+            clear()
+            val callback = deviceCallback ?: return
+            deviceCallback = null
+            try {
+                manager.unregisterAudioDeviceCallback(callback)
+            } finally {
+                UsbDirectOutput.reset()
+            }
+        }
+
+        private fun allowed(endpoint: UsbDirectOutput.Endpoint) =
+            deviceCallback != null && UsbDirectOutput.allowed(endpoint)
+
         fun needsReopen(clean: Boolean, encoding: Int): Boolean {
-            val id = directDevice ?: return false
-            val wanted = clean && encoding == directEncoding && UsbDirectOutput.allowed(id)
+            val endpoint = directDevice ?: return false
+            val wanted = clean && encoding == directEncoding && allowed(endpoint)
             return if (selection?.bitPerfect == true) !wanted else wanted && !requestedDirect
         }
 
@@ -126,9 +214,7 @@ internal class UsbPcmMixer(context: Context) {
             val attributes = config.audioAttributes.platformAudioAttributes
             if (attributes.usage != AudioAttributes.USAGE_MEDIA) return emptyList()
             val device = manager.getAudioDevicesForAttributes(attributes).singleOrNull() ?: return emptyList()
-            if (device.type != AudioDeviceInfo.TYPE_USB_DEVICE && device.type != AudioDeviceInfo.TYPE_USB_HEADSET) {
-                return emptyList()
-            }
+            val endpoint = device.usbEndpoint() ?: return emptyList()
             val format = AudioFormat.Builder()
                 .setEncoding(config.encoding)
                 .setSampleRate(config.sampleRate)
@@ -136,28 +222,30 @@ internal class UsbPcmMixer(context: Context) {
                 .build()
             val supported = manager.getSupportedMixerAttributes(device)
             val direct = if (exact) matchingUsbMixer(supported, format, true) else null
-            directDevice = direct?.let { device.id }
+            directDevice = endpoint.takeIf { direct != null }
             directEncoding = config.encoding
-            requestedDirect = direct != null && clean && UsbDirectOutput.allowed(device.id)
+            requestedDirect = direct != null && clean && allowed(endpoint)
             val preferred = direct.takeIf { requestedDirect }
             val ordinary = matchingUsbMixer(supported, format, false)
             return listOfNotNull(preferred, ordinary).map { mixer ->
-                Preference(Selection(device.id, mixer.format, mixer === preferred), device, attributes, mixer)
+                Preference(Selection(device.id, mixer.format, mixer === preferred), device, endpoint, attributes, mixer)
             }
         }
 
         @Synchronized
         fun isActive(track: AudioTrack, selection: Selection): Boolean {
             val current = active?.takeIf { it.selection === selection } ?: return false
-            if (track.playState != AudioTrack.PLAYSTATE_PLAYING || !track.format.matchesPcm(selection.format)) return false
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING || !track.format.matchesPcm(selection.format) ||
+                (selection.bitPerfect && !UsbDirectOutput.granted(current.endpoint))
+            ) return false
             return try {
                 val routedDevice = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                     track.routedDevices.singleOrNull()
                 } else {
                     track.routedDevice
                 }
-                routedDevice?.id == selection.deviceId &&
-                    manager.getAudioDevicesForAttributes(current.attributes).singleOrNull()?.id == selection.deviceId &&
+                routedDevice?.usbEndpoint() == current.endpoint &&
+                    manager.getAudioDevicesForAttributes(current.attributes).singleOrNull()?.usbEndpoint() == current.endpoint &&
                     manager.getPreferredMixerAttributes(current.attributes, current.device)?.let {
                         it.mixerBehavior == current.mixer.mixerBehavior && it.format.matchesPcm(selection.format)
                     } == true
@@ -195,6 +283,10 @@ internal fun matchingUsbMixer(
     else AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT
     return supported.firstOrNull { it.mixerBehavior == behavior && it.format.matchesPcm(format) }
 }
+
+@RequiresApi(28)
+private fun AudioDeviceInfo.usbEndpoint(): UsbDirectOutput.Endpoint? =
+    if (isSink && isUsbOutput()) UsbDirectOutput.Endpoint(id, type, address) else null
 
 private fun AudioFormat.matchesPcm(other: AudioFormat): Boolean =
     encoding == other.encoding && sampleRate == other.sampleRate &&
