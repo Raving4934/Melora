@@ -4,6 +4,7 @@ import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
@@ -583,21 +584,13 @@ private fun CrashLogContent() {
                 }
             }
             Spacer(Modifier.height(16.dp))
+            var confirmClearLog by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            if (withContext(Dispatchers.IO) { CrashLogger.clearLog() }) {
-                                logText = null
-                                PlaybackController.postMessage(context, "已清空崩溃日志")
-                            } else {
-                                PlaybackController.postMessage(context, "无法清空崩溃日志")
-                            }
-                        }
-                    },
+                    onClick = { confirmClearLog = true },
                     shape = CircleShape,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 ) {
@@ -620,6 +613,25 @@ private fun CrashLogContent() {
                     Spacer(Modifier.width(6.dp))
                     Text("复制日志", fontSize = 13.sp)
                 }
+            }
+            if (confirmClearLog) {
+                MeloraConfirmSheet(
+                    title = "清空崩溃日志",
+                    message = "确定清空已保存的诊断日志记录吗？",
+                    confirmText = "清空",
+                    onDismiss = { confirmClearLog = false },
+                    onConfirm = {
+                        confirmClearLog = false
+                        scope.launch {
+                            if (withContext(Dispatchers.IO) { CrashLogger.clearLog() }) {
+                                logText = null
+                                PlaybackController.postMessage(context, "已清空崩溃日志")
+                            } else {
+                                PlaybackController.postMessage(context, "无法清空崩溃日志")
+                            }
+                        }
+                    },
+                )
             }
         } else {
             Column(

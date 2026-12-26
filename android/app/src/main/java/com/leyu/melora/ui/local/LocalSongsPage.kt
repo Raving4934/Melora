@@ -16,7 +16,7 @@ import com.leyu.melora.ui.common.LocatePlayingButtonSize
 import com.leyu.melora.ui.common.SongBatchActionRow
 import com.leyu.melora.ui.common.BatchAction
 import com.leyu.melora.ui.common.submitLibraryWrite
-import com.leyu.melora.ui.common.MeloraAlertDialog
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
@@ -57,7 +57,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -77,7 +76,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.painter.Painter
@@ -346,22 +344,15 @@ internal fun LocalSongsPage(
     }
 
     pendingDelete?.let { targets ->
-        MeloraAlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("永久删除", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain) },
-            text = { Text("将从设备中删除 ${targets.size} 个音频文件，且无法恢复。", fontSize = 13.sp, color = TextSub) },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingDelete = null
-                    deletion.start(targets)
-                }) {
-                    Text("删除", color = Color(0xFFDC2626), fontWeight = FontWeight.SemiBold)
-                }
+        MeloraConfirmSheet(
+            title = "永久删除",
+            message = "将从设备中删除 ${targets.size} 个音频文件，且无法恢复。",
+            confirmText = "删除",
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                deletion.start(targets)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消", color = TextSub) }
-            },
-            containerColor = MeloraAppearance.card,
         )
     }
 }

@@ -161,7 +161,7 @@ fun SongArtwork(
     val borderModifier = if (cornerRadius > 0) {
         Modifier.border(
             0.5.dp,
-            if (MeloraAppearance.isDark) Color(0x14FFFFFF) else Color(0x0F000000),
+            if (currentMeloraSheetPalette().isDark) Color(0x14FFFFFF) else Color(0x0F000000),
             shape,
         )
     } else {

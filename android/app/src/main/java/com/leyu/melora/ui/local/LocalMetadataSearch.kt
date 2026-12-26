@@ -2,6 +2,7 @@ package com.leyu.melora.ui.local
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -73,6 +74,9 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.searchResultPage
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
+import com.leyu.melora.ui.theme.MeloraAppearance
+import androidx.compose.ui.graphics.Color
+import com.leyu.melora.ui.common.glassPanel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -323,15 +327,40 @@ private fun MetadataSearchPlatform(
             Text(label, color = palette.textSub,
                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            (listOf(PlatformSource.All) + PlatformSource.musicPlatforms).forEach { platform ->
-                DropdownMenuItem(
-                    text = { Text(sourceAliasDisplay(platform.id, platform.label)) },
-                    onClick = {
-                        expanded = false
-                        if (platform != selected) onSelect(platform)
-                    },
+        val eInk = palette.isEInk
+        val light = !palette.isDark && !eInk
+        val shape = RoundedCornerShape(16.dp)
+        val contentDensity = androidx.compose.ui.platform.LocalDensity.current
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = shape,
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .glassPanel(
+                    baseColor = if (light) com.leyu.melora.ui.theme.LightSheetFrost.base else palette.card,
+                    shape = shape,
+                    frostTint = if (light) com.leyu.melora.ui.theme.LightSheetFrost.tint else Color.Unspecified,
                 )
+                .then(if (eInk) Modifier.border(MeloraAppearance.cardBorder, shape) else Modifier),
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides contentDensity) {
+                (listOf(PlatformSource.All) + PlatformSource.musicPlatforms).forEach { platform ->
+                    val isSelected = platform == selected
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                sourceAliasDisplay(platform.id, platform.label),
+                                color = if (isSelected) palette.brand else palette.textMain,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            if (platform != selected) onSelect(platform)
+                        },
+                    )
+                }
             }
         }
     }

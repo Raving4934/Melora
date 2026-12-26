@@ -216,7 +216,7 @@ import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.CardWhite
-import com.leyu.melora.ui.common.MeloraAlertDialog
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.OnlineSongsPage
 import com.leyu.melora.ui.common.OnlineSongRow
@@ -3089,15 +3089,15 @@ internal fun UserPlaylistDetail(
     }
 
     pendingRemoval?.let { song ->
-        MeloraAlertDialog(
-            onDismissRequest = { pendingRemoval = null },
-            title = { Text("从歌单移除", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain) },
-            text = { Text("将《${song.name}》从「${current.name}」移除？", fontSize = 14.sp, color = TextSub) },
-            confirmButton = {
-                TextButton(onClick = { pendingRemoval = null; removeSong(song) }) { Text("移除", color = AccentRed) }
+        MeloraConfirmSheet(
+            title = "从歌单移除",
+            message = "将《${song.name}》从「${current.name}」移除？",
+            confirmText = "移除",
+            onDismiss = { pendingRemoval = null },
+            onConfirm = {
+                pendingRemoval = null
+                removeSong(song)
             },
-            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("取消", color = TextSub) } },
-            containerColor = CardWhite,
         )
     }
     moreSong?.let { song ->

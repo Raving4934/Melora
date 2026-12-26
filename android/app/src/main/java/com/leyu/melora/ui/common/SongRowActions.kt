@@ -127,13 +127,21 @@ internal fun SongRowActions(
                 if (usePopup && !selectionMode) {
                     val shape = RoundedCornerShape(16.dp)
                     val contentDensity = LocalDensity.current
+                    val eInk = MeloraAppearance.isEInk
+                    val light = !MeloraAppearance.isDark && !eInk
                     DropdownMenu(
                         expanded = open,
                         onDismissRequest = { open = false },
                         shape = shape,
-                        containerColor = CardWhite,
+                        containerColor = if (eInk) CardWhite else androidx.compose.ui.graphics.Color.Transparent,
                         tonalElevation = 0.dp,
-                        modifier = Modifier.border(MeloraAppearance.cardBorder, shape),
+                        modifier = Modifier
+                            .glassPanel(
+                                baseColor = if (light) com.leyu.melora.ui.theme.LightSheetFrost.base else CardWhite,
+                                shape = shape,
+                                frostTint = if (light) com.leyu.melora.ui.theme.LightSheetFrost.tint else androidx.compose.ui.graphics.Color.Unspecified,
+                            )
+                            .then(if (eInk) Modifier.border(MeloraAppearance.cardBorder, shape) else Modifier),
                     ) {
                         // Popup 使用独立窗口，菜单内容沿用列表在大屏上的显示比例。
                         CompositionLocalProvider(LocalDensity provides contentDensity) {

@@ -4,6 +4,7 @@ import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
+import com.leyu.melora.ui.common.glassPanel
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -278,10 +279,20 @@ private fun PlaylistSortMenu(sorting: PlaylistSorting, style: TextStyle, width: 
             icon = if (!tight) null else if (sorting.selected == PlaylistSort.Hot) MeloraIcons.Hot else MeloraIcons.History,
             expanded = open,
         ) { open = true }
+        val eInk = MeloraAppearance.isEInk
+        val light = !MeloraAppearance.isDark && !eInk
         DropdownMenu(
             expanded = open, onDismissRequest = { open = false },
-            shape = shape, containerColor = CardWhite, tonalElevation = 0.dp,
-            modifier = Modifier.border(MeloraAppearance.cardBorder, shape),
+            shape = shape,
+            containerColor = if (eInk) CardWhite else Color.Transparent,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .glassPanel(
+                    baseColor = if (light) LightSheetFrost.base else CardWhite,
+                    shape = shape,
+                    frostTint = if (light) LightSheetFrost.tint else Color.Unspecified,
+                )
+                .then(if (eInk) Modifier.border(MeloraAppearance.cardBorder, shape) else Modifier),
         ) {
             CompositionLocalProvider(LocalDensity provides density) {
                 sorting.options.forEachIndexed { index, option ->
