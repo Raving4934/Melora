@@ -52,7 +52,7 @@ enum {
     MIN_RING_BYTES = 65536,
     MAX_RING_BYTES = 2097152,
     HEADER_INTS = 5,
-    ALT_ENTRY_INTS = 16 + UAC_MAX_DISCRETE_RATES,
+    ALT_ENTRY_INTS = 17 + UAC_MAX_DISCRETE_RATES,
     OUT_PROGRESS_TIMEOUT_MS = 300,
     UNITY_GAIN_Q15 = 32768,
 };
@@ -604,6 +604,7 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
         e[11] = a->fb_ep_addr;
         e[12] = a->fb_max_packet_size;
         e[13] = a->clock_id;
+        e[ALT_ENTRY_INTS - 1] = a->uac_version == 1 && a->ep_freq_control;
         if (a->selector_index >= 0) {
             const UacClockSelector *selector = &info.selectors[a->selector_index];
             e[14] = selector->clock_id;
@@ -807,7 +808,7 @@ static size_t round_up_pow2_clamped(int requested) {
 JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeOpenStream(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint as_iface,
     jint alt_setting, jint clock_id, jint selector_id, jint selector_pins,
-    jint ep_addr, jint ep_mps, jint ep_interval,
+    jint ep_addr, jint ep_mps, jint ep_interval, jint fixed_endpoint_rate,
     jint fb_ep_addr, jint fb_mps, jint channels, jint subslot_size, jint sample_rate,
     jint ring_bytes, jint dsd_mode_code) {
     (void)env;
@@ -829,6 +830,9 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
 
     const bool uac2 = uac_version == 2;
     if (uac2 && (clock_id <= 0 || ac_iface < 0)) return 0;
+    if (fixed_endpoint_rate && (uac2 || fixed_endpoint_rate != sample_rate || dsd_mode != DSD_OUT_PCM_FALLBACK)) {
+        return 0;
+    }
     const uint16_t rate_index = uac2 ? entity_index(ac_iface, clock_id) : (uint16_t)(ep_addr & 0xffu);
     const uint16_t selector_index = selector_id > 0 ? entity_index(ac_iface, selector_id) : 0;
     if (!clock_selected(fd, selector_index, (uint32_t)selector_pins)) return 0;
@@ -838,18 +842,19 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
         return 0;
     }
 
-    uint8_t rate_buf[4];
-    write_u32_le(rate_buf, (uint32_t)sample_rate);
-    const uint16_t rate_bytes = uac2 ? 4 : 3;
-    const bool set = usb_ctrl(fd, uac2 ? REQ_TYPE_CLASS_IF_OUT : REQ_TYPE_CLASS_EP_OUT,
-        uac2 ? UAC2_CUR : UAC1_SET_CUR, (uac2 ? CS_SAM_FREQ : EP_SAM_FREQ) << 8,
-        rate_index, rate_buf, rate_bytes, 1000) == rate_bytes;
-    if (!uac2 && !set) {
-        LOGW("UAC1 SET_CUR rate=%d failed errno=%d", sample_rate, errno);
-        return 0;
+    // A UAC1 endpoint without frequency control can use its one advertised rate.
+    // It supplies no clock readback for the signal display or direct DSD.
+    uint32_t rb_rate = 0;
+    if (!fixed_endpoint_rate) {
+        uint8_t rate_buf[4];
+        write_u32_le(rate_buf, (uint32_t)sample_rate);
+        const uint16_t rate_bytes = uac2 ? 4 : 3;
+        const bool set = usb_ctrl(fd, uac2 ? REQ_TYPE_CLASS_IF_OUT : REQ_TYPE_CLASS_EP_OUT,
+            uac2 ? UAC2_CUR : UAC1_SET_CUR, (uac2 ? CS_SAM_FREQ : EP_SAM_FREQ) << 8,
+            rate_index, rate_buf, rate_bytes, 1000) == rate_bytes;
+        rb_rate = read_sample_rate(fd, uac_version, rate_index);
+        if (!set && !rb_rate) return 0;
     }
-    const uint32_t rb_rate = read_sample_rate(fd, uac_version, rate_index);
-    if (!set && !rb_rate) return 0;
 
     // PCM 设备可能只支持设置时钟。直接传输 DSD 时必须确认载波。
     if (rb_rate != (uint32_t)sample_rate && (rb_rate || dsd_mode != DSD_OUT_PCM_FALLBACK)) {

@@ -50,6 +50,8 @@ static struct {
     int active_clock_reads;
     int selector_pin;
     int rate_on_alt;
+    bool endpoint_rate_control;
+    int endpoint_rate_requests;
     int cancels;
     bool interrupted;
     bool verify_pcm;
@@ -172,6 +174,23 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
             return 0;
         case USBDEVFS_CONTROL: {
             struct usbdevfs_ctrltransfer *ctl = data;
+            if (ctl->bRequestType == REQ_TYPE_CLASS_EP_OUT || ctl->bRequestType == REQ_TYPE_CLASS_EP_IN) {
+                usb.endpoint_rate_requests++;
+                if (!usb.endpoint_rate_control) {
+                    errno = EPIPE;
+                    return -1;
+                }
+                assert(ctl->wLength == 3 && ctl->wValue == EP_SAM_FREQ << 8);
+                uint8_t *rate = ctl->data;
+                if (ctl->bRequestType == REQ_TYPE_CLASS_EP_OUT) {
+                    usb.rate = rate[0] | (rate[1] << 8) | (rate[2] << 16);
+                } else {
+                    rate[0] = (uint8_t)usb.rate;
+                    rate[1] = (uint8_t)(usb.rate >> 8);
+                    rate[2] = (uint8_t)(usb.rate >> 16);
+                }
+                return 3;
+            }
             if ((ctl->wIndex >> 8) == 2) return simulate_feature_request(ctl);
             if ((ctl->wIndex >> 8) == 50) {
                 assert(ctl->wLength == 1 && ctl->bRequest == UAC2_CUR && ctl->wValue == 0x100);
@@ -330,7 +349,7 @@ static jlong open_stream(Scenario scenario, int rate, int subslot, DsdOutputMode
     atomic_init(&usb.carry_seen, false);
     usb.scenario = scenario;
     const jlong handle = USB_NATIVE(nativeOpenStream)(
-        NULL, NULL, 999, 2, 0, 1, 1, 9, 0, 0, 1, 512, 1,
+        NULL, NULL, 999, 2, 0, 1, 1, 9, 0, 0, 1, 512, 1, 0,
         scenario == FEEDBACK_ONLY ? 0x81 : 0, 4, 2, subslot, rate, MIN_RING_BYTES, dsd);
     if (!handle) {
         assert(scenario == CLOCK_MISMATCH || scenario == FIXED_CLOCK || (scenario == CLOCK_UNKNOWN && dsd != DSD_OUT_PCM_FALLBACK));
@@ -632,7 +651,7 @@ static void direct_clock_rechecked_on_restart(void) {
         usb.scenario = HOLD_UNTIL_PAUSED;
         usb.selector_pin = 2;
         const jlong handle = USB_NATIVE(nativeOpenStream)(
-            NULL, NULL, 999, 2, 0, 1, 1, 9, 50, 1u << 1u, 1, 512, 1,
+            NULL, NULL, 999, 2, 0, 1, 1, 9, 50, 1u << 1u, 1, 512, 1, 0,
             0, 0, 2, 3, 176400, MIN_RING_BYTES, DSD_OUT_DOP_S24_3LE);
         assert(handle && usb.clock_reads == 1 && usb.active_clock_reads == 0);
         usb.stream = (UsbAudioStream *)(intptr_t)handle;
@@ -666,9 +685,50 @@ static void direct_clock_rechecked_on_restart(void) {
     puts("USB direct clock: checked active alt on first start, resume and flush; invalid carrier never submitted");
 }
 
+static void fixed_uac1_endpoint(void) {
+    uint8_t raw[] = {
+        9, 4, 0, 0, 0, 1, 1, 0, 0,
+        9, 4, 1, 1, 1, 1, 2, 0, 0,
+        7, 0x24, 1, 1, 0, 1, 0,
+        11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xbb, 0x00,
+        7, 5, 1, 0x0d, 192, 0, 1,
+        7, 0x25, 1, 0, 0, 0, 0,
+    };
+    for (int control = 0; control <= 1; control++) {
+        memset(&usb, 0, sizeof(usb));
+        usb.scenario = HOLD_UNTIL_PAUSED;
+        usb.endpoint_rate_control = control;
+        usb.rate = control ? 44100 : 48000;
+        raw[46] = (uint8_t)control;
+        UacDeviceInfo parsed;
+        assert(uac_parse_descriptors(raw, sizeof(raw), &parsed) == 0);
+        const UacAltSetting *alt = &parsed.alts[0];
+        assert(parsed.num_alts == 1 && alt->ep_freq_control == (bool)control &&
+            alt->num_rates == 1 && alt->rates[0] == 48000);
+        const int fixed = alt->ep_freq_control ? 0 : (int)alt->rates[0];
+        if (!control) {
+            assert(!USB_NATIVE(nativeOpenStream)(NULL, NULL, 999, 1, 0, 1, 1, 0, 0, 0, 1, 192, 1, fixed,
+                0, 0, 2, 2, 44100, MIN_RING_BYTES, DSD_OUT_PCM_FALLBACK));
+            assert(!USB_NATIVE(nativeOpenStream)(NULL, NULL, 999, 1, 0, 1, 1, 0, 0, 0, 1, 192, 1, fixed,
+                0, 0, 2, 3, 48000, MIN_RING_BYTES, DSD_OUT_DOP_S24_3LE));
+        }
+        const jlong handle = USB_NATIVE(nativeOpenStream)(
+            NULL, NULL, 999, 1, 0, 1, 1, 0, 0, 0, 1, 192, 1, fixed,
+            0, 0, 2, 2, 48000, MIN_RING_BYTES, DSD_OUT_PCM_FALLBACK);
+        assert(handle);
+        usb.stream = (UsbAudioStream *)(intptr_t)handle;
+        assert(usb.stream->readback_rate == (control ? 48000u : 0u));
+        assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+        assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
+        assert(usb.rate == 48000 && usb.endpoint_rate_requests == 2 * control && !usb.queued);
+    }
+    puts("UAC1 fixed PCM: played advertised 48 kHz with zero clock requests; controllable endpoint set and verified");
+}
+
 int main(void) {
     separate_terminal_clocks();
     direct_clock_rechecked_on_restart();
+    fixed_uac1_endpoint();
     assert(!open_stream(CLOCK_MISMATCH, 48000, 2, DSD_OUT_PCM_FALLBACK));
     assert(!open_stream(CLOCK_UNKNOWN, 192000, 3, DSD_OUT_DOP_S24_3LE));
     const jlong unknown = open_stream(CLOCK_UNKNOWN, 48000, 2, DSD_OUT_PCM_FALLBACK);

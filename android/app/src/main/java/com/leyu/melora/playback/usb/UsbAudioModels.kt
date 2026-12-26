@@ -45,6 +45,7 @@ internal data class UsbAudioAltSetting(
     val clockId: Int = -1,
     val selector: UsbClockSelector? = null,
     val sampleRates: List<Int> = emptyList(),
+    val endpointRateControl: Boolean = false,
 ) {
     val isPcm: Boolean get() = (formatFlags and UsbFormatFlags.PCM) != 0
     val isIntegerPcm: Boolean get() = isPcm && subslotSize in 2..4 && bitResolution in 1..subslotSize * 8

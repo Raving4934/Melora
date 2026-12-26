@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 
 internal object NativeUsbAudio {
     private const val HEADER_INTS = 5
-    private const val ALT_ENTRY_INTS = 32
+    private const val ALT_ENTRY_INTS = 33
     private const val STATS_LONGS = 10
 
     init {
@@ -48,6 +48,7 @@ internal object NativeUsbAudio {
         epAddr: Int,
         epMps: Int,
         epInterval: Int,
+        fixedEndpointRate: Int,
         fbEpAddr: Int,
         fbMps: Int,
         channels: Int,
@@ -74,10 +75,12 @@ internal object NativeUsbAudio {
             val base = HEADER_INTS + index * ALT_ENTRY_INTS
             val extra = List(data[base + 15]) { data[base + 16 + it] }
             val selectorId = data[base + 14]
+            val uacVersion = data[base + 2]
+            val endpointRateControl = data[base + ALT_ENTRY_INTS - 1] != 0
             UsbAudioAltSetting(
                 ifaceNum = data[base],
                 altSetting = data[base + 1],
-                uacVersion = data[base + 2],
+                uacVersion = uacVersion,
                 formatFlags = data[base + 3],
                 channels = data[base + 4],
                 subslotSize = data[base + 5],
@@ -90,7 +93,8 @@ internal object NativeUsbAudio {
                 fbMaxPacketSize = data[base + 12],
                 clockId = data[base + 13],
                 selector = if (selectorId > 0) UsbClockSelector(selectorId, extra) else null,
-                sampleRates = if (data[base + 2] == 1) extra else emptyList(),
+                sampleRates = if (uacVersion == 1 && (endpointRateControl || extra.size == 1)) extra else emptyList(),
+                endpointRateControl = endpointRateControl,
             )
         }
         return UsbAudioDescriptor(

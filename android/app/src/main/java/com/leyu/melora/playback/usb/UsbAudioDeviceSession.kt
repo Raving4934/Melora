@@ -145,6 +145,9 @@ internal class UsbAudioDeviceSession internal constructor(
             val byteRate = sampleRate * if (mode.isNative) 4 else 2
             (byteRate / 5) * 2
         } else (sampleRate / 3) * alt.channels * alt.subslotSize
+        val fixedEndpointRate = if (alt.uacVersion == 1 && !alt.endpointRateControl) {
+            alt.sampleRates.singleOrNull() ?: return null
+        } else 0
         val handle = NativeUsbAudio.nativeOpenStream(
             fd = connection.fileDescriptor,
             uacVersion = alt.uacVersion,
@@ -159,6 +162,7 @@ internal class UsbAudioDeviceSession internal constructor(
             epAddr = alt.epAddr,
             epMps = alt.maxPacketSize,
             epInterval = alt.interval,
+            fixedEndpointRate = fixedEndpointRate,
             fbEpAddr = alt.fbEpAddr,
             fbMps = alt.fbMaxPacketSize,
             channels = alt.channels,
