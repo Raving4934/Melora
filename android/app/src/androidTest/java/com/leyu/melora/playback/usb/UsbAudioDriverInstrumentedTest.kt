@@ -39,12 +39,12 @@ class UsbAudioDriverInstrumentedTest {
 
     @Test fun streamsAllRatesAndRebindsWhenUsbAuthorized() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val device = UsbAudioDeviceManager.findAudioDevices(context).firstOrNull()
+        val device = UsbAudioDeviceManager.findPlaybackDevices(context).firstOrNull()
         assumeTrue("No USB Audio DAC connected", device != null)
         assumeTrue("USB Audio permission not granted", UsbAudioDeviceManager.hasPermission(context, device!!))
 
-        val session = UsbAudioDeviceManager.openSession(context, device)
-        assertNotNull("openSession failed", session)
+        val session = UsbAudioDeviceManager.prepareDevice(context, device)?.use { it.claim() }
+        assertNotNull("USB audio claim failed", session)
         session!!.use { s ->
             val targets = listOf(44_100 to 16, 48_000 to 24, 96_000 to 24, 192_000 to 32, 384_000 to 32)
             for ((rate, bits) in targets) {
@@ -83,9 +83,9 @@ class UsbAudioDriverInstrumentedTest {
 
     @Test fun closingDuringAccessRejectsFurtherWritesAndReleasesOnce() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val device = UsbAudioDeviceManager.findAudioDevices(context).firstOrNull()
+        val device = UsbAudioDeviceManager.findPlaybackDevices(context).firstOrNull()
         assumeTrue("No authorized USB DAC", device != null && UsbAudioDeviceManager.hasPermission(context, device))
-        checkNotNull(UsbAudioDeviceManager.openSession(context, device!!)).use { session ->
+        checkNotNull(UsbAudioDeviceManager.prepareDevice(context, device!!)?.use { it.claim() }).use { session ->
             val stream = checkNotNull(session.openPcmStream(48_000, 16, 2))
             val silence = ByteBuffer.allocateDirect(stream.frameBytes * 64)
             val writer = Executors.newSingleThreadExecutor()
@@ -118,12 +118,12 @@ class UsbAudioDriverInstrumentedTest {
 
     @Test fun pcm24BitFullRingSaturationNeverMisalignsOrStalls() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val device = UsbAudioDeviceManager.findAudioDevices(context).firstOrNull()
+        val device = UsbAudioDeviceManager.findPlaybackDevices(context).firstOrNull()
         assumeTrue("No USB Audio DAC connected", device != null)
         assumeTrue("USB Audio permission not granted", UsbAudioDeviceManager.hasPermission(context, device!!))
 
-        val session = UsbAudioDeviceManager.openSession(context, device)
-        assertNotNull("openSession failed", session)
+        val session = UsbAudioDeviceManager.prepareDevice(context, device)?.use { it.claim() }
+        assertNotNull("USB audio claim failed", session)
         session!!.use { s ->
             val stream = s.openPcmStream(96_000, 24, 2)
             assertNotNull("openStream 96k/24bit failed", stream)

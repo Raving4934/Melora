@@ -10,15 +10,17 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.util.Log
+import java.io.Closeable
 
 internal object UsbAudioDeviceManager {
     private const val TAG = "MeloraUsbAudio"
     private const val EBUSY = 16
+    private const val AUDIO_STREAMING = 2
     const val ACTION_USB_PERMISSION = "com.leyu.melora.action.USB_AUDIO_PERMISSION"
 
-    fun findAudioDevices(context: Context): List<UsbDevice> {
+    fun findPlaybackDevices(context: Context): List<UsbDevice> {
         val manager = context.getSystemService(UsbManager::class.java) ?: return emptyList()
-        return manager.deviceList.values.filter(::isAudioDevice)
+        return manager.deviceList.values.filter(::isPlaybackDevice)
     }
 
     fun hasPermission(context: Context, device: UsbDevice): Boolean = try {
@@ -41,49 +43,78 @@ internal object UsbAudioDeviceManager {
         }
     }
 
-    fun openSession(context: Context, device: UsbDevice): UsbAudioDeviceSession? {
+    fun prepareDevice(context: Context, device: UsbDevice): PreparedDevice? {
         val manager = context.getSystemService(UsbManager::class.java) ?: return null
         var connection: UsbDeviceConnection? = null
-        val claimed = mutableListOf<UsbInterface>()
-        var handedOff = false
         try {
             if (!manager.hasPermission(device)) return null
-            connection = manager.openDevice(device) ?: return null
-            val raw = connection.rawDescriptors ?: return null
-            val parsed = NativeUsbAudio.parseDescriptor(raw) ?: return null
-            val targets = (listOf(parsed.acIface) + parsed.alts.map { it.ifaceNum })
-                .filter { it >= 0 }
-                .distinct()
-            if (targets.isEmpty()) return null
-            for (ifaceId in targets) {
-                val usbIf = (0 until device.interfaceCount)
-                    .map { device.getInterface(it) }
-                    .firstOrNull { it.id == ifaceId } ?: return null
-                if (!connection.claimInterface(usbIf, true)) {
-                    Log.w(TAG, "无法独占 USB 接口 if=$ifaceId")
-                    return null
-                }
-                claimed.add(usbIf)
-            }
-            val fd = connection.fileDescriptor
-            val descriptor = parsed.resolveClocks(
-                readPin = { NativeUsbAudio.nativeClockPin(fd, parsed.acIface, it) },
-                readRates = { NativeUsbAudio.nativeQueryClockRates(fd, parsed.acIface, it) },
-            )
-            if (descriptor.alts.none { it.sampleRates.isNotEmpty() }) return null
-            val session = UsbAudioDeviceSession(
-                device, connection, claimed, descriptor, NativeUsbAudio.nativeGetBusSpeed(fd),
-                NativeUsbAudio.queryVolume(fd, descriptor.uacVersion, descriptor.acIface, descriptor.featureId),
-            )
-            handedOff = true
-            return session
+            val opened = manager.openDevice(device) ?: return null
+            connection = opened
+            val parsed = opened.rawDescriptors?.let(NativeUsbAudio::parseDescriptor) ?: return null
+            val playable = parsed.alts.filter { it.isPlayable() }
+            if (playable.isEmpty()) return null
+            val interfaces = (0 until device.interfaceCount).map(device::getInterface)
+            val targets = (listOf(parsed.acIface) + playable.map { it.ifaceNum })
+                .filter { it >= 0 }.distinct().map { id -> interfaces.firstOrNull { it.id == id } ?: return null }
+            val prepared = PreparedDevice(device, opened, parsed.copy(alts = playable), targets)
+            connection = null
+            return prepared
         } catch (error: RuntimeException) {
-            Log.w(TAG, "打开 USB 音频会话失败", error)
+            Log.w(TAG, "读取 USB 音频描述符失败", error)
             return null
         } finally {
-            if (!handedOff && connection != null) releaseConnection(connection, claimed)
+            connection?.close()
         }
     }
+
+    /** 先读取描述符，再在系统音轨停止后接管同一条连接。 */
+    internal class PreparedDevice(
+        val device: UsbDevice,
+        private var connection: UsbDeviceConnection?,
+        private val parsed: UsbAudioDescriptor,
+        private val targets: List<UsbInterface>,
+    ) : Closeable {
+        fun claim(): UsbAudioDeviceSession? {
+            val opened = connection ?: return null
+            connection = null
+            val claimed = mutableListOf<UsbInterface>()
+            var handedOff = false
+            try {
+                for (usbIf in targets) {
+                    if (!opened.claimInterface(usbIf, true)) {
+                        Log.w(TAG, "无法独占 USB 接口 if=${usbIf.id}")
+                        return null
+                    }
+                    claimed.add(usbIf)
+                }
+                val fd = opened.fileDescriptor
+                val descriptor = parsed.resolveClocks(
+                    readPin = { NativeUsbAudio.nativeClockPin(fd, parsed.acIface, it) },
+                    readRates = { NativeUsbAudio.nativeQueryClockRates(fd, parsed.acIface, it) },
+                )
+                if (descriptor.alts.none { it.sampleRates.isNotEmpty() }) return null
+                return UsbAudioDeviceSession(
+                    device, opened, claimed, descriptor, NativeUsbAudio.nativeGetBusSpeed(fd),
+                    NativeUsbAudio.queryVolume(fd, descriptor.uacVersion, descriptor.acIface, descriptor.featureId),
+                ).also { handedOff = true }
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "打开 USB 音频会话失败", error)
+                return null
+            } finally {
+                if (!handedOff) releaseConnection(opened, claimed)
+            }
+        }
+
+        override fun close() {
+            val opened = connection
+            connection = null
+            opened?.close()
+        }
+    }
+
+    private fun UsbAudioAltSetting.isPlayable(): Boolean =
+        (uacVersion == 2 || sampleRates.isNotEmpty()) &&
+            (isIntegerPcm || formatFlags == UsbFormatFlags.RAW_DATA && channels == 2 && subslotSize == 4 && bitResolution == 32)
 
     // 接管中断与正常退出按相同顺序释放已接管的接口，再请求内核重绑。
     fun releaseConnection(connection: UsbDeviceConnection, claimed: List<UsbInterface>) {
@@ -113,8 +144,13 @@ internal object UsbAudioDeviceManager {
             intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
         }
 
-    fun isAudioDevice(device: UsbDevice): Boolean =
+    fun isPlaybackDevice(device: UsbDevice): Boolean =
         (0 until device.interfaceCount).any { idx ->
-            device.getInterface(idx).interfaceClass == UsbConstants.USB_CLASS_AUDIO
+            val usbIf = device.getInterface(idx)
+            usbIf.interfaceClass == UsbConstants.USB_CLASS_AUDIO && usbIf.interfaceSubclass == AUDIO_STREAMING &&
+                (0 until usbIf.endpointCount).any { index ->
+                    val endpoint = usbIf.getEndpoint(index)
+                    endpoint.type == UsbConstants.USB_ENDPOINT_XFER_ISOC && endpoint.direction == UsbConstants.USB_DIR_OUT
+                }
         }
 }
