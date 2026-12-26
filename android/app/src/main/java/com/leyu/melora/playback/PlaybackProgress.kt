@@ -38,27 +38,20 @@ private fun SharedPreferences.progressString(key: String): String? = try {
     null
 }
 
-// 旧版位置和时长按目录 UID 保存。第一次写入时记录归属，同号的另一类音频使用独立槽。
-// 旧书籍指针在升级和导入时补记归属。其余旧断点仍可凭完成标记识别听书。
-private const val MUSIC_PROGRESS = 1L
+// 升级前同号的歌曲可能占用目录 UID。保留旧分槽和归属标记，避免读到歌曲断点。
+private const val LEGACY_MUSIC_PROGRESS = 1L
 private const val CHAPTER_PROGRESS = 2L
 
-private fun SharedPreferences.progressKey(song: OnlineSong): String {
-    val uid = song.uid
-    return when (progressLong("kind:$uid")) {
-        MUSIC_PROGRESS -> if (song.isBookChapter) "chapter:$uid" else uid
-        CHAPTER_PROGRESS -> if (song.isBookChapter) uid else "music:$uid"
-        else -> if (!song.isBookChapter && contains("completed:$uid")) "music:$uid" else uid
-    }
-}
+private fun SharedPreferences.chapterProgressKey(uid: String): String =
+    if (progressLong("kind:$uid") == LEGACY_MUSIC_PROGRESS) "chapter:$uid" else uid
 
-private fun SharedPreferences.Editor.markProgressKind(song: OnlineSong, key: String) {
-    if (key == song.uid) putLong("kind:$key", if (song.isBookChapter) CHAPTER_PROGRESS else MUSIC_PROGRESS)
+private fun SharedPreferences.Editor.markChapterProgressKind(uid: String, key: String) {
+    if (key == uid) putLong("kind:$key", CHAPTER_PROGRESS)
 }
 
 /**
- * 进度只由服务内的实际播放器读写。所有控制入口共享Media3事件，不使用UI轮询快照。
- * UID键沿用原有Long记录；额外保存实际时长，目录缺少时长时也能在冷启动前判断长音频。
+ * 听书章节断点由服务内播放器维护，歌曲的当前位置由队列快照保存。
+ * 章节仍用原有 UID 槽位保存位置和实际时长。
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class PlaybackProgress(
@@ -149,22 +142,17 @@ internal class PlaybackProgress(
 
     private fun restore(item: MediaItem) {
         if (pendingUid != item.mediaId) return
-        postponedRestore = BackupStateLock.playback {
-            if (!isEnabled()) {
-                pendingUid = null
-                return@playback
-            }
-            val song = songFor(item)
-            val saved = prefs.progressLong(song?.let(prefs::progressKey) ?: item.mediaId)
-            val duration = knownDuration(item, song)
-            val book = song?.isBookChapter == true
-            // 未知目录时长先等实际时间线，不先覆盖断点，也不对每次READY/缓冲重复seek。
-            if (saved > 5_000L && !book && duration <= 0 && player.playbackState != Player.STATE_ENDED) {
-                return@playback
-            }
+        val chapter = chapterFor(item)
+        if (chapter == null) {
             pendingUid = null
-            if (player.playbackState != Player.STATE_ENDED &&
-                shouldRestoreProgress(book, duration, saved) &&
+            postponedRestore = false
+            return
+        }
+        postponedRestore = BackupStateLock.playback {
+            pendingUid = null
+            if (!isEnabled() || player.playbackState == Player.STATE_ENDED) return@playback
+            val saved = prefs.progressLong(prefs.chapterProgressKey(chapter.uid))
+            if (hasBookBookmark(saved, knownDuration(chapter)) &&
                 (player.playbackState != Player.STATE_READY || player.isCurrentMediaItemSeekable)
             ) player.seekTo(saved)
         } == null
@@ -188,9 +176,8 @@ internal class PlaybackProgress(
     }
 
     private fun selectBook(item: MediaItem) {
-        if (!isEnabled()) return
-        val song = songFor(item)?.takeIf { it.isBookChapter } ?: return
-        if (selectedBookUid == item.mediaId) return
+        if (!isEnabled() || selectedBookUid == item.mediaId) return
+        val song = chapterFor(item) ?: return
         BackupStateLock.playback {
             observeProgressRestore(item.mediaId, song)
             if (restoredActiveUid != item.mediaId && BookListeningProgress.select(prefs, song)) selectedBookUid = item.mediaId
@@ -198,8 +185,8 @@ internal class PlaybackProgress(
     }
 
     /** 目录时长和听书信息都只适用于与真实播放项同一 UID 的曲目。 */
-    private fun songFor(item: MediaItem): OnlineSong? =
-        OnlineSong.from(trackFor(item.mediaId)?.raw)?.takeIf { it.audioUid == item.mediaId }
+    private fun chapterFor(item: MediaItem): OnlineSong? =
+        OnlineSong.from(trackFor(item.mediaId)?.raw)?.takeIf { it.isBookChapter && it.audioUid == item.mediaId }
 
     private fun sampleDuration(item: MediaItem) {
         val measured = player.duration
@@ -208,8 +195,8 @@ internal class PlaybackProgress(
         durationMs = measured
     }
 
-    private fun knownDuration(item: MediaItem, song: OnlineSong?): Long =
-        prefs.playbackDuration(item.mediaId, durationMs.takeIf { durationUid == item.mediaId }, song)
+    private fun knownDuration(chapter: OnlineSong): Long =
+        prefs.chapterDuration(chapter, durationMs.takeIf { durationUid == chapter.audioUid })
 
     private fun persist(
         item: MediaItem,
@@ -218,20 +205,19 @@ internal class PlaybackProgress(
         checkpoint: Boolean = false,
         deferIfRestoring: Boolean = false,
     ) {
+        val chapter = chapterFor(item) ?: return
         val uid = item.mediaId
-        if (uid.isBlank()) return
-        val song = songFor(item)
         val written = BackupStateLock.playback {
             if (!isEnabled()) return
-            observeProgressRestore(uid, song)
+            observeProgressRestore(uid, chapter)
             if (checkpoint && restoredActiveUid == uid) return
             if (!checkpoint) restoredActiveUid = null
-            val duration = knownDuration(item, song)
-            val bookCheckpoint = if (song?.isBookChapter == true) BookCheckpoint(uid, position, duration, finished) else null
+            val duration = knownDuration(chapter)
+            val bookCheckpoint = BookCheckpoint(uid, position, duration, finished)
             // 暂停时仍有服务定时器；相同的本机采样不能盖过另一设备刚同步的断点。
-            if (checkpoint && bookCheckpoint != null && bookCheckpoint == lastBookCheckpoint) return
-            prefs.writePlaybackProgress(uid, song, position, duration, finished)
-            if (bookCheckpoint != null) lastBookCheckpoint = bookCheckpoint
+            if (checkpoint && bookCheckpoint == lastBookCheckpoint) return
+            BookListeningProgress.persist(prefs, chapter, position, duration, finished)
+            lastBookCheckpoint = bookCheckpoint
         }
         if (written == null && deferIfRestoring && isEnabled() && (!checkpoint || restoredActiveUid != uid)) {
             if (!checkpoint) restoredActiveUid = null
@@ -242,18 +228,17 @@ internal class PlaybackProgress(
             val previousSync = syncRevision
             // 保留事件发生时的曲目和位置。恢复写入新的断点版本时，旧回调不能覆盖它。
             BackupStateLock.deferPlayback(savedPrefs, uid) {
-                if (enabled() && BookListeningProgress.canApplyDeferred(song, previousBackup, previousSync)) {
-                    val duration = savedPrefs.playbackDuration(uid, measured, song)
-                    savedPrefs.writePlaybackProgress(uid, song, position, duration, finished)
+                if (enabled() && BookListeningProgress.canApplyDeferred(chapter, previousBackup, previousSync)) {
+                    BookListeningProgress.persist(savedPrefs, chapter, position, savedPrefs.chapterDuration(chapter, measured), finished)
                 }
             }
         }
     }
 
-    private fun observeProgressRestore(activeUid: String, song: OnlineSong?) {
+    private fun observeProgressRestore(activeUid: String, song: OnlineSong) {
         val revision = BookListeningProgress.backupRevision
         val synced = BookListeningProgress.syncRevision
-        if (revision != backupRevision || (synced != syncRevision && song != null &&
+        if (revision != backupRevision || (synced != syncRevision &&
                 BookListeningProgress.wasSyncedAfter(song, syncRevision))) {
             // 当前播放仍保持连续，用户显式拖动或切换曲目后再接受新的本机断点。
             restoredActiveUid = activeUid
@@ -268,43 +253,13 @@ internal class PlaybackProgress(
     }
 }
 
-private fun SharedPreferences.playbackDuration(uid: String, measured: Long?, song: OnlineSong?): Long =
-    measured?.takeIf { it > 0 } ?: progressLong("duration:${song?.let(::progressKey) ?: uid}").takeIf { it > 0 }
-        ?: ((song?.intervalSeconds ?: 0) * 1000L)
+private fun SharedPreferences.chapterDuration(chapter: OnlineSong, measured: Long?): Long =
+    measured?.takeIf { it > 0L }
+        ?: progressLong("duration:${chapterProgressKey(chapter.uid)}").takeIf { it > 0L }
+        ?: chapter.intervalSeconds * 1_000L
 
-private fun SharedPreferences.writePlaybackProgress(
-    uid: String, song: OnlineSong?, position: Long, duration: Long, finished: Boolean,
-) {
-    if (song?.isBookChapter == true) {
-        BookListeningProgress.persist(this, song, position, duration, finished)
-        return
-    }
-    val value = if (finished) 0L else persistedProgressMs(position.coerceAtLeast(0L), duration)
-    val key = song?.let(::progressKey) ?: uid
-    val durationKey = "duration:$key"
-    if (progressLong(key) == value && (duration <= 0 || progressLong(durationKey) == duration)) return
-    edit {
-        if (song != null) markProgressKind(song, key)
-        if (value > 0) putLong(key, value) else remove(key)
-        if (duration > 0) putLong(durationKey, duration)
-    }
-}
-
-internal fun shouldRestoreProgress(
-    isBookChapter: Boolean,
-    durationMs: Long,
-    savedMs: Long,
-    nearEndMs: Long = 10_000L,
-    longTrackMs: Long = 10 * 60 * 1000L,
-): Boolean {
-    if (isBookChapter) return savedMs > 0L && (durationMs <= 0L || savedMs < durationMs)
-    if (savedMs <= 5_000L) return false
-    if (durationMs > 0 && savedMs >= durationMs - nearEndMs) return false
-    return durationMs >= longTrackMs
-}
-
-internal fun persistedProgressMs(positionMs: Long, durationMs: Long, nearEndMs: Long = 2_000L): Long =
-    if (durationMs > 0 && positionMs >= durationMs - nearEndMs) 0L else positionMs
+internal fun hasBookBookmark(positionMs: Long, durationMs: Long): Boolean =
+    positionMs > 0L && (durationMs <= 0L || positionMs < durationMs)
 
 internal data class BookResumePoint(
     val song: OnlineSong,
@@ -365,8 +320,8 @@ internal object BookListeningProgress {
         (syncedBooks[bookKey(source, id)] ?: 0L) > revision
     }
 
-    internal fun canApplyDeferred(song: OnlineSong?, previousBackup: Long, previousSync: Long): Boolean =
-        previousBackup == backupRevision && (song == null || !wasSyncedAfter(song, previousSync))
+    internal fun canApplyDeferred(song: OnlineSong, previousBackup: Long, previousSync: Long): Boolean =
+        previousBackup == backupRevision && !wasSyncedAfter(song, previousSync)
 
     // UI 和续听入口在 IO 线程取断点，等待提交结束后读取同一个一致状态。
     private inline fun <T> readProgress(fallback: () -> T, read: () -> T): T = synchronized(lock) {
@@ -401,8 +356,8 @@ internal object BookListeningProgress {
         val song = readPointer(prefs, key) ?: return null
         val saved = point(prefs, song)
         return saved.takeIf {
-            it.completed || shouldRestoreProgress(true, it.durationMs, it.positionMs) ||
-                (includeStart && prefs.progressLong(prefs.progressKey(song), -1L) == 0L)
+            it.completed || hasBookBookmark(it.positionMs, it.durationMs) ||
+                (includeStart && prefs.progressLong(prefs.chapterProgressKey(song.uid), -1L) == 0L)
         }
     }
 
@@ -531,7 +486,7 @@ internal object BookListeningProgress {
         restart: Boolean,
     ) {
         val position = if (completed || restart) 0L else positionMs.coerceAtLeast(0L)
-        val key = prefs.progressKey(song)
+        val key = prefs.chapterProgressKey(song.uid)
         val durationKey = "duration:$key"
         val completedKey = "$COMPLETED_PREFIX${song.uid}"
         val identity = bookIdentity(song)
@@ -543,7 +498,7 @@ internal object BookListeningProgress {
             (bookKey != null && prefs.progressString(bookKey) != pointer)
         if (!changed) return
         prefs.edit {
-            markProgressKind(song, key)
+            markChapterProgressKind(song.uid, key)
             if (position > 0L) putLong(key, position) else remove(key)
             if (durationMs > 0L) putLong(durationKey, durationMs)
             if (completed) putBoolean(completedKey, true) else remove(completedKey)
@@ -557,8 +512,9 @@ internal object BookListeningProgress {
     }
 
     private fun point(prefs: SharedPreferences, song: OnlineSong): BookResumePoint {
+        if (!song.isBookChapter) return emptyPoint(song)
         val completed = prefs.progressCompleted("$COMPLETED_PREFIX${song.uid}")
-        val key = prefs.progressKey(song)
+        val key = prefs.chapterProgressKey(song.uid)
         val duration = prefs.progressLong("duration:$key")
             .takeIf { it > 0L } ?: song.intervalSeconds * 1_000L
         return BookResumePoint(
@@ -618,8 +574,8 @@ internal object BookListeningProgress {
                 }
                 val song = requireNotNull(OnlineSong.from(record.getJSONObject("song")))
                 putString(key, pointerJson(song)).putLong("updated:$key", record.getLong("updatedAt"))
-                val progressKey = prefs.progressKey(song)
-                markProgressKind(song, progressKey)
+                val progressKey = prefs.chapterProgressKey(song.uid)
+                markChapterProgressKind(song.uid, progressKey)
                 putLong(progressKey, record.getLong("positionMs"))
                     .putBoolean("$COMPLETED_PREFIX${song.uid}", record.getBoolean("completed"))
                 val duration = record.getLong("durationMs")

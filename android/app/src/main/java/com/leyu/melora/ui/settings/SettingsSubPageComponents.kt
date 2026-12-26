@@ -409,7 +409,7 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
                 SwitchItem("启动后自动播放", "打开应用时自动恢复上次播放", autoPlayOnStart) { MeloraSettings.updateAutoPlay(it) }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
-                SwitchItem("记住播放进度", "下次打开记忆有声书与长音乐位置", rememberProgress) { MeloraSettings.updateRememberProgress(it) }
+                SwitchItem("记住播放进度", "记住上次播放位置与听书章节进度", rememberProgress) { MeloraSettings.updateRememberProgress(it) }
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
                 SwitchItem("自动清空已播放列表", "单曲播完后从待播队列移除", autoClearPlayed) { MeloraSettings.updateAutoClearPlayed(it) }
