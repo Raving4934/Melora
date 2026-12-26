@@ -27,8 +27,11 @@ import kotlin.math.sin
 internal interface AudioPipeline : Closeable {
     fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean
     fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean
+    /** 跳转和退出时丢弃缓存，并清空共享处理器的状态。 */
     fun reset()
-    override fun close() = reset()
+
+    /** 旧段排空后只释放自有资源，共享处理器继续供下一段使用。 */
+    override fun close() = Unit
 }
 
 /** 一段连续的 PCM。裁剪和声道映射保持原始字宽，音效和 Sonic 之间只传浮点样本。 */
@@ -140,21 +143,17 @@ internal class DsdToPcmPipeline(
                 input.position(input.limit())
                 return true
             }
-            val wrote = if (input.isDirect) {
-                val chunk = minOf(aligned, DSD_CHUNK_BYTES)
-                pcmOut.clear()
-                converter.convert(input, chunk, pcmOut)
-            } else {
-                val chunk = minOf(aligned, DSD_CHUNK_BYTES)
+            val chunk = minOf(aligned, DSD_CHUNK_BYTES)
+            val src = if (input.isDirect) input else {
                 val oldLimit = input.limit()
-                dsdIn.clear()
                 input.limit(input.position() + chunk)
-                dsdIn.put(input)
+                dsdIn.clear()
+                dsdIn.put(input).flip()
                 input.limit(oldLimit)
-                dsdIn.flip()
-                pcmOut.clear()
-                converter.convert(dsdIn, chunk, pcmOut)
+                dsdIn
             }
+            pcmOut.clear()
+            val wrote = converter.convert(src, chunk, pcmOut)
             if (wrote < 0) throw IllegalStateException("DSD to PCM conversion failed")
             if (wrote > 0) {
                 pcmOut.flip()
@@ -167,15 +166,13 @@ internal class DsdToPcmPipeline(
 
     override fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean {
         if (!flushPending(output)) return false
-        if (trackEnd && !dsdDrained && converter.isOpen) {
-            while (true) {
-                pcmOut.clear()
-                val wrote = converter.convert(null, 0, pcmOut)
-                if (wrote < 0) throw IllegalStateException("DSD to PCM drain failed")
-                if (wrote == 0) {
-                    dsdDrained = true
-                    break
-                }
+        // 关闭当前转换器前先送完滤波器尾帧，曲中切速也会替换这段转换器。
+        while (!dsdDrained) {
+            pcmOut.clear()
+            val wrote = converter.convert(null, 0, pcmOut)
+            check(wrote >= 0) { "DSD to PCM drain failed" }
+            dsdDrained = wrote == 0
+            if (!dsdDrained) {
                 pcmOut.flip()
                 pcmPending = true
                 if (!flushPending(output)) return false
@@ -193,13 +190,11 @@ internal class DsdToPcmPipeline(
     }
 
     override fun reset() {
-        pcmPending = false
-        dsdDrained = false
-        pcmOut.clear()
-        dsdIn.clear()
-        converter.close()
+        close()
         pcm.reset()
     }
+
+    override fun close() = converter.close()
 
     private companion object {
         const val DSD_CHUNK_BYTES = 16_384

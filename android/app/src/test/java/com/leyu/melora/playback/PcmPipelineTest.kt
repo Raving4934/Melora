@@ -1,9 +1,17 @@
 package com.leyu.melora.playback
 
+import android.content.ContextWrapper
+import android.media.AudioDeviceInfo
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.util.Clock
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.AudioSink
 import com.google.common.primitives.ImmutableIntArray
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -14,6 +22,7 @@ import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class PcmPipelineTest {
     private fun render(
         encoding: Int, target: Int, data: ByteBuffer,
@@ -201,6 +210,124 @@ class PcmPipelineTest {
         assertTrue(renderTail())
         chain.onDiscontinuity()
         assertFalse(renderTail())
+    }
+
+    @Test fun sinkRetainsReverbForContinuousSpeedChangesAndClearsItForSeekAndTrackChange() {
+        for (discontinuity in listOf("continuous", "seek", "track")) {
+            RecordingSink(AudioEffects.hall).use { playback ->
+                playback.write(data(1_000 * Short.SIZE_BYTES).putShort(0, 16_384), 0L)
+                val cut = playback.bytes.size()
+                when (discontinuity) {
+                    "seek" -> playback.sink.flush()
+                    "track" -> playback.sink.configure(playback.config)
+                }
+                playback.sink.setPlaybackParameters(PlaybackParameters(1.25f))
+                playback.write(data(12_000 * Short.SIZE_BYTES), 20_833L)
+                playback.finish()
+                val tail = playback.bytes.toByteArray().drop(cut)
+                assertTrue(discontinuity, tail.isNotEmpty())
+                assertEquals(discontinuity, discontinuity == "continuous", tail.any { it != 0.toByte() })
+            }
+        }
+    }
+
+    @Test fun sinkKeepsTheFadeFromSonicToRawPcmAcrossShortWrites() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            playback.sink.setPlaybackParameters(PlaybackParameters(1.5f))
+            playback.write(data(12_007 * Short.SIZE_BYTES), 0L)
+            playback.sink.setPlaybackParameters(PlaybackParameters.DEFAULT)
+            val raw = data(400 * Short.SIZE_BYTES)
+            repeat(400) { raw.putShort(16_000) }
+            raw.flip()
+            playback.write(raw, 250_145L)
+            playback.finish()
+
+            val bytes = playback.bytes.toByteArray()
+            val normalSpeed = ByteBuffer.wrap(bytes, bytes.size - raw.limit(), raw.limit())
+                .slice().order(ByteOrder.nativeOrder()).asShortBuffer()
+            assertEquals(0, normalSpeed[0].toInt())
+            assertTrue(normalSpeed[96].toInt() in 1..15_999)
+            for (frame in 192 until 400) assertEquals(16_000, normalSpeed[frame].toInt())
+        }
+    }
+
+    private class RecordingSink(preset: AudioEffects.Preset) : AutoCloseable {
+        private val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setSampleRate(48_000).setChannelCount(1).setPcmEncoding(C.ENCODING_PCM_16BIT).build()
+        val config = AudioSink.AudioSinkConfig.Builder(format).build()
+        val bytes = ByteArrayOutputStream()
+        private val outputs = object : AudioOutputProvider {
+            override fun getFormatSupport(config: AudioOutputProvider.FormatConfig) =
+                AudioOutputProvider.FormatSupport.Builder()
+                    .setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY).build()
+            override fun addListener(listener: AudioOutputProvider.Listener) = Unit
+            override fun removeListener(listener: AudioOutputProvider.Listener) = Unit
+            override fun release() = Unit
+
+            override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig) =
+                AudioOutputProvider.OutputConfig.Builder()
+                    .setEncoding(spec.format.pcmEncoding).setSampleRate(spec.format.sampleRate)
+                    .setChannelMask(Util.getAudioTrackChannelConfig(spec.format.channelCount))
+                    .setBufferSize(8_192).setAudioSessionId(spec.audioSessionId)
+                    .setAudioAttributes(spec.audioAttributes).build()
+
+            override fun getAudioOutput(config: AudioOutputProvider.OutputConfig) = object : AudioOutput {
+                override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+                    val chunk = ByteArray(minOf(146, buffer.remaining()))
+                    buffer.get(chunk)
+                    bytes.write(chunk)
+                    return !buffer.hasRemaining()
+                }
+                override fun getAudioSessionId() = config.audioSessionId
+                override fun getSampleRate() = config.sampleRate
+                override fun getPositionUs() = Long.MAX_VALUE
+                override fun getBufferSizeInFrames() = 4_096L
+                override fun getPlaybackParameters() = PlaybackParameters.DEFAULT
+                override fun isOffloadedPlayback() = false
+                override fun isStalled() = false
+                override fun play() = Unit
+                override fun pause() = Unit
+                override fun stop() = Unit
+                override fun flush() = Unit
+                override fun release() = Unit
+                override fun setVolume(volume: Float) = Unit
+                override fun addListener(listener: AudioOutput.Listener) = Unit
+                override fun removeListener(listener: AudioOutput.Listener) = Unit
+                override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = Unit
+                override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) = Unit
+                override fun setOffloadEndOfStream() = Unit
+                override fun attachAuxEffect(effectId: Int) = Unit
+                override fun setAuxEffectSendLevel(level: Float) = Unit
+                override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) = Unit
+            }
+        }
+        private val effects = PcmEffectsAudioProcessor(preset)
+        val sink = PcmOutputSink(
+            outputs, effects, AudioOutputProbe(), PcmOutputRoute(ContextWrapper(null), effects) { }, { null },
+        ).apply {
+            setClock(object : Clock by Clock.DEFAULT { override fun elapsedRealtime() = 0L })
+            configure(config)
+        }
+
+        fun write(input: ByteBuffer, timeUs: Long) {
+            repeat(2_000) {
+                if (sink.handleBuffer(input, timeUs, 1)) {
+                    assertFalse(input.hasRemaining())
+                    return
+                }
+            }
+            error("PCM write stalled")
+        }
+
+        fun finish() {
+            repeat(2_000) {
+                sink.playToEndOfStream()
+                if (sink.isEnded) return
+            }
+            error("PCM drain stalled")
+        }
+
+        override fun close() = sink.release()
     }
 
     @Test fun sonicKeepsSub16BitSignalAndDrainsOnce() {

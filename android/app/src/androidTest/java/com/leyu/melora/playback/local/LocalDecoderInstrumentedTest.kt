@@ -1,8 +1,12 @@
 package com.leyu.melora.playback.local
 
 import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
@@ -16,9 +20,12 @@ import com.leyu.melora.playback.MeloraDataSourceFactory
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.DownloadMetadataWriter
+import com.leyu.melora.playback.DsdToPcmPipeline
 import com.leyu.melora.playback.EmbeddedLyrics
 import com.leyu.melora.playback.OutputSignal
 import com.leyu.melora.playback.PcmEffectsAudioProcessor
+import com.leyu.melora.playback.PcmPipeline
+import com.leyu.melora.playback.PlaybackAudioProcessorChain
 import com.leyu.melora.playback.PlaybackRenderersFactory
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
@@ -198,6 +205,41 @@ class LocalDecoderInstrumentedTest {
         DownloadMetadataWriter.write(file, ".dsf", "", "", "", null, lyric)
         assertEquals(lyric, LocalTagReader.embeddedLyrics(context, spec.uri.toString()))
         assertArrayEquals(before, read(spec))
+    }
+
+    @Test fun dsdPcmSpeedHandoffDrainsAllConverterSamplesEvenWithShortWrites() {
+        val pcmFormat = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_32BIT).setSampleRate(88_200).setChannelCount(2).build()
+
+        fun render(trackEnd: Boolean): ByteArray {
+            val pcm = PcmPipeline(
+                pcmFormat, null, C.ENCODING_PCM_32BIT, true, false,
+                PlaybackParameters.DEFAULT, PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()),
+            )
+            val stream = ByteBuffer.allocateDirect(8_194)
+            repeat(stream.capacity()) { i -> stream.put(if (i / 8 % 2 == 0) 0x69.toByte() else 0x96.toByte()) }
+            stream.flip()
+            val bytes = ByteArrayOutputStream()
+            fun collect(buffer: ByteBuffer): Boolean {
+                val chunk = ByteArray(minOf(56, buffer.remaining()))
+                buffer.get(chunk)
+                bytes.write(chunk)
+                return !buffer.hasRemaining()
+            }
+            return DsdToPcmPipeline(352_800, 2, 88_200, pcm).use { pipeline ->
+                var calls = 0
+                while (!pipeline.write(stream, ::collect)) check(++calls < 2_000)
+                val beforeDrain = bytes.size()
+                while (!pipeline.drain(trackEnd, ::collect)) check(++calls < 2_000)
+                val complete = bytes.toByteArray()
+                assertTrue("expected resampler tail", complete.size > beforeDrain)
+                assertTrue(pipeline.drain(trackEnd, ::collect))
+                assertArrayEquals(complete, bytes.toByteArray())
+                complete
+            }
+        }
+
+        assertArrayEquals(render(true), render(false))
     }
 
     @Test fun nativeDsdToPcmConverterAndExoPlayerDsfFallbackWork() {

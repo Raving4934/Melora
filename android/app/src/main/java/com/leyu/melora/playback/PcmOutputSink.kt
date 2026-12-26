@@ -1,7 +1,6 @@
 package com.leyu.melora.playback
 
 import android.os.Build
-import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -13,10 +12,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.util.Clock
+import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import com.google.common.primitives.ImmutableIntArray
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
 import com.leyu.melora.playback.local.isValidDsdByteRate
@@ -41,11 +40,12 @@ internal class PcmOutputSink(
     private val effects: PcmEffectsAudioProcessor,
     private val probe: AudioOutputProbe,
     private val route: PcmOutputRoute,
-    private val tracks: AudioTrackAudioOutputProvider,
+    private val audioCapabilities: () -> AudioCapabilities?,
     private val usbExclusive: UsbExclusiveConnector? = null,
 ) : AudioSink {
     var flacBits = 0
     private val processors = PlaybackAudioProcessorChain(effects)
+    private var clock = Clock.DEFAULT
     private var config: AudioSink.AudioSinkConfig? = null
     private var stream: Stream? = null
     private var releasing: Stream? = null
@@ -66,7 +66,10 @@ internal class PcmOutputSink(
     private var offsetUs = C.TIME_UNSET
 
     override fun setListener(listener: AudioSink.Listener) { this.listener = listener }
-    override fun setClock(clock: Clock) = outputs.setClock(clock)
+    override fun setClock(clock: Clock) {
+        this.clock = clock
+        outputs.setClock(clock)
+    }
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offsetUs = outputStreamOffsetUs }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
@@ -387,7 +390,7 @@ internal class PcmOutputSink(
 
     override fun flush() {
         processors.onDiscontinuity()
-        pipeline?.close()
+        pipeline?.reset()
         pipeline = null
         probe.reset()
         // 同曲跳转时渲染器已暂停。保留已协商的 USB 输出，避免清除、重新申请混音格式。
@@ -415,7 +418,7 @@ internal class PcmOutputSink(
         outputs.release()
     }
 
-    override fun getAudioCapabilities() = tracks.audioCapabilities
+    override fun getAudioCapabilities() = audioCapabilities()
     override fun supportsFormat(format: Format) = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
     override fun getFormatSupport(format: Format): Int = when {
         format.sampleMimeType == MELORA_DSD_MIME_TYPE && format.channelCount == 2 && isValidDsdByteRate(format.sampleRate) ->
@@ -460,7 +463,7 @@ internal class PcmOutputSink(
 
         override fun onUnderrun() {
             if (stream === this) listener?.onUnderrun(track.bufferSize,
-                Util.usToMs(audioTrackBufferSizeUs), SystemClock.elapsedRealtime() - lastWriteMs)
+                Util.usToMs(audioTrackBufferSizeUs), clock.elapsedRealtime() - lastWriteMs)
         }
 
         override fun onReleased() {
@@ -519,7 +522,7 @@ internal class PcmOutputSink(
             } catch (failure: AudioOutput.WriteException) {
                 throw AudioSink.WriteException(failure.errorCode, format, failure.isRecoverable)
             }
-            lastWriteMs = SystemClock.elapsedRealtime()
+            lastWriteMs = clock.elapsedRealtime()
             written += bytes.position() - start
             return handled
         }

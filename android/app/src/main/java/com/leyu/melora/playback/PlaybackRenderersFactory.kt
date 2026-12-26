@@ -270,7 +270,7 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }
-        return PcmOutputSink(outputs, effects, outputProbe, route, tracks, usbConnector)
+        return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities, usbConnector)
     }
 }
 
