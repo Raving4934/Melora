@@ -29,4 +29,10 @@ class BaselineProfileGenerator {
         startActivityAndWait()
         MAIN_PAGES.forEach(::openMainPage)
     }
+
+    @Test
+    fun libraryDetails() = baselineProfileRule.collect(packageName = PACKAGE_NAME) {
+        prepareLibrary()
+        visitLibraryDetails()
+    }
 }

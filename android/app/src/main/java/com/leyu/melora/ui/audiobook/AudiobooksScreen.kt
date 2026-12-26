@@ -28,9 +28,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
-import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.BOOK_RANK_TABS_KEY
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.BookShelfTitles
@@ -114,6 +114,9 @@ fun AudiobooksScreen(
     }
     var browsePage by rememberSaveable(stateSaver = BookBrowseSaver) { mutableStateOf<BookBrowse?>(null) }
     var detail by rememberSaveable(stateSaver = BookDetailSaver) { mutableStateOf<BookDetail?>(null) }
+    var searchCategory by rememberSaveable(stateSaver = enumNameSaver(SearchCategory.entries)) {
+        mutableStateOf(SearchCategory.Audiobook)
+    }
     val listState = rememberLazyListState()
     OnHomeListReselect(reselectRequest, listState, browsePage != null || detail != null) {
         browsePage = null
@@ -123,7 +126,10 @@ fun AudiobooksScreen(
         BookShelves { refresh, onCached -> KwBookApi.homeSections(context, refresh, onCached) }
     }
     val openAlbum: (OnlinePlaylist) -> Unit = { detail = BookDetail.Album(it) }
-    val openSearch: () -> Unit = { detail = BookDetail.Search() }
+    val openSearch: () -> Unit = {
+        searchCategory = SearchCategory.Audiobook
+        detail = BookDetail.Search()
+    }
     val openRank: (String) -> Unit = { id ->
         browsePage = BookBrowse.Rank(ranks.firstOrNull { it.id == id } ?: DefaultRanks.first { it.id == id })
     }
@@ -146,7 +152,7 @@ fun AudiobooksScreen(
         contentKey = { page ->
             when (page) {
                 is BookDetail.Album -> "book:${page.playlist.source}:${page.playlist.id}"
-                is BookDetail.Search -> page
+                is BookDetail.Search -> "book-search"
             }
         },
         detail = { page ->
@@ -158,11 +164,10 @@ fun AudiobooksScreen(
                 )
                 is BookDetail.Search -> {
                     BackHandler { detail = null }
-                    var category by remember { mutableStateOf(SearchCategory.Audiobook) }
                     SearchScreen(
-                        category = category,
+                        category = searchCategory,
                         isDetail = true,
-                        onCategoryChange = { category = it },
+                        onCategoryChange = { searchCategory = it },
                         navigationIcon = {
                             IconButton(onClick = { detail = null }) {
                                 Icon(MeloraIcons.Back, "返回听书", tint = TextMain)
@@ -202,7 +207,7 @@ fun AudiobooksScreen(
                     recent = recent?.first,
                     chapter = recent?.second,
                     onRecent = { recent?.first?.let(openAlbum) },
-                    onRecentPlay = { recent?.second?.let { PlaybackController.playTrack(context, UiTrack.fromOnline(it)) } },
+                    onRecentPlay = { recent?.second?.let { PlaybackController.resumeBook(context, it) } },
                     onLibrary = { browsePage = BookBrowse.Library },
                     onRank = openRank,
                 )
@@ -251,8 +256,8 @@ internal fun BookCatalogContent(
                 OnlineCache.storeBookPage(context, cacheKey, token, previous, snapshot)
             }
                 .onFailure {
-                    if (snapshot.items.isEmpty()) error = it.message ?: "听书内容加载失败"
-                    else PlaybackController.postMessage(context, it.message ?: "听书内容同步失败")
+                    if (snapshot.items.isEmpty()) error = it.catalogMessage("听书内容加载失败")
+                    else PlaybackController.postMessage(context, it.catalogMessage("听书内容同步失败"))
                 }
         } finally {
             loadState = BookLoad.Idle
@@ -270,9 +275,7 @@ internal fun BookCatalogContent(
     }
     LaunchedEffect(Unit) {
         if (snapshot.page == 0) {
-            val since = SystemClock.uptimeMillis()
             OnlineCache.hydrateBookPage(context, cacheKey)?.let {
-                finishSkeleton(since)
                 snapshot = it
             }
         }

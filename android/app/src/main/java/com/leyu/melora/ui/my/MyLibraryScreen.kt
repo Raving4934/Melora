@@ -48,10 +48,17 @@ import com.leyu.melora.ui.common.chapterHistoryStatus
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -70,6 +77,9 @@ import androidx.compose.material.icons.Icons
 import kotlin.math.roundToInt
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.enumNameSaver
+import com.leyu.melora.ui.common.findPlaylistDetail
+import com.leyu.melora.ui.common.restorePlaylistDetail
+import com.leyu.melora.ui.common.savePlaylistDetail
 import com.leyu.melora.ui.common.DetailPageHost
 import com.leyu.melora.ui.common.RecommendationSongs
 import androidx.compose.foundation.background
@@ -78,7 +88,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Column
@@ -127,6 +136,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -171,6 +181,7 @@ import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.Downloader
 import com.leyu.melora.playback.PlatformSource
+import com.leyu.melora.playback.LibraryPlaybackSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
@@ -216,7 +227,7 @@ import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.CardWhite
-import com.leyu.melora.ui.common.MeloraAlertDialog
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.OnlineSongsPage
 import com.leyu.melora.ui.common.OnlineSongRow
@@ -252,10 +263,53 @@ import org.json.JSONObject
 private sealed interface LibraryDetail {
     data class Playlist(val value: OnlinePlaylist) : LibraryDetail
     data class UserPlaylist(val value: UserLibrary.UserPlaylist) : LibraryDetail
-    data class Collection(val value: SongsCollection) : LibraryDetail
-    data class Board(val value: BoardItem, val source: String) : LibraryDetail
-    data class Container(val value: UserLibrary.RecentContainer) : LibraryDetail
+    data class Album(val value: UserLibrary.FavoriteAlbum) : LibraryDetail
+    data class Artist(val value: UserLibrary.FavoriteArtist) : LibraryDetail
+    data class Recent(val value: UserLibrary.RecentContainer) : LibraryDetail
 }
+
+private fun LibraryDetail.contentKey(): Any = when (this) {
+    is LibraryDetail.Playlist -> listOf("playlist", value.source, value.id, value.isBookAlbum)
+    is LibraryDetail.UserPlaylist -> "owned:${value.id}"
+    is LibraryDetail.Album -> "album:${value.key}"
+    is LibraryDetail.Artist -> "artist:${value.key}"
+    is LibraryDetail.Recent -> "recent:${value.key}"
+}
+
+/** 自建、收藏及最近记录从已初始化的用户库还原，只保存各条记录的标识。 */
+private fun libraryDetailSaver(
+    userPlaylists: List<UserLibrary.UserPlaylist>,
+    favoritePlaylists: List<OnlinePlaylist>,
+    favoriteAlbums: List<UserLibrary.FavoriteAlbum>,
+    favoriteArtists: List<UserLibrary.FavoriteArtist>,
+    recentContainers: List<UserLibrary.RecentContainer>,
+) = listSaver<LibraryDetail?, String>(
+    save = { target ->
+        when (target) {
+            null -> emptyList()
+            is LibraryDetail.Playlist -> listOf("playlist", target.value.savePlaylistDetail().toString())
+            is LibraryDetail.UserPlaylist -> listOf("owned", target.value.id)
+            is LibraryDetail.Album -> listOf("album", target.value.key)
+            is LibraryDetail.Artist -> listOf("artist", target.value.key)
+            is LibraryDetail.Recent -> listOf("recent", target.value.key)
+        }
+    },
+    restore = restore@{ saved ->
+        val key = saved.getOrNull(1) ?: return@restore null
+        when (saved.firstOrNull()) {
+            "playlist" -> runCatching {
+                restorePlaylistDetail(JSONObject(key))?.let { route ->
+                    LibraryDetail.Playlist(favoritePlaylists.findPlaylistDetail(route) ?: route)
+                }
+            }.getOrNull()
+            "owned" -> userPlaylists.firstOrNull { it.id == key }?.let { LibraryDetail.UserPlaylist(it) }
+            "album" -> favoriteAlbums.firstOrNull { it.key == key }?.let { LibraryDetail.Album(it) }
+            "artist" -> favoriteArtists.firstOrNull { it.key == key }?.let { LibraryDetail.Artist(it) }
+            "recent" -> recentContainers.firstOrNull { it.key == key }?.let { LibraryDetail.Recent(it) }
+            else -> null
+        }
+    },
+)
 
 // 我的页子页面：目录页点入口后进入的专用页
 private enum class MyPage {
@@ -286,17 +340,21 @@ fun MyLibraryScreen(
     val favoriteArtists by UserLibrary.favoriteArtists.collectAsStateWithLifecycle()
     val recentContainers by UserLibrary.recentContainers.collectAsStateWithLifecycle()
     // 收藏集按类型分流：有声专辑进"听书"，其余歌单进"歌单"；音乐专辑单独存储。
-    val favoriteBooks = favoritePlaylists.filter { it.isBookAlbum }
-    val favoriteCollections = favoritePlaylists.filterNot { it.isBookAlbum }
+    val (favoriteBooks, favoriteCollections) = remember(favoritePlaylists) {
+        favoritePlaylists.partition { it.isBookAlbum }
+    }
     // 收藏的歌曲按类型分流：普通单曲 / 听书节目（章节）
-    val singleSongs = favoriteSongs.filterNot { it.isBookChapter }
-    val favoriteChapters = favoriteSongs.filter { it.isBookChapter }
+    val (favoriteChapters, singleSongs) = remember(favoriteSongs) {
+        favoriteSongs.partition { it.isBookChapter }
+    }
 
     var page by rememberSaveable(stateSaver = enumNameSaver<MyPage?>(MyPage.entries)) {
         mutableStateOf<MyPage?>(null)
     }
     var favoritesTab by rememberSaveable { mutableIntStateOf(0) }
-    var detail by remember { mutableStateOf<LibraryDetail?>(null) }
+    var detail by rememberSaveable(stateSaver = libraryDetailSaver(
+        userPlaylists, favoritePlaylists, favoriteAlbums, favoriteArtists, recentContainers,
+    )) { mutableStateOf<LibraryDetail?>(null) }
     OnHomeListReselect(reselectRequest, hubListState, page != null || detail != null) {
         page = null
         detail = null
@@ -320,40 +378,8 @@ fun MyLibraryScreen(
     var playlistToUpdate by remember { mutableStateOf<UserLibrary.UserPlaylist?>(null) }
     var playlistToDelete by remember { mutableStateOf<UserLibrary.UserPlaylist?>(null) }
 
-    fun openAlbum(name: String, artist: String, source: String, img: String?, albumId: String?) {
-        detail = LibraryDetail.Collection(SongsCollection(
-            title = name,
-            subtitle = "专辑 · 收录歌曲",
-            keyword = name,
-            source = source.ifBlank { "kw" },
-            albumName = name,
-            artistName = artist.takeIf { it.isNotBlank() },
-            artwork = img,
-            albumId = albumId,
-        ))
-    }
-
     val openContainer: (UserLibrary.RecentContainer) -> Unit = { container ->
-        when (container.kind) {
-            "board" -> {
-                detail = LibraryDetail.Board(BoardItem(
-                    id = container.id,
-                    name = container.name,
-                    bangid = container.id,
-                    img = container.img,
-                ), container.source)
-            }
-            "daily", "guess", "new" -> detail = LibraryDetail.Container(container)
-            "album" -> openAlbum(container.name, container.artist, container.source, container.img, container.albumId)
-            "artist" -> detail = LibraryDetail.Collection(SongsCollection(
-                title = container.name,
-                subtitle = "歌手 · 全部歌曲",
-                keyword = container.name,
-                source = container.source.ifBlank { "kw" },
-                artistName = container.name,
-            ))
-            else -> detail = LibraryDetail.Playlist(playlistFromContainer(container))
-        }
+        detail = LibraryDetail.Recent(container)
     }
 
     if (showCreateSheet) {
@@ -433,7 +459,7 @@ fun MyLibraryScreen(
         )
     }
 
-    DetailPageHost(target = detail, modifier = modifier, detail = { target ->
+    DetailPageHost(target = detail, modifier = modifier, contentKey = LibraryDetail::contentKey, detail = { target ->
         when (target) {
             is LibraryDetail.Playlist -> PlaylistDetailContent(target.value, onBack = { detail = null })
             is LibraryDetail.UserPlaylist -> UserPlaylistDetail(
@@ -441,28 +467,16 @@ fun MyLibraryScreen(
                 onUpdate = { playlistToUpdate = it },
                 onDelete = { playlistToDelete = it },
             )
-            is LibraryDetail.Collection -> SongsCollectionPage(target.value, onBack = { detail = null })
-            is LibraryDetail.Board -> {
-                val platform = PlatformSource.musicPlatform(target.source) ?: PlatformSource.Kuwo
-                BoardDetailContent(platform = platform, board = target.value, onBack = { detail = null })
+            is LibraryDetail.Album -> with(target.value) {
+                SongsCollectionPage(albumCollection(name, artist, source, img, albumId), onBack = { detail = null })
             }
-            is LibraryDetail.Container -> {
-                val container = target.value
-                val recommendation = RecommendationSongs.entries.firstOrNull { it.kind == container.kind }
-                    ?: RecommendationSongs.New
-                OnlineSongsPage(
-                    title = container.name, subtitle = "最近播放 · 为你精选", queueId = container.queueId,
-                    onBack = { detail = null },
-                    container = UserLibrary.PlayContainer(
-                        kind = container.kind, id = container.id, name = container.name, img = container.img,
-                        source = container.source, queueId = container.queueId,
-                    ),
-                    fetchSongs = { recommendation.load(context) },
-                )
+            is LibraryDetail.Artist -> with(target.value) {
+                SongsCollectionPage(artistCollection(name, source, img), onBack = { detail = null })
             }
+            is LibraryDetail.Recent -> RecentContainerDetail(target.value, onBack = { detail = null })
         }
     }) {
-        DetailPageHost(target = page, detail = { visiblePage ->
+        DetailPageHost(target = page, contentKey = MyPage::name, detail = { visiblePage ->
             when (visiblePage) {
                 MyPage.Favorites -> FavoritesPage(
                     singleSongs = singleSongs,
@@ -475,13 +489,8 @@ fun MyLibraryScreen(
                     onTabChange = { favoritesTab = it },
                     onBack = { page = null },
                     onOpenPlaylist = { detail = LibraryDetail.Playlist(it) },
-                    onOpenAlbum = { openAlbum(it.name, it.artist, it.source, it.img, it.albumId) },
-                    onOpenArtist = { artist ->
-                        detail = LibraryDetail.Collection(SongsCollection(
-                            title = artist.name, subtitle = "歌手 · 全部歌曲", keyword = artist.name,
-                            source = artist.source.ifBlank { "kw" }, artistName = artist.name, artwork = artist.img,
-                        ))
-                    },
+                    onOpenAlbum = { detail = LibraryDetail.Album(it) },
+                    onOpenArtist = { detail = LibraryDetail.Artist(it) },
                     onMoreSong = { moreSong = it },
                 )
                 MyPage.Recents -> RecentsPage(
@@ -582,12 +591,14 @@ private fun MyHubPage(
     // 首页的计数、顺序播放和随机播放都取自「最近播放 → 单曲」。
     val music = remember(recentSongs) { recentSongs.musicOnly() }
     // 最近节目卡：按平台与听书专辑去重，点击续听最后章节。
-    val recentPrograms = recentSongs
-        .filter { it.isBookChapter }
-        .distinctBy { BookListeningProgress.bookIdentity(it) ?: (it.source to it.uid) }
-        .take(3)
-    val recentTotal = recentEntryCount(recentSongs, recentContainers)
-    val containers = recentContainers.take(12)
+    val recentPrograms = remember(recentSongs) {
+        recentSongs.asSequence()
+            .filter { it.isBookChapter }
+            .distinctBy { BookListeningProgress.bookIdentity(it) ?: (it.source to it.uid) }
+            .take(3).toList()
+    }
+    val recentTotal = remember(recentSongs, recentContainers) { recentEntryCount(recentSongs, recentContainers) }
+    val containers = remember(recentContainers) { recentContainers.take(12) }
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     LazyColumn(
         state = listState,
@@ -648,6 +659,7 @@ private fun MyHubPage(
                                 Icon(MeloraIcons.ChevronRight, null, Modifier.size(15.dp), tint = TextSub)
                             }
                         }
+                        val recentInk = MeloraAppearance.isEInk
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(gap)) {
                             if (music.isNotEmpty()) {
                                 item(key = "recent-songs") {
@@ -677,7 +689,11 @@ private fun MyHubPage(
                                     }
                                 }
                                 RecentContainerCard(
-                                    modifier = Modifier.size(width, height),
+                                    modifier = Modifier.size(width, height).animateItem(
+                                        fadeInSpec = if (recentInk) null else tween(180),
+                                        placementSpec = if (recentInk) null else spring(dampingRatio = 0.9f, stiffness = 420f),
+                                        fadeOutSpec = if (recentInk) null else tween(140),
+                                    ),
                                     name = container.name,
                                     label = containerLabel(container.kind),
                                     cover = cover,
@@ -689,7 +705,11 @@ private fun MyHubPage(
                                 val progress = rememberBookResumePoint(song)
                                 val cover = rememberOnlineSongCover(progress.song, enabled = true)
                                 RecentContainerCard(
-                                    modifier = Modifier.size(width, height),
+                                    modifier = Modifier.size(width, height).animateItem(
+                                        fadeInSpec = if (recentInk) null else tween(180),
+                                        placementSpec = if (recentInk) null else spring(dampingRatio = 0.9f, stiffness = 420f),
+                                        fadeOutSpec = if (recentInk) null else tween(140),
+                                    ),
                                     name = progress.song.albumName.ifBlank { progress.song.name },
                                     label = if (progress.completed) "本集已听完" else if (progress.positionMs > 0) {
                                         "续听 · ${com.leyu.melora.playback.local.LocalSong.formatDuration(progress.positionMs / 1000)}"
@@ -914,25 +934,58 @@ private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modif
         }
     }
     val candidates = remember(songs, live, failed) { recentSongCovers(songs, live, failed) }
-    // 按地址保留已解码的图层。新图就绪再替换旧图，加载中和失败的图都不能遮挡后面的封面。
+    // 按地址保留已解码的图层。新图就绪再平滑替换旧图，异步查图期间维持原有层数避免宽度回跳。
     val loaded = remember { mutableStateListOf<String>() }
-    val stack = (candidates.filter { it in loaded } + loaded).distinct().take(candidates.size)
+    // 清除历史或过滤坏图后，不让不再属于候选集的旧图永久留在卡片中。
+    val ready = candidates.filter { it in loaded }
+    val stack = if (ready.size == candidates.size) ready
+        else (ready + loaded).distinct().take(RecentCoverCount)
     val step = side * 0.36f
+    val density = LocalDensity.current
+    val stepPx = with(density) { step.toPx() }
+    val sidePx = with(density) { side.toPx() }
     val shape = RoundedCornerShape(9.dp)
-    Box(modifier.width(side + step * stack.lastIndex.coerceAtLeast(0))) {
+    val targetWidth = side + step * stack.lastIndex.coerceAtLeast(0)
+    val animatedWidth by animateDpAsState(
+        targetValue = targetWidth,
+        animationSpec = if (ink) snap() else spring(dampingRatio = 0.9f, stiffness = 360f),
+        label = "recentStackWidth",
+    )
+    Box(modifier.width(animatedWidth)) {
         if (stack.isEmpty()) SongArtwork(null, Modifier.size(side), cornerRadius = 9)
         for (url in (stack + candidates).distinct().asReversed()) key(url) {
             val index = stack.indexOf(url)
             DisposableEffect(url) { onDispose { loaded.remove(url) } }
-            val layer = if (index < 0) Modifier.size(side).alpha(0f) else
-                Modifier.offset(x = step * index, y = side * (0.04f * index)).size(side)
-                    .rotate(if (ink) 0f else -6f + index * 8f)
-                    .background(Color(0xFF405D80), shape)
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+            val visible = index >= 0
+            val moveSpec = if (ink) snap<Float>() else spring(dampingRatio = 0.88f, stiffness = 360f)
+            val fadeSpec = if (ink) snap<Float>() else tween<Float>(220)
+            val tx by animateFloatAsState(if (visible) stepPx * index else -stepPx * 0.25f, moveSpec, label = "recentTx")
+            val ty by animateFloatAsState(if (visible) sidePx * (0.04f * index) else 0f, moveSpec, label = "recentTy")
+            val rot by animateFloatAsState(if (ink || !visible) 0f else -6f + index * 8f, moveSpec, label = "recentRot")
+            val layerAlpha by animateFloatAsState(if (visible) 1f else 0f, fadeSpec, label = "recentAlpha")
+            val layerScale by animateFloatAsState(if (visible) 1f else 0.90f, fadeSpec, label = "recentScale")
+            val layer = Modifier
+                .zIndex(if (visible) (RecentCoverCount - index).toFloat() else -1f)
+                .size(side)
+                .graphicsLayer {
+                    translationX = tx
+                    translationY = ty
+                    rotationZ = rot
+                    alpha = layerAlpha
+                    scaleX = layerScale
+                    scaleY = layerScale
+                }
+                .then(
+                    if (visible) Modifier.background(Color(0xFF405D80), shape)
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+                    else Modifier,
+                )
             CoverImage(
                 url, CoverKind.Song, layer.clip(shape),
                 onSuccess = { if (url !in loaded) loaded.add(url) },
-                onError = { failed = failed + url },
+                onError = {
+                    failed = failed + url
+                },
             )
         }
     }
@@ -987,7 +1040,7 @@ private fun RecentContainerCard(
                 else Modifier.semantics { stateDescription = label }.pageLink(onClick = onClick)
             ),
     ) {
-        SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, crossfade = false, kind = coverKind)
+        SongArtwork(cover, Modifier.fillMaxSize(), cornerRadius = 0, crossfade = !ink, kind = coverKind)
         val shade = if (ink) Modifier.background(Color.Black) else Modifier.background(
             Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))),
         )
@@ -1025,6 +1078,65 @@ private val UserLibrary.RecentContainer.coverKind: CoverKind
 private fun containerCoverSong(container: UserLibrary.RecentContainer): OnlineSong? = when (container.kind) {
     "board" -> OnlineCache.peek<SongPage>("boardSongsPage.${container.source}.${container.id}")?.list?.firstOrNull()
     else -> RecommendationSongs.entries.firstOrNull { it.kind == container.kind }?.peek()?.firstOrNull()
+}
+
+private fun albumCollection(
+    name: String,
+    artist: String,
+    source: String,
+    artwork: String?,
+    albumId: String?,
+) = SongsCollection(
+    title = name,
+    subtitle = "专辑 · 收录歌曲",
+    keyword = name,
+    source = source.ifBlank { "kw" },
+    albumName = name,
+    artistName = artist.takeIf { it.isNotBlank() },
+    artwork = artwork,
+    albumId = albumId,
+)
+
+private fun artistCollection(name: String, source: String, artwork: String?) = SongsCollection(
+    title = name,
+    subtitle = "歌手 · 全部歌曲",
+    keyword = name,
+    source = source.ifBlank { "kw" },
+    artistName = name,
+    artwork = artwork,
+)
+
+@Composable
+private fun RecentContainerDetail(container: UserLibrary.RecentContainer, onBack: () -> Unit) {
+    val recommendation = RecommendationSongs.entries.firstOrNull { it.kind == container.kind }
+    if (recommendation != null) {
+        val context = LocalContext.current
+        OnlineSongsPage(
+            title = container.name,
+            subtitle = "最近播放 · 为你精选",
+            queueId = container.queueId,
+            onBack = onBack,
+            container = recommendation.container().copy(
+                id = container.id,
+                name = container.name,
+                img = container.img,
+                source = container.source,
+                queueId = container.queueId,
+            ),
+            fetchSongs = { recommendation.load(context) },
+        )
+    } else when (container.kind) {
+        "board" -> BoardDetailContent(
+            platform = PlatformSource.musicPlatform(container.source) ?: PlatformSource.Kuwo,
+            board = BoardItem(id = container.id, name = container.name, bangid = container.id, img = container.img),
+            onBack = onBack,
+        )
+        "album" -> with(container) {
+            SongsCollectionPage(albumCollection(name, artist, source, img, albumId), onBack = onBack)
+        }
+        "artist" -> SongsCollectionPage(artistCollection(container.name, container.source, null), onBack = onBack)
+        else -> PlaylistDetailContent(playlistFromContainer(container), onBack = onBack)
+    }
 }
 
 /** 由最近容器恢复真实类型和作者；旧听书裸ID也统一进入章节目录。 */
@@ -1221,7 +1333,7 @@ private fun LibraryTitleBar(
     title: String,
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
-    tabs: @Composable () -> Unit,
+    tabs: (@Composable () -> Unit)?,
     actions: @Composable () -> Unit,
     headerHeight: Dp = chromeTitleHeight(),
 ) {
@@ -1240,7 +1352,7 @@ private fun LibraryTitleBar(
                     ChromeTitle(title)
                 }
             }
-            Box { tabs() }
+            Box { tabs?.invoke() }
             Spacer(Modifier.width(1.dp).height(16.dp).background(TextMuted.copy(alpha = 0.4f)))
             Row(verticalAlignment = Alignment.CenterVertically) { actions() }
         },
@@ -1251,17 +1363,21 @@ private fun LibraryTitleBar(
         val actionsPlaceable = tools.measure(loose.copy(maxHeight = minOf(barHeight, loose.maxHeight)))
         val divider = rule.measure(loose)
         val actionWidth = actionsPlaceable.width
-        // 使用实际标题、计数和字号预留间距，在同一帧决定是否换行。
-        val natural = categories.maxIntrinsicWidth(barHeight)
         val gap = if (actionWidth > 0) divider.width else 0
-        val available = width - actionWidth - gap - heading.maxIntrinsicWidth(barHeight) - 32.dp.roundToPx()
-        val minTabs = natural + 64.dp.roundToPx()
-        val inline = natural > 0 && width >= 600.dp.roundToPx() &&
-            available >= minTabs && categories.maxIntrinsicHeight(width) <= barHeight
+        // 窄屏必定分行，只有可能同行时才额外测量标题和带计数标签的自然尺寸。
+        val maxTabWidth = 600.dp.roundToPx()
+        val inlineWidth = if (tabs != null && width >= maxTabWidth) {
+            val available = width - actionWidth - gap - heading.maxIntrinsicWidth(barHeight) - 32.dp.roundToPx()
+            val minTabs = categories.maxIntrinsicWidth(barHeight) + 64.dp.roundToPx()
+            if (available >= minTabs && categories.maxIntrinsicHeight(width) <= barHeight) {
+                maxOf(480.dp.roundToPx(), minTabs).coerceAtMost(available)
+            } else 0
+        } else 0
+        val inline = inlineWidth > 0
         val tabWidth = when {
-            natural == 0 -> 0
-            inline -> maxOf(480.dp.roundToPx(), minTabs).coerceAtMost(available)
-            else -> minOf(width, 600.dp.roundToPx())
+            tabs == null -> 0
+            inline -> inlineWidth
+            else -> minOf(width, maxTabWidth)
         }
         val tabBar = categories.measure(loose.copy(minWidth = tabWidth, maxWidth = tabWidth))
         val titleWidth = width - actionWidth - if (inline) tabWidth + gap else 0
@@ -1285,9 +1401,8 @@ private fun SubPageScaffold(
     title: String,
     onBack: () -> Unit,
     onTitleClick: () -> Unit = {},
-    singleRow: Boolean = false,
     actions: @Composable () -> Unit = {},
-    tabs: @Composable () -> Unit = {},
+    tabs: (@Composable () -> Unit)? = null,
     topBarContent: @Composable () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
@@ -1305,7 +1420,7 @@ private fun SubPageScaffold(
                 topBarContent()
             }
         },
-        expectedTopBarHeight = titleHeight.takeIf { singleRow },
+        expectedTopBarHeight = titleHeight.takeIf { tabs == null },
         bottomBar = bottomBar,
     ) {
         content()
@@ -1395,7 +1510,7 @@ internal fun FavoritesPage(
                             Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
                         )
                     } else {
-                        val sourceUids = remember(singleSongs) { singleSongs.map(OnlineSong::audioUid) }
+                        val source = remember(singleSongs) { LibraryPlaybackSource(singleSongs) }
                         LazyColumn(
                             overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
@@ -1413,13 +1528,7 @@ internal fun FavoritesPage(
                                         onMore = { onMoreSong(song) },
                                         onClick = {
                                             if (selection.active) selection.toggle(song.uid)
-                                            else PlaybackController.playFromCollection(
-                                                context,
-                                                selected = UiTrack.fromOnline(song),
-                                                startIndex = index,
-                                                queueId = "library.favorites",
-                                                sourceUids = sourceUids,
-                                            ) { trackIndex -> UiTrack.fromOnline(singleSongs[trackIndex]) }
+                                            else PlaybackController.playLibrarySong(context, source, index, "library.favorites")
                                         },
                                     )
                                 }
@@ -1585,9 +1694,8 @@ internal sealed interface RecentPlaybackEntry {
     val key: String
     val tab: Int
 
-    data class Track(val song: OnlineSong, private val occurrence: Int) : RecentPlaybackEntry {
+    data class Track(val song: OnlineSong, override val key: String) : RecentPlaybackEntry {
         override val timestamp = song.raw.optLong("playedAt").coerceAtLeast(0L)
-        override val key = "track:${song.audioUid}:$occurrence"
         override val tab = if (song.isBookChapter) 4 else 1
     }
 
@@ -1605,9 +1713,10 @@ internal fun recentPlaybackEntries(
 ): List<RecentPlaybackEntry> {
     val occurrences = mutableMapOf<String, Int>()
     val tracks = (songs.musicOnly() + recentChapters(songs)).map { song ->
-        val occurrence = occurrences.getOrDefault(song.audioUid, 0)
-        occurrences[song.audioUid] = occurrence + 1
-        RecentPlaybackEntry.Track(song, occurrence)
+        val uid = song.audioUid
+        val occurrence = occurrences.getOrDefault(uid, 0)
+        occurrences[uid] = occurrence + 1
+        RecentPlaybackEntry.Track(song, "track:$uid:$occurrence")
     }
     return (containers.map { RecentPlaybackEntry.Collection(it) } + tracks)
         .sortedByDescending(RecentPlaybackEntry::timestamp)
@@ -1781,8 +1890,14 @@ internal fun RecentsPage(
                                             RecentPlaybackDetails(entry, status, percent, splitProgressWidth, fontScale)
                                         }
                                     } else null
-                                    val rowModifier = if (panel) Modifier.fillMaxWidth()
-                                    else Modifier.libraryGroupItem(first = index == 0, last = index == group.lastIndex)
+                                    val ink = MeloraAppearance.isEInk
+                                    val rowModifier = (if (panel) Modifier.fillMaxWidth()
+                                    else Modifier.libraryGroupItem(first = index == 0, last = index == group.lastIndex))
+                                        .animateItem(
+                                            fadeInSpec = if (ink) null else tween(180),
+                                            placementSpec = if (ink) null else spring(dampingRatio = 0.9f, stiffness = 420f),
+                                            fadeOutSpec = if (ink) null else tween(140),
+                                        )
                                     Box(rowModifier) {
                                         when (entry) {
                                             is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) {
@@ -2017,10 +2132,6 @@ internal fun DownloadsPage(onBack: () -> Unit) {
 
     var actionRecordId by remember { mutableStateOf<String?>(null) }
     var addToPlaylistSong by remember { mutableStateOf<OnlineSong?>(null) }
-    val listState = rememberLazyListState()
-    val completedListState = rememberLazyListState()
-    val scrollToTop = rememberFastScrollToTop(listState)
-    val scrollCompletedToTop = rememberFastScrollToTop(completedListState)
 
     fun pause(id: String) {
         scope.launch(Dispatchers.IO) { Downloader.pause(context, id) }
@@ -2064,14 +2175,20 @@ internal fun DownloadsPage(onBack: () -> Unit) {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val split = groups.size == 2 && maxWidth >= 840.dp && currentWindowLayout().hasSidebar
+        val history = if (split) groups.drop(1) else groups
+        val activeTasks = if (split) groups.take(1) else emptyList()
+        val layout = rememberDownloadScrollLayout(groups, split)
+        val historyState = layout.primary
+        val tasksState = layout.tasks
+        val scrollToTop = rememberFastScrollToTop(historyState)
+        val scrollTasksToTop = rememberFastScrollToTop(tasksState)
         SubPageScaffold(
             title = "下载",
             onBack = onBack,
             onTitleClick = {
                 scrollToTop()
-                if (split) scrollCompletedToTop()
+                if (split) scrollTasksToTop()
             },
-            singleRow = true,
             actions = {
                 if (records.any { it.status.isTerminal }) {
                     Text(
@@ -2099,29 +2216,25 @@ internal fun DownloadsPage(onBack: () -> Unit) {
                     "暂无下载记录\n在歌曲更多菜单中点击「下载音频」",
                     Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
                 )
-                split -> Row(
+                else -> Row(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    if (split) {
+                        DownloadRecordList(
+                            groups = activeTasks,
+                            listState = tasksState,
+                            modifier = Modifier.weight(0.42f).fillMaxHeight(),
+                            recordRow = recordRow,
+                        )
+                    }
                     DownloadRecordList(
-                        groups = groups.take(1),
-                        listState = listState,
-                        modifier = Modifier.weight(0.42f).fillMaxHeight(),
-                        recordRow = recordRow,
-                    )
-                    DownloadRecordList(
-                        groups = groups.drop(1),
-                        listState = completedListState,
+                        groups = history,
+                        listState = historyState,
                         modifier = Modifier.weight(0.58f).fillMaxHeight(),
                         recordRow = recordRow,
                     )
                 }
-                else -> DownloadRecordList(
-                    groups = groups,
-                    listState = listState,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    recordRow = recordRow,
-                )
             }
         }
     }
@@ -2170,7 +2283,112 @@ internal fun DownloadsPage(onBack: () -> Unit) {
     }
 }
 
-private data class DownloadGroup(val key: String, val title: String, val records: List<DownloadCenter.Record>)
+private data class DownloadGroup(val key: String, val title: String, val records: List<DownloadCenter.Record>) {
+    val headerKey get() = "group-$key"
+}
+
+private fun downloadRecordKey(id: String) = "record-$id"
+
+private fun List<DownloadGroup>.indexOfDownloadKey(key: String?): Int? {
+    if (key == null) return null
+    var groupIndex = 0
+    for (group in this) {
+        if (group.headerKey == key) return groupIndex
+        val row = group.records.indexOfFirst { downloadRecordKey(it.id) == key }
+        if (row >= 0) return groupIndex + row + 1
+        groupIndex += group.records.size + 1
+    }
+    return null
+}
+
+private data class DownloadScrollAnchor(val key: String? = null, val index: Int = 0, val offset: Int = 0) {
+    fun inGroups(groups: List<DownloadGroup>): DownloadScrollAnchor? =
+        groups.indexOfDownloadKey(key)?.let { copy(index = it) }
+
+    fun nearby(groups: List<DownloadGroup>) = DownloadScrollAnchor(
+        index = index.coerceIn(0, (groups.sumOf { it.records.size + 1 } - 1).coerceAtLeast(0)),
+    )
+}
+
+private fun LazyListState.downloadAnchor(fallback: DownloadScrollAnchor): DownloadScrollAnchor {
+    val key = layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstVisibleItemIndex }?.key as? String
+    return if (key == null) fallback else DownloadScrollAnchor(key, firstVisibleItemIndex, firstVisibleItemScrollOffset)
+}
+
+private data class DownloadScrollSnapshot(
+    val primary: DownloadScrollAnchor = DownloadScrollAnchor(),
+    val tasks: DownloadScrollAnchor = DownloadScrollAnchor(),
+    val split: Boolean,
+    val tasksFocused: Boolean = false,
+) {
+    fun forLayout(groups: List<DownloadGroup>, newSplit: Boolean): DownloadScrollSnapshot {
+        if (newSplit) {
+            val taskGroups = groups.take(1)
+            val history = groups.drop(1)
+            val taskFromSingle = if (split) null else primary.inGroups(taskGroups)
+            val right = primary.inGroups(history) ?: if (split) primary.nearby(history) else DownloadScrollAnchor()
+            val left = taskFromSingle ?: tasks.inGroups(taskGroups) ?: tasks.nearby(taskGroups)
+            return DownloadScrollSnapshot(right, left, split = true, tasksFocused = if (split) tasksFocused else taskFromSingle != null)
+        }
+        val fromTasks = if (split && tasksFocused && groups.size == 2) tasks.inGroups(groups) else null
+        val single = fromTasks ?: primary.inGroups(groups) ?: tasks.inGroups(groups) ?: primary.nearby(groups)
+        return DownloadScrollSnapshot(single, tasks, split = false)
+    }
+}
+
+private class DownloadScrollLayout(initial: DownloadScrollSnapshot) {
+    val primary = LazyListState(initial.primary.index, initial.primary.offset)
+    val tasks = LazyListState(initial.tasks.index, initial.tasks.offset)
+    private var lastLayout = initial
+    var tasksFocused = initial.tasksFocused
+    val split: Boolean get() = lastLayout.split
+
+    fun capture(): DownloadScrollSnapshot = DownloadScrollSnapshot(
+        primary = primary.downloadAnchor(lastLayout.primary),
+        tasks = tasks.downloadAnchor(lastLayout.tasks),
+        split = split,
+        tasksFocused = tasksFocused,
+    )
+
+    fun resize(groups: List<DownloadGroup>, split: Boolean) {
+        lastLayout = capture().forLayout(groups, split)
+        tasksFocused = lastLayout.tasksFocused
+        primary.requestScrollToItem(lastLayout.primary.index, lastLayout.primary.offset)
+        if (split) tasks.requestScrollToItem(lastLayout.tasks.index, lastLayout.tasks.offset)
+    }
+}
+
+/** 进程重建和实时变宽共用同一个锚点迁移。单列优先回到双栏中最后滚动的那一侧。 */
+@Composable
+private fun rememberDownloadScrollLayout(groups: List<DownloadGroup>, split: Boolean): DownloadScrollLayout {
+    val layout = rememberSaveable(saver = listSaver<DownloadScrollLayout, Any>(
+        save = { state ->
+            val snapshot = state.capture()
+            listOf(
+                snapshot.split, snapshot.tasksFocused,
+                snapshot.primary.key.orEmpty(), snapshot.primary.index, snapshot.primary.offset,
+                snapshot.tasks.key.orEmpty(), snapshot.tasks.index, snapshot.tasks.offset,
+            )
+        },
+        restore = { values ->
+            val saved = DownloadScrollSnapshot(
+                primary = DownloadScrollAnchor((values[2] as String).takeIf(String::isNotEmpty), values[3] as Int, values[4] as Int),
+                tasks = DownloadScrollAnchor((values[5] as String).takeIf(String::isNotEmpty), values[6] as Int, values[7] as Int),
+                split = values[0] as Boolean,
+                tasksFocused = values[1] as Boolean,
+            )
+            DownloadScrollLayout(saved.forLayout(groups, split))
+        },
+    )) { DownloadScrollLayout(DownloadScrollSnapshot(split = split)) }
+    if (layout.split != split) SideEffect { layout.resize(groups, split) }
+    LaunchedEffect(layout, split) {
+        if (!split) return@LaunchedEffect
+        snapshotFlow { layout.primary.isScrollInProgress to layout.tasks.isScrollInProgress }.collect { (historyScrolling, tasksScrolling) ->
+            if (historyScrolling != tasksScrolling) layout.tasksFocused = tasksScrolling
+        }
+    }
+    return layout
+}
 
 @Composable
 private fun DownloadRecordList(
@@ -2186,7 +2404,7 @@ private fun DownloadRecordList(
         contentPadding = chromeContentPadding(PaddingValues(top = 8.dp, bottom = 24.dp)),
     ) {
         groups.forEachIndexed { index, group ->
-            item(key = "group-${group.key}", contentType = "group") {
+            item(key = group.headerKey, contentType = "group") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2200,7 +2418,7 @@ private fun DownloadRecordList(
                     Text(group.records.size.toString(), color = TextSub, fontSize = 11.sp)
                 }
             }
-            itemsIndexed(group.records, key = { _, record -> "record-${record.id}" }, contentType = { _, _ -> "download" }) { row, record ->
+            itemsIndexed(group.records, key = { _, record -> downloadRecordKey(record.id) }, contentType = { _, _ -> "download" }) { row, record ->
                 recordRow(record, row == 0, row == group.records.lastIndex)
             }
         }
@@ -2363,9 +2581,10 @@ private fun DownloadRecordRow(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val resolvedArtwork = rememberOnlineSongCover(record.song, enabled = record.img == null)
-    LaunchedEffect(record.id, resolvedArtwork) {
-        resolvedArtwork?.let { DownloadCenter.updateArtwork(record.id, it) }
+    val song = record.song
+    val resolvedArtwork = rememberOnlineSongCover(song, enabled = record.img == null)
+    LaunchedEffect(record.id, song?.audioUid, resolvedArtwork) {
+        if (song != null && resolvedArtwork != null) DownloadCenter.updateArtwork(record.id, song, resolvedArtwork)
     }
     val artwork = record.img ?: resolvedArtwork
     val percent = record.percent.coerceIn(0, 100)
@@ -2860,7 +3079,6 @@ private fun UserPlaylistsPage(
         title = "自建歌单",
         onBack = onBack,
         onTitleClick = scrollToTop,
-        singleRow = true,
         actions = {
             IconButton(onClick = onImport) {
                 Icon(MeloraIcons.Link, stringResource(R.string.playlist_import_action), Modifier.size(23.dp), tint = TextMain)
@@ -2936,7 +3154,7 @@ internal fun UserPlaylistDetail(
         submitLibraryWrite { UserLibrary.removeFromPlaylist(current.id, song.uid) }
     }
     val songs = current.songs
-    val sourceUids = remember(songs) { songs.map(OnlineSong::audioUid) }
+    val source = remember(songs) { LibraryPlaybackSource(songs) }
     val listState = key(current.id) { rememberLazyListState() }
     val scrollToTop = rememberFastScrollToTop(listState)
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
@@ -3054,13 +3272,7 @@ internal fun UserPlaylistDetail(
                                 onRemoveFromPlaylist = { pendingRemoval = song },
                                 onClick = {
                                     if (selecting) selection.toggle(song.uid)
-                                    else PlaybackController.playFromCollection(
-                                        context,
-                                        selected = UiTrack.fromOnline(song),
-                                        startIndex = sourceIndex,
-                                        queueId = queueId,
-                                        sourceUids = sourceUids,
-                                    ) { trackIndex -> UiTrack.fromOnline(songs[trackIndex]) }
+                                    else PlaybackController.playLibrarySong(context, source, sourceIndex, queueId)
                                 },
                             )
                         }
@@ -3089,15 +3301,15 @@ internal fun UserPlaylistDetail(
     }
 
     pendingRemoval?.let { song ->
-        MeloraAlertDialog(
-            onDismissRequest = { pendingRemoval = null },
-            title = { Text("从歌单移除", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain) },
-            text = { Text("将《${song.name}》从「${current.name}」移除？", fontSize = 14.sp, color = TextSub) },
-            confirmButton = {
-                TextButton(onClick = { pendingRemoval = null; removeSong(song) }) { Text("移除", color = AccentRed) }
+        MeloraConfirmSheet(
+            title = "从歌单移除",
+            message = "将《${song.name}》从「${current.name}」移除？",
+            confirmText = "移除",
+            onDismiss = { pendingRemoval = null },
+            onConfirm = {
+                pendingRemoval = null
+                removeSong(song)
             },
-            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("取消", color = TextSub) } },
-            containerColor = CardWhite,
         )
     }
     moreSong?.let { song ->

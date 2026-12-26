@@ -78,6 +78,10 @@ internal object BookChapterCache {
         ) {
             fetch().also {
                 checkAvailable(album)
+                // 只有明确总数能证明空页越界。total=0 也可能只是接口省略了章节总数。
+                if (page > 1 && it.page == page && it.items.isEmpty() && !it.hasMore &&
+                    it.total in 1..((page - 1L) * BOOK_CATALOG_PAGE_SIZE)
+                ) throw KwBookPageUnavailableException()
                 check(it.items.isNotEmpty()) { "目录读取不完整，请重试" }
                 check(accepts(album, page, it)) { "章节目录不匹配，请重试" }
                 validate(it)

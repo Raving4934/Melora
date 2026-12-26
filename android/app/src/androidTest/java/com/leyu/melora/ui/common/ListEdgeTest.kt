@@ -98,6 +98,9 @@ class ListEdgeTest {
         assertEquals(listOf(HapticFeedbackType.TextHandleMove), ticks)
         list.performTouchInput { up() }
         compose.runOnIdle { assertEquals(1, refreshes) }
+        // 处理函数未进入刷新态时，归位后不能残留忙态或空隙。
+        beats.assertDoesNotExist()
+        assertEquals(initial.top, row().top, 1f)
         list.performTouchInput { down(center); moveBy(Offset(0f, -initial.height * 2)) }
         val pulled = row().top
         list.performTouchInput { advanceEventTime(160); up() }
@@ -218,6 +221,37 @@ class ListEdgeTest {
         }
     }
 
+    @Test fun inkModeScrollablePullCountsEachStepOnceAndReversesIntoScrolling() {
+        val previous = MeloraAppearance.isEInk
+        var refreshes = 0
+        try {
+            MeloraAppearance.isEInk = true
+            show(20, pullToRefresh = true, onRefresh = { refreshes++ })
+            val initial = row()
+            val dp = initial.height / 50f
+            list.performTouchInput {
+                down(Offset(center.x, 1f))
+                moveBy(Offset(0f, 60f * dp))
+                moveBy(Offset(0f, 114f * dp))
+            }
+            assertEquals(initial, row())
+            beats.assertContentDescriptionEquals(context.getString(R.string.refresh_pull))
+            list.performTouchInput {
+                moveBy(Offset(0f, -20f * dp))
+                advanceEventTime(160)
+                up()
+            }
+            assertEquals(initial.top - 20f * dp, row().top, 2f)
+            beats.assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(0, refreshes)
+                assertTrue(ticks.isEmpty())
+            }
+        } finally {
+            compose.runOnIdle { MeloraAppearance.isEInk = previous }
+        }
+    }
+
     @Test fun lightPullKeepsBeatsHiddenAndReversingAnArmedPullCancelsRefresh() {
         var refreshes = 0
         show(6, pullToRefresh = true, onRefresh = { refreshes++ })
@@ -252,6 +286,40 @@ class ListEdgeTest {
         }
         compose.runOnIdle { assertEquals(1, ticks.size) }
         list.performTouchInput { cancel() }
+        compose.runOnIdle { assertEquals(0, refreshes) }
+    }
+
+    @Test fun pullingDownThenDraggingBackUpRetractsSmoothlyWithoutOvershootingList() {
+        var refreshes = 0
+        show(20, pullToRefresh = true, onRefresh = { refreshes++ })
+        val initial = row()
+        list.performTouchInput {
+            down(Offset(center.x, 1f))
+            repeat(10) { moveBy(Offset(0f, height * 0.095f)) }
+        }
+        val pulledTop = row().top
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            assertEquals(48f * initial.height / 50f, pulledTop - initial.top, 1f)
+            // 先反向拖动 20dp：留白应 1:1 跟随退回到约 28dp，列表自身不得提前滚上去。
+            val retractPx = 20f * initial.height / 50f
+            list.performTouchInput { moveBy(Offset(0f, -retractPx)) }
+            assertEquals(pulledTop - retractPx, row().top, 2f)
+            // 继续拖回超过剩余留白后再多上滑 20dp：回到原点后才把多余位移交给列表滚动。
+            val totalUpFromPulled = 68f * initial.height / 50f
+            val extraUpPx = totalUpFromPulled - retractPx
+            list.performTouchInput { repeat(4) { moveBy(Offset(0f, -extraUpPx / 4f)) } }
+            val afterUp = row().top
+            assertTrue("上滑归零后列表应平稳接管滚动而非猛冲: initial=${initial.top}, afterUp=$afterUp",
+                afterUp in (initial.top - 28f * initial.height / 50f)..initial.top)
+            list.performTouchInput { up() }
+            assertEquals("仅滚动20dp时，不应把收回留白的速度交给列表", afterUp, row().top, 2f)
+        } else {
+            list.performTouchInput {
+                moveBy(Offset(0f, -initial.height))
+                advanceEventTime(160)
+                up()
+            }
+        }
         compose.runOnIdle { assertEquals(0, refreshes) }
     }
 

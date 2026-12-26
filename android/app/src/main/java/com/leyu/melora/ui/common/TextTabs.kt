@@ -1,9 +1,5 @@
 package com.leyu.melora.ui.common
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -23,13 +19,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -39,7 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.leyu.melora.ui.theme.MeloraAppearance
 
 private val defaultTabPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
 
@@ -75,24 +70,17 @@ fun TextTabItem(
     contentPadding: PaddingValues = defaultTabPadding,
 ) {
     val active = BrandBlue
-    val eInk = MeloraAppearance.isEInk
-    val textColor by animateColorAsState(
-        targetValue = if (selected) active else TextSub,
-        animationSpec = if (eInk) snap() else tween(durationMillis = 200),
-        label = "textTabColor",
-    )
-    val countColor by animateColorAsState(
-        targetValue = if (selected) active.copy(alpha = 0.72f) else TextMuted,
-        animationSpec = if (eInk) snap() else tween(durationMillis = 200),
-        label = "textTabCount",
-    )
-    val indicatorAlpha by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = if (eInk) snap() else tween(durationMillis = 200),
-        label = "textTabIndicator",
-    )
+    // 同一选中进度驱动标题、计数与下划线，无需为每个标签创建三条动画。
+    val emphasis = selectionTransition(selected, durationMillis = 200)?.value ?: if (selected) 1f else 0f
+    fun tint(idle: Color, chosen: Color) = when (emphasis) {
+        0f -> idle
+        1f -> chosen
+        else -> lerp(idle, chosen, emphasis)
+    }
+    val textColor = tint(TextSub, active)
+    val countColor = if (count != null && count > 0) tint(TextMuted, active.copy(alpha = 0.72f)) else Color.Unspecified
     UnderlinedTabLabel(
-        indicatorColor = active.copy(alpha = active.alpha * indicatorAlpha),
+        indicatorColor = active.copy(alpha = active.alpha * emphasis),
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .selectable(

@@ -95,6 +95,7 @@ internal data class PendingPlaybackSelection(
     val startPositionMs: Long? = null,
     val collectionUids: List<String>? = null,
     val sourceMayGrow: Boolean = true,
+    val container: UserLibrary.PlayContainer? = null,
 ) {
     fun without(deleted: DeletedLocalFiles): PendingPlaybackSelection {
         val kept = tracks.indices.filterNot { deleted.matches(tracks[it]) }

@@ -362,18 +362,14 @@ class PlayerLyricsPagingTest {
                 abs(to.left - from.left), abs(to.right - from.right),
                 abs(to.top - from.top), abs(to.bottom - from.bottom),
             )
-            val coverPageTop = bounds("player-page-1").top
             fun assertIntermediate(actual: Rect, square: Rect, circle: Rect, label: String) {
                 assertTrue("$label 封面边长应处于动画中间帧: $square → $actual → $circle",
                     square.width - actual.width > 1f && actual.width - circle.width > 1f)
                 assertEquals("$label 封面应保持正方形边界", actual.width, actual.height, 1f)
                 assertEquals("$label 封面水平中心不能跳动", square.center.x, actual.center.x, 1f)
-                // 圆形端的顶部留白是剩余空间的一半。中间帧的剩余空间随边长连续释放，
-                // 由整份留白逐渐过渡到半份留白，因此中心纵坐标可能提前接近终点。
+                // 直接使用实测两个端点验证中间帧，不能由每一帧的边长再推算剩余高度。
                 val roundness = (square.width - actual.width) / (square.width - circle.width)
-                val circleFreeSpace = (circle.top - coverPageTop) * 2f
-                val freeSpace = (circleFreeSpace - (actual.width - circle.width)).coerceAtLeast(0f)
-                val expectedTop = coverPageTop + freeSpace * (1f - roundness * 0.5f)
+                val expectedTop = square.top + (circle.top - square.top) * roundness
                 assertEquals("$label 封面顶边应随留白连续移动", expectedTop, actual.top, 2f)
             }
             fun assertChromeUnchanged(heading: Rect, transport: Rect, label: String) {

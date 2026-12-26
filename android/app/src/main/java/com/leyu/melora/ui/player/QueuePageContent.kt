@@ -3,9 +3,11 @@ package com.leyu.melora.ui.player
 import com.leyu.melora.ui.theme.MeloraAppearance
 
 import com.leyu.melora.ui.common.MeloraIcons
-import com.leyu.melora.ui.common.MeloraAlertDialog
+import com.leyu.melora.ui.common.MeloraConfirmSheet
+import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -33,8 +35,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,14 +43,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -66,6 +76,81 @@ import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.ui.common.PlaybackBars
 import com.leyu.melora.ui.common.SongArtwork
 import kotlin.math.abs
+
+/** 视口外有内容时显示渐隐区。当前曲目静止贴顶后恢复完整对比度。 */
+@Composable
+private fun Modifier.queueEdgeFade(
+    state: LazyListState,
+    currentRow: Int,
+    motionEnabled: Boolean,
+    fadeHeight: Dp = 20.dp,
+): Modifier {
+    if (MeloraAppearance.isEInk) return this
+    val currentAligned by remember(state, currentRow) {
+        derivedStateOf {
+            !state.isScrollInProgress && state.firstVisibleItemIndex == currentRow &&
+                state.firstVisibleItemScrollOffset == 0
+        }
+    }
+    val topOpacity = animateFloatAsState(
+        targetValue = if (currentAligned) 0f else 1f,
+        animationSpec = if (motionEnabled) tween(140) else snap(),
+        label = "queueTopFade",
+    )
+    return graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithCache {
+            val fadePx = fadeHeight.toPx().coerceAtMost(size.height * 0.25f)
+            val topBrush = Brush.verticalGradient(
+                0f to Color.Black,
+                1f to Color.Transparent,
+                startY = 0f,
+                endY = fadePx,
+            )
+            val bottomBrush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                1f to Color.Black,
+                startY = size.height - fadePx,
+                endY = size.height,
+            )
+            onDrawWithContent {
+                drawContent()
+                val info = state.layoutInfo
+                val items = info.visibleItemsInfo
+                if (items.isEmpty() || fadePx <= 0f) return@onDrawWithContent
+                val first = items.first()
+                val topAlpha = topOpacity.value * if (first.index > 0) {
+                    1f
+                } else {
+                    ((info.viewportStartOffset - first.offset) / fadePx).coerceIn(0f, 1f)
+                }
+                if (topAlpha > 0.001f) {
+                    drawRect(
+                        brush = topBrush,
+                        topLeft = Offset.Zero,
+                        size = Size(size.width, fadePx),
+                        alpha = topAlpha,
+                        blendMode = BlendMode.DstOut,
+                    )
+                }
+                val last = items.last()
+                val hasMoreBelow = last.index < info.totalItemsCount - 1
+                val overflowBelow = (last.offset + last.size - info.viewportEndOffset).coerceAtLeast(0)
+                val bottomAlpha = when {
+                    hasMoreBelow -> 1f
+                    else -> (overflowBelow / fadePx).coerceIn(0f, 1f)
+                }
+                if (bottomAlpha > 0.001f) {
+                    drawRect(
+                        brush = bottomBrush,
+                        topLeft = Offset(0f, size.height - fadePx),
+                        size = Size(size.width, fadePx),
+                        alpha = bottomAlpha,
+                        blendMode = BlendMode.DstOut,
+                    )
+                }
+            }
+        }
+}
 
 // 表头和单曲行共享右侧操作槽，清除文字与移除图标中心保持同轴。
 private val QueueContentInset = 14.dp
@@ -86,7 +171,7 @@ fun QueuePageContent(
     expanded: Boolean = false,
 ) {
     val current = state.current
-    var showClearConfirm by remember { mutableStateOf(false) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     val order = state.queueOrder
     val currentRow = remember(order, state.currentIndex) { order.indexOf(state.currentIndex) }
     // 身份来自原队列中的歌曲及重复次数，不随随机显示顺序/前面其他歌曲的删除改变。
@@ -285,7 +370,8 @@ fun QueuePageContent(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().testTag("playback-queue-list"),
+                    modifier = Modifier.fillMaxSize().queueEdgeFade(listState, currentRow, motionEnabled)
+                        .testTag("playback-queue-list"),
                 ) {
                     items(order, key = { rowKeys[it] }) { index ->
                         val track = state.queue[index]
@@ -404,47 +490,19 @@ fun QueuePageContent(
         }
     }
 
-    // 清空播放队列二次确认弹窗
+    // 清空播放队列二次确认抽屉
     if (showClearConfirm) {
-        MeloraAlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = {
-                Text(
-                    text = "清空播放队列",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FullPlayerSheetTextPrimary,
-                )
-            },
-            text = {
-                Text(
-                    text = "是否清空当前播放队列？",
-                    fontSize = 14.sp,
-                    color = FullPlayerSheetTextMuted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showClearConfirm = false
-                        PlaybackController.clearQueue()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = FullPlayerSheetPrimaryBlue),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("确定", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showClearConfirm = false },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("取消", color = FullPlayerSheetTextMuted)
-                }
-            },
-            containerColor = FullPlayerSheetBackground,
-            shape = RoundedCornerShape(20.dp),
-        )
+        WithMeloraSheetTheme(darkTheme = LocalPlayerColors.current.isDark) {
+            MeloraConfirmSheet(
+                title = "清空播放队列",
+                message = "清空后将移除队列中的全部歌曲并停止当前播放。",
+                confirmText = "清空",
+                onDismiss = { showClearConfirm = false },
+                onConfirm = {
+                    showClearConfirm = false
+                    PlaybackController.clearQueue()
+                },
+            )
+        }
     }
 }

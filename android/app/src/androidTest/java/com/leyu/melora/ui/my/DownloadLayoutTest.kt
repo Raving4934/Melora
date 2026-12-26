@@ -2,6 +2,7 @@ package com.leyu.melora.ui.my
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -11,10 +12,16 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
@@ -25,6 +32,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -53,23 +61,7 @@ class DownloadLayoutTest {
         try {
             records.value = listOf(completed, downloading, paused, failed)
             compose.setContent {
-                if (visible.value) {
-                    val size = viewport.value
-                    val host = LocalWindowInfo.current
-                    val density = Density(
-                        minOf(host.containerSize.width / size.width.value, host.containerSize.height / size.height.value),
-                    )
-                    val window = remember(host, size, density) {
-                        object : WindowInfo by host {
-                            override val containerSize = with(density) {
-                                IntSize(size.width.roundToPx(), size.height.roundToPx())
-                            }
-                        }
-                    }
-                    CompositionLocalProvider(LocalWindowInfo provides window, LocalDensity provides density) {
-                        Box(Modifier.size(size)) { MeloraTheme { DownloadsPage(onBack = {}) } }
-                    }
-                }
+                if (visible.value) DownloadViewport(viewport.value)
             }
 
             compose.awaitStable(completedHeading)
@@ -102,6 +94,137 @@ class DownloadLayoutTest {
                 visible.value = false
                 records.value = priorRecords
             }
+        }
+    }
+
+    @Test fun lastTaskCompletionKeepsHistoryRecordAcrossPaneCollapseAndRecreation() {
+        val records = DownloadCenter.records as MutableStateFlow<List<DownloadCenter.Record>>
+        val previous = records.value
+        val layout = StateRestorationTester(compose)
+        val landscape = DpSize(1050.dp, 710.dp)
+        val viewport = mutableStateOf(landscape)
+        val visible = mutableStateOf(true)
+        val task = record("viewport-active", "最后一个任务", DownloadCenter.Status.Downloading)
+        val history = (1..79).map { record("viewport-$it", "下载历史 $it", DownloadCenter.Status.Done) }
+        val target = compose.onNodeWithText("下载历史 41")
+        val lists = compose.onAllNodes(hasScrollToIndexAction())
+
+        try {
+            records.value = listOf(task) + history
+            layout.setContent {
+                if (visible.value) DownloadViewport(viewport.value)
+            }
+            compose.awaitStable(compose.onNodeWithTag("downloads-completed"))
+            lists.assertCountEquals(2)
+            lists[1].performScrollToIndex(41)
+            val originalTop = compose.awaitStable(target).top
+
+            compose.runOnIdle { records.value = listOf(task.copy(status = DownloadCenter.Status.Paused)) + history }
+            assertEquals(originalTop, compose.awaitStable(target).top, 2f)
+            compose.runOnIdle { records.value = listOf(task.copy(status = DownloadCenter.Status.Failed)) + history }
+            assertEquals(originalTop, compose.awaitStable(target).top, 2f)
+            lists.assertCountEquals(2)
+
+            compose.runOnIdle { records.value = listOf(task.copy(status = DownloadCenter.Status.Done, percent = 100)) + history }
+            assertEquals(originalTop, compose.awaitStable(target).top, 2f)
+            lists.assertCountEquals(1)
+
+            // 恢复过程前再插入一项，验证以媒体记录的稳定 ID 定位。
+            compose.runOnIdle {
+                viewport.value = DpSize(760.dp, 1050.dp)
+                records.value = listOf(record("viewport-new", "新下载的曲目", DownloadCenter.Status.Done)) + records.value
+            }
+            compose.awaitStable(target)
+            lists.assertCountEquals(1)
+            layout.emulateSavedInstanceStateRestore()
+            target.assertIsDisplayed()
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                records.value = previous
+            }
+        }
+    }
+
+    @Test fun taskAnchorMovesToTaskPaneWhenRecreatedInAWiderWindow() {
+        val narrow = DpSize(760.dp, 1050.dp)
+        val wide = DpSize(1050.dp, 710.dp)
+        withDownloadAnchors(narrow) { viewport, layout ->
+            val lists = compose.onAllNodes(hasScrollToIndexAction())
+            val target = compose.onNodeWithText("暂停任务 20")
+            lists.assertCountEquals(1)
+            lists[0].performScrollToIndex(20)
+            compose.awaitStable(target)
+
+            viewport.set(wide)
+            layout.emulateSavedInstanceStateRestore()
+
+            lists.assertCountEquals(2)
+            target.assertIsDisplayed()
+            compose.onNodeWithText("完成记录 1").assertIsDisplayed()
+        }
+    }
+
+    @Test fun taskPaneLastScrolledRemainsVisibleWhenRecreatedInASingleColumn() {
+        val narrow = DpSize(760.dp, 1050.dp)
+        val wide = DpSize(1050.dp, 710.dp)
+        withDownloadAnchors(wide) { viewport, layout ->
+            val lists = compose.onAllNodes(hasScrollToIndexAction())
+            val target = compose.onNodeWithText("暂停任务 20")
+            val history = compose.onNodeWithText("完成记录 30")
+            lists.assertCountEquals(2)
+            lists[1].performScrollToIndex(30)
+            compose.awaitStable(history)
+            lists[0].performScrollToIndex(20)
+            // 在任务栏实际滑动，确保单列沿用最近操作的窗格。
+            lists[0].performTouchInput {
+                swipeUp(startY = centerY, endY = centerY - height * 0.04f, durationMillis = 600)
+            }
+            compose.awaitStable(target)
+            history.assertIsDisplayed()
+
+            viewport.set(narrow)
+            layout.emulateSavedInstanceStateRestore()
+
+            lists.assertCountEquals(1)
+            target.assertIsDisplayed()
+        }
+    }
+
+    private fun withDownloadAnchors(
+        initial: DpSize,
+        test: (AtomicReference<DpSize>, StateRestorationTester) -> Unit,
+    ) {
+        val records = DownloadCenter.records as MutableStateFlow<List<DownloadCenter.Record>>
+        val previous = records.value
+        val visible = mutableStateOf(true)
+        val viewport = AtomicReference(initial)
+        val layout = StateRestorationTester(compose)
+        try {
+            records.value = (1..42).map { record("anchor-task-$it", "暂停任务 $it", DownloadCenter.Status.Paused) } +
+                (1..64).map { record("anchor-done-$it", "完成记录 $it", DownloadCenter.Status.Done) }
+            // 改尺寸不触发旧组合更新，模拟旧窗口先保存，再在新窗口首次组合。
+            layout.setContent { if (visible.value) DownloadViewport(viewport.get()) }
+            test(viewport, layout)
+        } finally {
+            compose.runOnIdle {
+                visible.value = false
+                records.value = previous
+            }
+        }
+    }
+
+    @Composable
+    private fun DownloadViewport(size: DpSize) {
+        val host = LocalWindowInfo.current
+        val density = Density(minOf(host.containerSize.width / size.width.value, host.containerSize.height / size.height.value))
+        val window = remember(host, size, density) {
+            object : WindowInfo by host {
+                override val containerSize = with(density) { IntSize(size.width.roundToPx(), size.height.roundToPx()) }
+            }
+        }
+        CompositionLocalProvider(LocalWindowInfo provides window, LocalDensity provides density) {
+            Box(Modifier.size(size)) { MeloraTheme { DownloadsPage(onBack = {}) } }
         }
     }
 

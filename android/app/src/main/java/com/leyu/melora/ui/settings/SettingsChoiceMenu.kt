@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.settings
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -224,7 +226,13 @@ private fun AnchoredChoicePopup(
         }
     }
 
-    val scrimAlpha = if (glassBackdropSource(SettingsCardBg) != null) glassScrimAlpha(SettingsCardBg) else 0.32f
+    val eInk = MeloraAppearance.isEInk
+    val light = !MeloraAppearance.isDark && !eInk
+    val scrimAlpha = when {
+        eInk -> 0.25f
+        glassBackdropSource(SettingsCardBg) != null -> if (light) com.leyu.melora.ui.theme.LightSheetFrost.scrim.alpha else glassScrimAlpha(SettingsCardBg)
+        else -> 0.32f
+    }
     Popup(
         popupPositionProvider = position,
         onDismissRequest = onDismiss,
@@ -241,11 +249,16 @@ private fun AnchoredChoicePopup(
                 modifier = Modifier.widthIn(max = with(density) { (right - left).toDp() })
                     .heightIn(max = with(density) { maxHeight.toDp() })
                     .widthIn(min = 132.dp).width(IntrinsicSize.Max)
-                    .shadow(8.dp, shape, clip = false)
-                    .glassPanel(SettingsCardBg, shape, backdropScrim = Color.Black.copy(alpha = scrimAlpha))
+                    .then(if (eInk) Modifier.border(MeloraAppearance.cardBorder, shape) else Modifier.shadow(8.dp, shape, clip = false))
+                    .glassPanel(
+                        baseColor = if (light) com.leyu.melora.ui.theme.LightSheetFrost.base else SettingsCardBg,
+                        shape = shape,
+                        backdropScrim = Color.Black.copy(alpha = scrimAlpha),
+                        frostTint = if (light) com.leyu.melora.ui.theme.LightSheetFrost.tint else Color.Unspecified,
+                    )
                     .semantics { paneTitle = title },
                 shape = shape,
-                color = Color.Transparent,
+                color = if (eInk) Color.White else Color.Transparent,
                 contentColor = SettingsTextMain,
                 content = content,
             )

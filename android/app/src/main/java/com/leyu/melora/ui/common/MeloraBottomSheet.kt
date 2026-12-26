@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
@@ -98,6 +99,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -547,6 +549,54 @@ private fun sheetButtonTextStyle(primary: Boolean) = LocalTextStyle.current.copy
     lineHeight = 18.sp,
     fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
 )
+
+/** 破坏性或重要操作的统一底部确认抽屉；整页可滚，适配短窗口与大字号。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MeloraConfirmSheet(
+    title: String,
+    message: String,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    cancelText: String = "取消",
+    destructive: Boolean = true,
+) {
+    val palette = currentMeloraSheetPalette()
+    val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
+    val closeSheet = rememberSheetDismiss(sheetState)
+    MeloraBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.semantics { heading() },
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textMain,
+            )
+            Text(
+                text = message,
+                modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                color = palette.textSub,
+            )
+            MeloraSheetActionBar(
+                secondaryText = cancelText,
+                onSecondary = { closeSheet(onDismiss) },
+                primaryText = confirmText,
+                onPrimary = { closeSheet(onConfirm) },
+                minHeight = 48.dp,
+                stackWhenLabelsOverflow = true,
+                destructivePrimary = destructive,
+            )
+        }
+    }
+}
 
 /** 抽屉主/次胶囊按钮，统一亮暗色、毛玻璃与墨水屏语义配色。 */
 @Composable

@@ -705,12 +705,16 @@ internal fun LyricsViewport(
         val height = constraints.maxHeight
         val index = frame.focusIndex.coerceAtLeast(0)
         val focusedLine = lines.getOrNull(index)
-        // 只有长句或附带译文的当前行需要重新分行，交接时略微淡化，避免整段文字突然铺开。
+        // 只有长句或附带译文的当前行需要重新分行，与沉浸实际使用的平衡换行保持一致，在交接点柔和淡出淡入。
         val handoffDistance = kotlin.math.abs(2f * previewProgress - 1f)
         val reflows = morphing && focusedLine != null && handoffDistance < 0.4f && remember(focusedLine, width, baseStyle, measurer) {
             focusedLine.translation != null || focusedLine.romanization != null || measurer.measure(
                 focusedLine.text,
-                baseStyle.copy(fontSize = IMMERSIVE_LYRICS_FONT_SIZE_SP.sp, fontWeight = FontWeight.Bold),
+                baseStyle.copy(
+                    fontSize = IMMERSIVE_LYRICS_FONT_SIZE_SP.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineBreak = LineBreak.Heading,
+                ),
                 constraints = Constraints(maxWidth = width),
             ).lineCount > 1
         }
@@ -914,6 +918,14 @@ internal fun LyricsViewport(
                             },
                         )
                         val rowInterlude = interlude?.takeIf { it.anchorIndex == index }
+                        val miniOverflows = mini && width > 0 && remember(line.text, style, width, measurer) {
+                            measurer.measure(
+                                line.text,
+                                style,
+                                maxLines = 1,
+                                constraints = Constraints(maxWidth = Constraints.Infinity),
+                            ).size.width > width
+                        }
                         Column(Modifier.fillMaxWidth().then(
                             if (rowInterlude != null) Modifier.drawWithContent {
                                 drawContent()
@@ -951,10 +963,17 @@ internal fun LyricsViewport(
                                 .graphicsLayer {
                                     alpha = if (eInk) 1f else (if (line.isBackground) 0.78f else 1f) * depthAlpha.value
                                     if (distance != 0) alpha *= handoffDistance
-                                    else if (reflows) alpha *= 0.4f + 1.5f * handoffDistance
-                                    scaleX = scale.value * textScale
+                                    else if (reflows) alpha *= ((handoffDistance - 0.04f) / 0.36f).coerceIn(0f, 1f)
+                                    val appliedTextScale = if (mini && reflows) minOf(textScale, 1.10f) else textScale
+                                    scaleX = scale.value * appliedTextScale
                                     scaleY = scaleX
-                                    transformOrigin = TransformOrigin(if (mini) centerFraction.value * 0.5f else if (alignment == Alignment.CenterHorizontally) 0.5f else 0f, 0.5f)
+                                    val originX = when {
+                                        mini && miniOverflows -> 0f
+                                        mini -> centerFraction.value * 0.5f
+                                        alignment == Alignment.CenterHorizontally -> 0.5f
+                                        else -> 0f
+                                    }
+                                    transformOrigin = TransformOrigin(originX, 0.5f)
                                     val radiusPx = blurRadius.value * density.density
                                     renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && radiusPx > 0f)
                                         BlurEffect(radiusX = radiusPx, radiusY = radiusPx) else null

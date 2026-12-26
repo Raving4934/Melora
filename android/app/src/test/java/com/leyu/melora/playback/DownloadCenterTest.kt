@@ -7,6 +7,9 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -124,6 +127,54 @@ class DownloadCenterTest {
         assertSame(previous, DownloadCenter.records.value)
         assertEquals(saved, storage.readText())
         assertEquals(backup, storage.resolveSibling("${storage.name}.bak").readText())
+    }
+
+    @Test
+    fun artworkBatchUsesLatestTaskStateAndDoesNotReappearAfterReplacement() = withRestartableStorage { storage, _ ->
+        val first = OnlineSong(songJson(null).put("songmid", "artwork-first"))
+        val second = OnlineSong(songJson(null).put("songmid", "artwork-second"))
+        val removed = OnlineSong(songJson(null).put("songmid", "artwork-deleted"))
+        val replacement = OnlineSong(songJson(null).put("songmid", "artwork-replacement"))
+        val firstUrl = "https://example.test/first.jpg"
+        val secondUrl = "https://example.test/second.jpg"
+        val reusedId = "artwork-reused-task"
+        val artworkLock = DownloadCenter.javaClass.getDeclaredField("artworkLock").apply { isAccessible = true }
+            .get(DownloadCenter)!!
+        val (beforeArtwork, finishedBeforeArtwork) = synchronized(artworkLock) {
+            assertTrue(DownloadCenter.start(first, "正在下载"))
+            assertTrue(DownloadCenter.start(second, "正在下载"))
+            assertTrue(DownloadCenter.start(removed, "正在下载", id = reusedId))
+
+            DownloadCenter.updateArtwork(first.audioUid, first, firstUrl)
+            DownloadCenter.updateArtwork(second.audioUid, second, secondUrl)
+            DownloadCenter.updateArtwork(reusedId, removed, "https://example.test/deleted.jpg")
+            assertTrue(DownloadCenter.done(first.audioUid, "完成", fileName = "first.wav"))
+            assertTrue(DownloadCenter.paused(second.audioUid))
+            assertTrue(DownloadCenter.remove(reusedId))
+            assertTrue(DownloadCenter.start(replacement, "新任务", id = reusedId))
+            storage.readText() to requireNotNull(DownloadCenter.saved(first.audioUid))
+        }
+
+        val applied = runBlocking {
+            withTimeout(5_000) { DownloadCenter.records.first { records -> records.count { it.img != null } >= 2 } }
+        }.associateBy(DownloadCenter.Record::id)
+        val finished = applied.getValue(first.audioUid)
+        assertEquals(DownloadCenter.Status.Done, finished.status)
+        assertEquals("first.wav", finished.fileName)
+        assertEquals(firstUrl, finished.img)
+        val paused = applied.getValue(second.audioUid)
+        assertEquals(DownloadCenter.Status.Paused, paused.status)
+        assertEquals(secondUrl, paused.img)
+        assertEquals(replacement.audioUid, applied.getValue(reusedId).song?.audioUid)
+        assertNull(applied.getValue(reusedId).img)
+        assertEquals(beforeArtwork, storage.resolveSibling("${storage.name}.bak").readText())
+        assertTrue(storage.readText().contains(firstUrl))
+        assertTrue(storage.readText().contains(secondUrl))
+        assertFalse(storage.readText().contains("deleted.jpg"))
+
+        assertTrue(DownloadCenter.failed(first.audioUid, "文件暂时不可读", expectedSaved = finishedBeforeArtwork))
+        assertEquals(finished.copy(status = DownloadCenter.Status.Failed, percent = 0, detail = "文件暂时不可读"),
+            DownloadCenter.saved(first.audioUid)?.copy(updatedAt = finished.updatedAt))
     }
 
     @Test

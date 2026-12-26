@@ -90,11 +90,15 @@ object LocalTagReader {
     private var coverGeneration = 0L
     private var diskCovers: DiskCoverIndex? = null
     private var diskThumbnails: DiskCoverIndex? = null
+    // 首次盘点前也要记住近期命中。只留有限路径和时间，不读目录、不留图片字节。
+    private val unindexedCoverReads = object : LinkedHashMap<File, Long>(MAX_MEMORY_COVERS + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<File, Long>?) = size > MAX_MEMORY_COVERS
+    }
 
-    private class DiskCoverEntry(val sizeBytes: Long, var lastModified: Long)
+    private class DiskCoverEntry(val sizeBytes: Long, var lastUsedAt: Long)
 
-    private class DiskCoverIndex(val directory: File) {
-        var directoryModified = directory.lastModified()
+    private class DiskCoverIndex(val directory: File, lastReadAt: (File) -> Long) {
+        var directoryModified: Long? = directory.lastModified()
         val entries = LinkedHashMap<File, DiskCoverEntry>()
         var totalBytes = 0L
             private set
@@ -103,13 +107,15 @@ object LocalTagReader {
             directory.listFiles { _, name -> name.endsWith(".img") }?.forEach { file ->
                 try {
                     val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
-                    if (attrs.isRegularFile) put(file, attrs.size(), attrs.lastModifiedTime().toMillis())
+                    if (attrs.isRegularFile) {
+                        put(file, attrs.size(), maxOf(attrs.lastModifiedTime().toMillis(), lastReadAt(file)))
+                    }
                 } catch (_: IOException) { /* 跳过失效文件，保留目录与链接。 */ }
             }
         }
 
-        fun put(file: File, size: Long, modified: Long) {
-            totalBytes += size - (entries.put(file, DiskCoverEntry(size, modified))?.sizeBytes ?: 0L)
+        fun put(file: File, size: Long, lastUsedAt: Long) {
+            totalBytes += size - (entries.put(file, DiskCoverEntry(size, lastUsedAt))?.sizeBytes ?: 0L)
         }
 
         fun remove(file: File) {
@@ -252,14 +258,22 @@ object LocalTagReader {
         val dir = if (small) thumbnailDir(context) else coverDir(context)
         val file = File(dir, "$key.img")
         if (!file.isFile || file.length() == 0L) {
+            unindexedCoverReads.remove(file)
             if (!small) coverCache.remove(key)
             return null
         }
         val now = System.currentTimeMillis()
-        val index = if (small) diskThumbnails else diskCovers
+        val index = (if (small) diskThumbnails else diskCovers)?.takeIf { it.directory == dir }
         // 在内存中更新访问时间；同一文件至多每小时触碰一次磁盘时间戳。
         if (now - file.lastModified() >= 3_600_000L) file.setLastModified(now)
-        index?.entries?.get(file)?.lastModified = now
+        val entry = index?.entries?.get(file)
+        if (entry != null) {
+            entry.lastUsedAt = now
+        } else {
+            unindexedCoverReads[file] = now
+            // 外部新建的文件不在旧索引里，下一次写入或清理时统一重建。
+            index?.directoryModified = null
+        }
         if (small) return Uri.fromFile(file).toString()
         return coverCache.getOrPut(key) { Uri.fromFile(file).toString() }
     }
@@ -368,6 +382,7 @@ object LocalTagReader {
             coverCache.clear()
             diskCovers = null
             diskThumbnails = null
+            unindexedCoverReads.clear()
             missing.clear()
             var failure: Throwable? = null
             try {
@@ -401,10 +416,15 @@ object LocalTagReader {
     }
 
     private fun diskCoverIndexLocked(directory: File, small: Boolean): DiskCoverIndex {
-        val existing = if (small) diskThumbnails else diskCovers
+        val existing = (if (small) diskThumbnails else diskCovers)?.takeIf { it.directory == directory }
         // 系统清理缓存或切换目录时重新盘点。平时通过写入、删除增量维护。
-        return existing?.takeIf { it.directory == directory && it.directoryModified == directory.lastModified() }
-            ?: DiskCoverIndex(directory).also { if (small) diskThumbnails = it else diskCovers = it }
+        if (existing != null && existing.directoryModified == directory.lastModified()) return existing
+        return DiskCoverIndex(directory) { file ->
+            maxOf(existing?.entries?.get(file)?.lastUsedAt ?: 0L, unindexedCoverReads[file] ?: 0L)
+        }.also {
+            unindexedCoverReads.keys.removeAll { file -> file.parentFile == directory }
+            if (small) diskThumbnails = it else diskCovers = it
+        }
     }
 
     private fun writeCoverLocked(
@@ -442,11 +462,11 @@ object LocalTagReader {
         fun fits() = index.entries.size <= count && index.totalBytes <= maxBytes
         if (!fits()) {
             // 通常只需淘汰一张，避免大曲库每插入一张就重新排序整个索引。
-            val oldest = index.entries.minByOrNull { if (it.key == keep) Long.MAX_VALUE else it.value.lastModified }?.key
+            val oldest = index.entries.minByOrNull { if (it.key == keep) Long.MAX_VALUE else it.value.lastUsedAt }?.key
             if (oldest != null && oldest != keep) removeCoverLocked(index, oldest)
         }
         if (!fits()) {
-            for ((file, _) in index.entries.entries.sortedBy { it.value.lastModified }) {
+            for ((file, _) in index.entries.entries.sortedBy { it.value.lastUsedAt }) {
                 if (fits()) break
                 if (file != keep) removeCoverLocked(index, file)
             }

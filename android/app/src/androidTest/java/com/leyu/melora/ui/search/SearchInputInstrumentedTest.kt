@@ -366,7 +366,7 @@ class SearchInputInstrumentedTest {
                 bounds.right.roundToInt(), bounds.bottom.roundToInt())
             fun captureMenu(): Bitmap {
                 val result = CompletableFuture<PixelCopy.Result>()
-                val request = PixelCopy.Request.Builder.ofWindow(view).setSourceRect(region).build()
+                val request = PixelCopy.Request.Builder.ofWindow(view).setSourceRect(android.graphics.Rect(region)).build()
                 PixelCopy.request(request, Runnable::run) { result.complete(it) }
                 val copy = result.get(2, TimeUnit.SECONDS)
                 assertEquals(PixelCopy.SUCCESS, copy.status)

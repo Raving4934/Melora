@@ -79,6 +79,7 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.swipeUp
@@ -407,6 +408,46 @@ class LocalEmptyAndInputLayoutTest {
         assertEquals(bounds, header.getUnclippedBoundsInRoot())
         compose.runOnIdle { showSource.value = false }
         awaitWhite()
+    }
+
+    @OptIn(dev.chrisbanes.haze.ExperimentalHazeApi::class)
+    @SdkSuppress(minSdkVersion = 33)
+    @Test fun paddedListSamplesUnderTheHeaderAndReturnsToAStableBlankTop() {
+        compose.runOnIdle { MeloraSettings.componentBlurMode.value = ComponentBlurMode.Header }
+        compose.setContent {
+            MeloraTheme {
+                val list = rememberLazyListState()
+                ChromeScaffold(
+                    modifier = Modifier.requiredSize(240.dp, 300.dp),
+                    containerColor = Color.White, headerColor = Color.White,
+                    topBar = { Box(Modifier.fillMaxWidth().height(100.dp).testTag("header")) },
+                ) {
+                    LazyColumn(
+                        state = list, modifier = Modifier.fillMaxSize().testTag("padded-list"),
+                        contentPadding = chromeContentPadding(PaddingValues(top = 6.dp)),
+                    ) {
+                        items(20) { Box(Modifier.fillMaxWidth().height(72.dp).background(Color.Red)) }
+                    }
+                }
+            }
+        }
+        val header = compose.onNodeWithTag("header")
+        val list = compose.onNodeWithTag("padded-list")
+        val bounds = header.getUnclippedBoundsInRoot()
+        fun checkHeader(scrolled: Boolean) {
+            val tinted = scrolled && componentBlurSupported && HazeBlurDefaults.isBlurEnabledByDefault()
+            compose.waitUntil(5_000) {
+                val pixels = header.captureToImage().toPixelMap()
+                val color = pixels[pixels.width / 2, pixels.height * 3 / 5]
+                if (tinted) color.red > color.blue + 0.15f else color.blue > 0.95f
+            }
+            assertEquals(bounds, header.getUnclippedBoundsInRoot())
+        }
+        checkHeader(false)
+        list.performScrollToIndex(4)
+        checkHeader(true)
+        list.performScrollToIndex(0)
+        checkHeader(false)
     }
 
     @OptIn(dev.chrisbanes.haze.ExperimentalHazeApi::class)
@@ -779,13 +820,11 @@ class LocalEmptyAndInputLayoutTest {
             val y = headerBounds.top.value + (headerBounds.bottom.value - headerBounds.top.value) * 0.25f
             val start = if (rtl) headerBounds.right.value else headerBounds.left.value
             val outward = if (rtl) 1f else -1f
-            fun pixel(image: PixelMap, rootX: Float): Color {
-                val x = ((rootX - fixtureBounds.left.value) * image.width /
-                    (fixtureBounds.right.value - fixtureBounds.left.value)).roundToInt().coerceIn(0, image.width - 1)
-                val py = ((y - fixtureBounds.top.value) * image.height /
-                    (fixtureBounds.bottom.value - fixtureBounds.top.value)).roundToInt().coerceIn(0, image.height - 1)
-                return image[x, py]
-            }
+            fun column(image: PixelMap, rootX: Float) = ((rootX - fixtureBounds.left.value) * image.width /
+                (fixtureBounds.right.value - fixtureBounds.left.value)).toInt().coerceIn(0, image.width - 1)
+            fun row(image: PixelMap) = ((y - fixtureBounds.top.value) * image.height /
+                (fixtureBounds.bottom.value - fixtureBounds.top.value)).toInt().coerceIn(0, image.height - 1)
+            fun pixel(image: PixelMap, rootX: Float): Color = image[column(image, rootX), row(image)]
             fun colorDistance(first: Color, second: Color) = maxOf(
                 abs(first.red - second.red), abs(first.green - second.green), abs(first.blue - second.blue),
             )
@@ -796,21 +835,37 @@ class LocalEmptyAndInputLayoutTest {
                 inside.red > inside.green + 0.08f && inside.blue > inside.green + 0.08f
             }
             val image = checkNotNull(latest)
-            val outerEdge = pixel(image, start + outward * 7.5f)
-            val gutter = pixel(image, start + outward * 4f)
-            val beforeBoundary = pixel(image, start + outward)
+            val side = if (rtl) "RTL" else "LTR"
+            val outside = listOf(7.5f, 6f, 4f, 2f, 1f).map { pixel(image, start + outward * it) }
+            val distances = outside.map { colorDistance(it, canvas) }
             val afterBoundary = pixel(image, start - outward)
             val inside = pixel(image, start - outward * 16f)
-            assertTrue("${if (rtl) "RTL" else "LTR"}: 最外沿保持画布色", colorDistance(outerEdge, canvas) < 0.10f)
+            assertTrue("$side: 最外沿保持画布色，samples=$outside", distances.first() < 0.10f)
+            val channelTolerance = 2f / 255f
             assertTrue(
-                "${if (rtl) "RTL" else "LTR"}: 原 pane 外的8dp应含真实模糊色而非白色覆盖，pixel=$gutter",
-                colorDistance(gutter, canvas) > 0.04f && colorDistance(gutter, Color.White) > 0.12f &&
-                    gutter.red > gutter.green + 0.03f && gutter.blue > gutter.green + 0.03f &&
-                    colorDistance(gutter, canvas) < colorDistance(inside, canvas),
+                "$side: 外绘应从画布色逐渐过渡到模糊色，samples=$outside",
+                distances.zipWithNext().all { (from, to) -> to + channelTolerance >= from } &&
+                    distances[2] > distances.first() + channelTolerance &&
+                    distances.last() > distances[2] + channelTolerance,
             )
             assertTrue(
-                "${if (rtl) "RTL" else "LTR"}: 外绘跨原 pane 边界不能突变: $beforeBoundary / $afterBoundary; gutter=$gutter, inside=$inside",
-                colorDistance(beforeBoundary, afterBoundary) < 0.15f,
+                "$side: 边界外侧应有真实模糊色，samples=$outside",
+                outside.takeLast(2).all {
+                    val distance = colorDistance(it, canvas)
+                    distance > 0.04f && distance < colorDistance(inside, canvas) &&
+                        it.red > it.green + 0.03f && it.blue > it.green + 0.03f
+                },
+            )
+            val edge = column(image, start + outward * 8f)
+            val inner = column(image, start - outward)
+            val yPixel = row(image)
+            assertTrue(
+                "$side: 外绘到 pane 内侧之间不能出现白边",
+                (minOf(edge, inner)..maxOf(edge, inner)).all { colorDistance(image[it, yPixel], Color.White) > 0.12f },
+            )
+            assertTrue(
+                "$side: 外绘跨原 pane 边界不能突变，外侧=${outside.last()}，内侧=$afterBoundary",
+                colorDistance(outside.last(), afterBoundary) < 0.15f,
             )
         }
     }

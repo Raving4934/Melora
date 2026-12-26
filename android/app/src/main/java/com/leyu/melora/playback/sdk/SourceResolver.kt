@@ -984,7 +984,7 @@ object SourceResolver {
         if (advertised != null && advertised !in excludedUrls) return advertised
         val query = if (advertised == null) base else OnlineSong(JSONObject(base.raw.toString()).apply { remove("img") })
 
-        fun String?.available(): String? = this?.takeIf { it !in excludedUrls && it.isRemoteCover() }
+        fun String?.available(): String? = this?.takeIf { it !in excludedUrls && supportsCoverRefresh(it) }
 
         OnlineRepository.pic(context, query.source, query, timeoutMs = 8_000, background = true).available()?.let { return it }
         val scripts = LxScriptPool.scriptsFor(context, query.source, "pic", ScriptScope.ENABLED)

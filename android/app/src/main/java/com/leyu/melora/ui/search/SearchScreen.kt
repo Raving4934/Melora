@@ -3,6 +3,8 @@ package com.leyu.melora.ui.search
 import com.leyu.melora.ui.common.submitLibraryWrite
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
+import com.leyu.melora.ui.common.findPlaylistDetail
+import com.leyu.melora.ui.common.playlistDetailSaver
 import com.leyu.melora.ui.common.rememberFastScrollToTop
 
 import androidx.compose.foundation.background
@@ -45,6 +47,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -119,7 +122,10 @@ fun SearchScreen(
         mutableStateOf(OnlineCache.peek<List<OnlinePlaylist>>(hotPlaylistKey).orEmpty())
     }
     var hotPlaylistsLoading by remember(hotPlaylistKey) { mutableStateOf(hotPlaylists.isEmpty()) }
-    var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { target ->
+        if (target.isBookAlbum) recommendBooks.findPlaylistDetail(target)
+        else recommendPlaylists.findPlaylistDetail(target) ?: hotPlaylists.findPlaylistDetail(target)
+    }) { mutableStateOf<OnlinePlaylist?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
 
     val searching = submitted.isNotBlank()
@@ -156,7 +162,7 @@ fun SearchScreen(
             request = null
         } catch (failure: Exception) {
             ensureActive()
-            if (request === current) request = current.copy(error = failure.message ?: "搜索失败，请稍后重试")
+            if (request === current) request = current.copy(error = failure.catalogMessage("搜索失败，请稍后重试"))
         }
     }
 
@@ -268,8 +274,11 @@ fun SearchScreen(
         modifier = modifier.fillMaxSize(),
         contentKey = { playlist -> "${playlist.source}_${playlist.id}_${playlist.isBookAlbum}" },
         detail = { playlist ->
+            val selected = remember(visibleResults.playlists, playlist) {
+                visibleResults.playlists.findPlaylistDetail(playlist) ?: playlist
+            }
             PlaylistDetailContent(
-                playlist = playlist,
+                playlist = selected,
                 onBack = { openedPlaylist = null },
                 modifier = Modifier.fillMaxSize(),
             )

@@ -36,6 +36,7 @@ import com.leyu.melora.ui.common.MeloraBottomSheet
 import com.leyu.melora.ui.common.MeloraSheetHandle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.sourceAliasDisplay
+import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,112 +73,117 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
     }
     val canWrite = local?.tagExtension() != null &&
         current?.let { it.uid == audioUid && it.lines.isNotEmpty() } == true
-    MeloraBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.sheetBackground,
-        dragHandle = { MeloraSheetHandle(color = colors.textSecondary.copy(alpha = 0.35f), width = 32.dp) },
-    ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp)
-            .testTag("lyrics-source-sheet"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("歌词来源", color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                TextButton(enabled = !loading && !choosing,
-                    onClick = { scope.launch { findCandidate(true); PlaybackController.refreshLyrics(audioUid) } },
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.textPrimary, disabledContentColor = colors.textSecondary),
-                    contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.width(100.dp).heightIn(min = 48.dp).testTag("lyrics-source-search")) {
-                    Icon(DuotoneIcons.Reload, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("重新查找", fontSize = 13.sp)
-                }
-            }
-            LyricsCandidateSummary(track, candidate, loading)
-            if (localFile != null) {
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.cardSurface)
-                    .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(16.dp)) else Modifier)
-                    .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-                    LyricSourceMode.entries.forEach { option ->
-                        val enabled = preferenceReady && !choosing && when (option) {
-                            LyricSourceMode.Auto -> true
-                            LyricSourceMode.Embedded -> embedded != null
-                            LyricSourceMode.Matched -> !loading && candidate?.lines?.any { it.words.isNotEmpty() } == true
-                        }
-                        val isSelected = preferenceReady && mode == option && (option != LyricSourceMode.Matched ||
-                            (candidate != null && candidate?.lines == current?.lines && candidate?.source == current?.source))
-                        Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) colors.textPrimary else Color.Transparent)
-                            .selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton) {
-                                val selected = candidate
-                                choosing = true
-                                scope.launch {
-                                    try {
-                                        val saved = recoverableOrNull {
-                                            LyricRepository.chooseSource(context, audioUid, option, selected)
-                                            true
-                                        } == true
-                                        if (saved) {
-                                            mode = option
-                                            PlaybackController.refreshLyrics(audioUid)
-                                        } else PlaybackController.postMessage(context, "无法保存歌词选择，请重试")
-                                    } finally { choosing = false }
-                                }
-                            }.testTag("lyrics-source-${option.storageValue}").padding(horizontal = 4.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center) {
-                            Text(when (option) {
-                                LyricSourceMode.Auto -> "自动"
-                                LyricSourceMode.Embedded -> "内嵌"
-                                LyricSourceMode.Matched -> "匹配逐字"
-                            }, color = if (isSelected) colors.sheetBackground else colors.textPrimary.copy(alpha = if (enabled) 1f else 0.4f),
-                                fontSize = 13.sp, fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal)
-                        }
+    WithMeloraSheetTheme(darkTheme = colors.isDark) {
+        MeloraBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.sheetBackground,
+            dragHandle = { MeloraSheetHandle(color = colors.textSecondary.copy(alpha = 0.35f), width = 32.dp) },
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp)
+                .testTag("lyrics-source-sheet"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("歌词来源", color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    TextButton(enabled = !loading && !choosing,
+                        onClick = { scope.launch { findCandidate(true); PlaybackController.refreshLyrics(audioUid) } },
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.textPrimary, disabledContentColor = colors.textSecondary),
+                        contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.width(100.dp).heightIn(min = 48.dp).testTag("lyrics-source-search")) {
+                        Icon(DuotoneIcons.Reload, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重新查找", fontSize = 13.sp)
                     }
                 }
-                Text(when {
-                    localFile.cue != null -> "CUE 分轨共用音频文件，无法单独写入歌词。"
-                    local == null -> "将当前文件加入本地曲库后即可写入歌词。"
-                    local.tagExtension() == null -> "支持 MP3、FLAC、M4A/MP4、Ogg、APE、WAV、WMA 和 DSF。"
-                    !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
-                    mode == LyricSourceMode.Auto -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
-                    mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"
-                    else -> "重查不会替换已固定的歌词，点选「匹配逐字」可更新。"
-                }, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, minLines = 2, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-                FilledTonalButton(enabled = canWrite && !writing, onClick = { confirmWrite = true },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lyrics-source-write")
-                        .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(14.dp)) else Modifier),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.cardSurface, contentColor = colors.textPrimary,
-                        disabledContainerColor = colors.cardSurface, disabledContentColor = colors.textPrimary.copy(alpha = 0.4f))) {
-                    Text("写入当前歌词", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                LyricsCandidateSummary(track, candidate, loading)
+                if (localFile != null) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.cardSurface)
+                        .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(16.dp)) else Modifier)
+                        .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+                        LyricSourceMode.entries.forEach { option ->
+                            val enabled = preferenceReady && !choosing && when (option) {
+                                LyricSourceMode.Auto -> true
+                                LyricSourceMode.Embedded -> embedded != null
+                                LyricSourceMode.Matched -> !loading && candidate?.lines?.any { it.words.isNotEmpty() } == true
+                            }
+                            val isSelected = preferenceReady && mode == option && (option != LyricSourceMode.Matched ||
+                                (candidate != null && candidate?.lines == current?.lines && candidate?.source == current?.source))
+                            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (isSelected) colors.textPrimary else Color.Transparent)
+                                .selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton) {
+                                    val selected = candidate
+                                    choosing = true
+                                    scope.launch {
+                                        try {
+                                            val saved = recoverableOrNull {
+                                                LyricRepository.chooseSource(context, audioUid, option, selected)
+                                                true
+                                            } == true
+                                            if (saved) {
+                                                mode = option
+                                                PlaybackController.refreshLyrics(audioUid)
+                                            } else PlaybackController.postMessage(context, "无法保存歌词选择，请重试")
+                                        } finally { choosing = false }
+                                    }
+                                }.testTag("lyrics-source-${option.storageValue}").padding(horizontal = 4.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center) {
+                                Text(when (option) {
+                                    LyricSourceMode.Auto -> "自动"
+                                    LyricSourceMode.Embedded -> "内嵌"
+                                    LyricSourceMode.Matched -> "匹配逐字"
+                                }, color = if (isSelected) colors.sheetBackground else colors.textPrimary.copy(alpha = if (enabled) 1f else 0.4f),
+                                    fontSize = 13.sp, fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal)
+                            }
+                        }
+                    }
+                    Text(when {
+                        localFile.cue != null -> "CUE 分轨共用音频文件，无法单独写入歌词。"
+                        local == null -> "将当前文件加入本地曲库后即可写入歌词。"
+                        local.tagExtension() == null -> "支持 MP3、FLAC、M4A/MP4、Ogg、APE、WAV、WMA 和 DSF。"
+                        !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
+                        mode == LyricSourceMode.Auto -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
+                        mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"
+                        else -> "重查不会替换已固定的歌词，点选「匹配逐字」可更新。"
+                    }, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, minLines = 2, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                    FilledTonalButton(enabled = canWrite && !writing, onClick = { confirmWrite = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lyrics-source-write")
+                            .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(14.dp)) else Modifier),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = colors.cardSurface, contentColor = colors.textPrimary,
+                            disabledContainerColor = colors.cardSurface, disabledContentColor = colors.textPrimary.copy(alpha = 0.4f))) {
+                        Text("写入当前歌词", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
+            if (confirmWrite) MeloraAlertDialog(
+                onDismissRequest = { confirmWrite = false }, containerColor = colors.sheetBackground,
+                shape = RoundedCornerShape(22.dp),
+                title = { Text("写入歌词？", color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+                text = { Text("只更新歌词，保留其它标签。普通歌词作为兼容底稿，同时保存完整逐字数据（若有）。\n\n为避免影响播放，当前文件会在切歌或清空播放队列后写入，系统可能再请求授权。",
+                    color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmWrite = false
+                        val lyric = current?.takeIf { it.uid == audioUid } ?: return@TextButton
+                        val active = PlaybackController.state.value
+                        if (active.current?.audioUid != audioUid || active.localPlaybackFile?.uri != localFile?.uri) return@TextButton
+                        scope.launch {
+                            writing = true
+                            try {
+                                val message = recoverableOrNull {
+                                    withContext(Dispatchers.IO) { LocalTagFiller.requestLyricWrite(context, track, lyric, local) }
+                                } ?: "无法排队写入歌词，请重试"
+                                PlaybackController.postMessage(context, message)
+                            } finally { writing = false }
+                        }
+                    }, modifier = Modifier.testTag("lyrics-source-confirm-write")) {
+                        Text("确认写入", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = { TextButton(onClick = { confirmWrite = false }) { Text("取消", color = colors.textSecondary) } },
+            )
         }
     }
-    if (confirmWrite) MeloraAlertDialog(
-        onDismissRequest = { confirmWrite = false }, containerColor = colors.sheetBackground,
-        title = { Text("写入歌词？", color = colors.textPrimary) },
-        text = { Text("只更新歌词，保留其它标签。普通歌词作为兼容底稿，同时保存完整逐字数据（若有）。\n\n为避免影响播放，当前文件会在切歌或清空播放队列后写入，系统可能再请求授权。",
-            color = colors.textSecondary) },
-        confirmButton = {
-            TextButton(onClick = {
-                confirmWrite = false
-                val lyric = current?.takeIf { it.uid == audioUid } ?: return@TextButton
-                val active = PlaybackController.state.value
-                if (active.current?.audioUid != audioUid || active.localPlaybackFile?.uri != localFile?.uri) return@TextButton
-                scope.launch {
-                    writing = true
-                    try {
-                        val message = recoverableOrNull {
-                            withContext(Dispatchers.IO) { LocalTagFiller.requestLyricWrite(context, track, lyric, local) }
-                        } ?: "无法排队写入歌词，请重试"
-                        PlaybackController.postMessage(context, message)
-                    } finally { writing = false }
-                }
-            }, modifier = Modifier.testTag("lyrics-source-confirm-write")) { Text("确认写入", color = colors.textPrimary) }
-        },
-        dismissButton = { TextButton(onClick = { confirmWrite = false }) { Text("取消", color = colors.textSecondary) } },
-    )
 }
 
 /** 固定两行歌曲信息和一行状态，不展示歌词首行，加载完成也不推挤下方控件。 */

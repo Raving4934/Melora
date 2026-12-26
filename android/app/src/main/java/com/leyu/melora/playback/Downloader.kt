@@ -834,7 +834,7 @@ object Downloader {
                 }
                 check(deleted) { "删除失败，请检查文件或目录权限" }
                 // 旧格式没有URI时，仅在当前记录仍是同一快照时清理；新记录严格按URI绑定。
-                val recordSaved = if (record.savedUri != null || DownloadCenter.saved(record.id) == record) {
+                val recordSaved = if (record.savedUri != null || DownloadCenter.saved(record.id)?.sameDownloadStateAs(record) == true) {
                     DownloadCenter.clearSaved(record.id, "本地文件已删除", expectedUri = record.savedUri)
                 } else true
                 PlaybackController.onLocalFilesDeleted(context, emptySet(), setOf(uri.toString())).join()
@@ -901,7 +901,7 @@ object Downloader {
 
     private suspend fun fetchCover(context: Context, recordId: String, song: OnlineSong): ByteArray? {
         val url = CoverLoader.resolve(context, song) ?: return null
-        DownloadCenter.updateArtwork(recordId, url)
+        DownloadCenter.updateArtwork(recordId, song, url)
         return CoverLoader.fetchBytes(context, url, client)
     }
 

@@ -3,9 +3,19 @@ package com.leyu.melora.playback.sdk
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CoverKindTest {
+    @Test fun onlyNetworkImagesScheduleRevalidation() {
+        assertTrue(supportsCoverRefresh("https://example.org/album"))
+        assertTrue(supportsCoverRefresh("http://example.org/book"))
+        for (uri in listOf("file:///album.jpg", "content://media/1", "android.resource://app/1", "")) {
+            assertFalse(supportsCoverRefresh(uri))
+        }
+    }
+
     @Test fun booksAndSongsShareLongExpiryWhileDirectoriesCanChangeSooner() {
         assertEquals(TimeUnit.DAYS.toMillis(90), CoverKind.Song.ttlMs)
         assertEquals(TimeUnit.DAYS.toMillis(90), CoverKind.Book.ttlMs)

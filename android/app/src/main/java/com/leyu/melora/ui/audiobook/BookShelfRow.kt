@@ -32,25 +32,31 @@ internal fun BookShelfRow(
     onOpen: (OnlinePlaylist) -> Unit,
     shelfTitle: String? = null,
 ) {
+    val skeleton = rememberCoverSkeleton(shelfTitle, books == null)
     CatalogShelfRow(
-        entries = books,
+        entries = if (skeleton) null else books,
         columns = columns,
         modifier = if (shelfTitle == null) Modifier else Modifier.testTag("book-row-$shelfTitle"),
         gutter = if (shelfTitle == null) 0.dp else ShelfGutter,
-    ) { book, cell -> BookShelfCard(book, cell, onOpen) }
+    ) { book, cell -> BookShelfCard(book, cell, skeleton, onOpen) }
 }
 
 @Composable
 private fun BookShelfCard(
     book: OnlinePlaylist?,
     modifier: Modifier,
+    skeleton: Boolean,
     onOpen: (OnlinePlaylist) -> Unit,
 ) {
     // 书名和封面各自占位，列表数据、封面加载和横滑都不改变整行高度。
     val action = if (book == null) Modifier else Modifier.pageLink { onOpen(book) }
     Column(modifier.then(action), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         val cover = Modifier.fillMaxWidth().aspectRatio(1f)
-        if (book == null) CoverSkeleton(cover) else ShelfCover(book, cover)
+        when {
+            book != null -> ShelfCover(book, cover)
+            skeleton -> CoverSkeleton(cover)
+            else -> Spacer(cover.background(MeloraAppearance.card, BookCoverShape))
+        }
         Text(
             book?.name.orEmpty(),
             modifier = Modifier.fillMaxWidth(),

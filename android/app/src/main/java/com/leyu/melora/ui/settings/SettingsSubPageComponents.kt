@@ -1,6 +1,8 @@
 package com.leyu.melora.ui.settings
 
 import com.leyu.melora.ui.common.DuotoneIcons
+import com.leyu.melora.ui.common.MeloraConfirmSheet
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -637,19 +639,28 @@ internal fun OtherSettingsSubPage(split: Boolean) {
             }
     }
 
-    fun clearCache(label: String, action: suspend () -> Unit) {
+    fun clearCache(target: CacheClearTarget) {
+        val label = target.label
         if (cacheBusy) return
         cacheBusy = true
         cacheError = null
         scope.launch {
             try {
                 runCatchingCancellable {
-                    action()
+                    when (target) {
+                        CacheClearTarget.All -> CacheManager.clearAll(context)
+                        CacheClearTarget.Audio -> CacheManager.clearAudio(context)
+                        CacheClearTarget.Images -> CacheManager.clearImages(context)
+                        CacheClearTarget.Lyrics -> CacheManager.clearLyrics(context)
+                    }
                     CacheManager.stats(context)
                 }.onSuccess {
                     cacheStats = it
-                    PlaybackController.postMessage(context, if (label == "所有缓存")
-                        "已清理可释放缓存，进行中的下载不受影响" else "${label}清理完成")
+                    PlaybackController.postMessage(context, when (target) {
+                        CacheClearTarget.All -> "已清理可释放缓存"
+                        CacheClearTarget.Audio -> "已清理可释放的音频缓存"
+                        else -> "${label}清理完成"
+                    })
                 }.onFailure {
                     val message = "清理${label}失败：${it.message ?: it.javaClass.simpleName}"
                     cacheError = message
@@ -668,6 +679,8 @@ internal fun OtherSettingsSubPage(split: Boolean) {
             cacheBusy = false
         }
     }
+
+    var pendingCacheClear by rememberSaveable { mutableStateOf<CacheClearTarget?>(null) }
 
     SettingsForm(split) {
         section("显示适配")
@@ -723,7 +736,7 @@ internal fun OtherSettingsSubPage(split: Boolean) {
                     }
                     val canClearAll = cacheStats.totalBytes > 0L
                     Surface(
-                        onClick = { clearCache("所有缓存") { CacheManager.clearAll(context) } },
+                        onClick = { pendingCacheClear = CacheClearTarget.All },
                         shape = RoundedCornerShape(10.dp),
                         color = if (canClearAll) MeloraAppearance.tintRed else MeloraAppearance.softFill,
                         enabled = canClearAll && !cacheBusy,
@@ -745,7 +758,7 @@ internal fun OtherSettingsSubPage(split: Boolean) {
                     label = "音频缓存",
                     sizeText = formatCacheBytes(cacheStats.audioBytes),
                     enabled = cacheStats.audioBytes > 0L && !cacheBusy,
-                    onClear = { clearCache("音频缓存") { CacheManager.clearAudio(context) } },
+                    onClear = { pendingCacheClear = CacheClearTarget.Audio },
                 )
 
                 SettingsDivider(Modifier.padding(horizontal = 4.dp))
@@ -755,7 +768,7 @@ internal fun OtherSettingsSubPage(split: Boolean) {
                     label = "封面缓存",
                     sizeText = formatCacheBytes(cacheStats.imageBytes),
                     enabled = cacheStats.imageBytes > 0L && !cacheBusy,
-                    onClear = { clearCache("封面缓存") { CacheManager.clearImages(context) } },
+                    onClear = { pendingCacheClear = CacheClearTarget.Images },
                 )
 
                 SettingsDivider(Modifier.padding(horizontal = 4.dp))
@@ -765,10 +778,35 @@ internal fun OtherSettingsSubPage(split: Boolean) {
                     label = "歌词缓存",
                     sizeText = formatCacheBytes(cacheStats.lyricBytes),
                     enabled = cacheStats.lyricBytes > 0L && !cacheBusy,
-                    onClear = { clearCache("歌词缓存") { CacheManager.clearLyrics(context) } },
+                    onClear = { pendingCacheClear = CacheClearTarget.Lyrics },
                 )
             }
         }
 
+    }
+
+    pendingCacheClear?.let { target ->
+        val all = target == CacheClearTarget.All
+        MeloraConfirmSheet(
+            title = if (all) "清空所有缓存" else "清除${target.label}",
+            message = target.message(cacheStats),
+            confirmText = if (all) "全部清空" else "清除",
+            onDismiss = { pendingCacheClear = null },
+            onConfirm = {
+                pendingCacheClear = null
+                clearCache(target)
+            },
+        )
+    }
+}
+
+private enum class CacheClearTarget(val label: String) {
+    All("所有缓存"), Audio("音频缓存"), Images("封面缓存"), Lyrics("歌词缓存");
+
+    fun message(stats: CacheStats): String = when (this) {
+        All -> "当前缓存约 ${stats.display()}。将清理音频、封面、歌词及页面缓存，保留正在使用的音频、下载和歌单记录。"
+        Audio -> "当前音频缓存约 ${formatCacheBytes(stats.audioBytes)}。正在播放或下载的音频会保留，其他音频下次播放时重新加载。"
+        Images -> "将清除约 ${formatCacheBytes(stats.imageBytes)} 的封面缓存，下次浏览时重新加载。"
+        Lyrics -> "将清除约 ${formatCacheBytes(stats.lyricBytes)} 的歌词缓存，下次播放时重新获取。"
     }
 }

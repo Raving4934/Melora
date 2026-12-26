@@ -106,6 +106,7 @@ internal suspend fun searchResultPage(
     onUpdate: ((SearchResults) -> Unit)? = null,
     sourcePages: Map<String, Int>? = null,
     keepSongVersions: Boolean = false,
+    loadPlaylistPage: suspend (Context, String, String, Int) -> PlaylistPage = ::fetchPlaylistSearchPage,
 ): SearchResults {
     val sources = if (category == SearchCategory.Audiobook) listOf(PlatformSource.Kuwo.id) else platform.searchSources
     val requested = sourcePages ?: sources.associateWith { page }
@@ -135,7 +136,7 @@ internal suspend fun searchResultPage(
         )
     }
 
-    searchSourcePages(context, category, keyword, requested, previewSongs = onUpdate != null)
+    searchSourcePages(context, category, keyword, requested, previewSongs = onUpdate != null, loadPlaylistPage = loadPlaylistPage)
         .collect { (source, result, preview) ->
             result.onSuccess { response ->
                 if (!preview) {
@@ -149,10 +150,13 @@ internal suspend fun searchResultPage(
 }
 
 /** 输入联想与正式搜索共用目录首页；继续翻页时直接读取音源。 */
+private fun catalogFirstPageKey(catalog: String, keyword: String): String =
+    "search:$catalog:${keyword.trim().lowercase(Locale.ROOT)}:1"
+
 private suspend fun <T : Any> cachedCatalogPage(
     catalog: String, keyword: String, page: Int, load: suspend () -> T,
 ): T = if (page == 1) OnlineCache.refresh(
-    "search:$catalog:${keyword.trim().lowercase(Locale.ROOT)}:1", SEARCH_PREVIEW_TTL_MS,
+    catalogFirstPageKey(catalog, keyword), SEARCH_PREVIEW_TTL_MS,
     cancelWhenUnobserved = true, load = load,
 ) else load()
 
@@ -208,12 +212,17 @@ private fun SongPage.toSearchPage(cursor: Int) = SearchResults(
     hasMore = copy(page = cursor).hasMore(loadedCount = (cursor - 1) * pageSize + rawCount),
 )
 
+private suspend fun fetchPlaylistSearchPage(
+    context: Context, source: String, keyword: String, page: Int,
+): PlaylistPage = OnlineRepository.songlistSearch(context, source, keyword, page)
+
 private fun searchSourcePages(
     context: Context,
     category: SearchCategory,
     keyword: String,
     requested: Map<String, Int>,
     previewSongs: Boolean = false,
+    loadPlaylistPage: suspend (Context, String, String, Int) -> PlaylistPage = ::fetchPlaylistSearchPage,
 ) = channelFlow {
     for ((source, cursor) in requested) launch {
         if (category == SearchCategory.Song && previewSongs) {
@@ -226,10 +235,14 @@ private fun searchSourcePages(
                 SearchCategory.Song -> cachedSongSearch(
                     context, source, keyword, cursor, timeoutMs = if (previewSongs) 6_000L else 25_000L,
                 ).toSearchPage(cursor)
-                SearchCategory.Playlist -> cachedCatalogPage("playlists:$source", keyword, cursor) {
-                    OnlineRepository.songlistSearch(context, source, keyword, cursor)
-                }.let { page ->
-                    SearchResults(cursor, playlists = page.list, hasMore = page.hasMoreSearchResults(cursor))
+                SearchCategory.Playlist -> {
+                    val catalog = "playlists:$source"
+                    val page = cachedCatalogPage(catalog, keyword, cursor) { loadPlaylistPage(context, source, keyword, cursor) }
+                    // 部分音源只在首页返回总量。后续未返回时，沿用同源同关键词的总量。
+                    val firstTotal = if (cursor > 1 && page.total <= 0) {
+                        OnlineCache.peek<PlaylistPage>(catalogFirstPageKey(catalog, keyword))?.total ?: 0
+                    } else 0
+                    SearchResults(cursor, playlists = page.list, hasMore = page.hasMoreSearchResults(cursor, firstTotal))
                 }
                 SearchCategory.Audiobook -> cachedCatalogPage("books:kw", keyword, cursor) {
                     KwBookApi.search(keyword, cursor)
@@ -240,5 +253,9 @@ private fun searchSourcePages(
     }
 }
 
-internal fun PlaylistPage.hasMoreSearchResults(requestedPage: Int): Boolean =
-    list.isNotEmpty() && (total <= 0 || requestedPage.toLong() * PLAYLIST_SEARCH_PAGE_SIZE < total)
+internal fun PlaylistPage.hasMoreSearchResults(requestedPage: Int, firstTotal: Int = 0): Boolean {
+    if (rawCount <= 0 || hasMore == false || requestedPage !in 1 until Int.MAX_VALUE) return false
+    val knownTotal = total.takeIf { it > 0 } ?: firstTotal
+    val limit = pageSize.takeIf { it > 0 } ?: PLAYLIST_SEARCH_PAGE_SIZE
+    return knownTotal <= 0 || requestedPage.toLong() * limit < knownTotal
+}

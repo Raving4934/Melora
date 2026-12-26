@@ -797,12 +797,15 @@ export default {
     return httpFetch(`http://msearchretry.kugou.com/api/v3/search/special?keyword=${encodeURIComponent(text)}&page=${page}&pagesize=${limit}&showtype=10&filter=0&version=7910&sver=2`)
       .then(({ body }) => {
         if (body.errcode != 0) throw new Error('filed')
-        // console.log(body.data.info)
         return {
           list: body.data.info.map(item => {
+            const specialId = item?.specialid
+            if (typeof specialId !== 'string' && typeof specialId !== 'number') return null
+            const id = String(specialId).trim()
+            if (!id) return null
             return {
               play_count: formatPlayCount(item.playcount),
-              id: 'id_' + item.specialid,
+              id: 'id_' + id,
               author: item.nickname,
               name: item.specialname,
               time: dateFormat(item.publishtime, 'Y-M-D'),

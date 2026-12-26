@@ -40,11 +40,16 @@ internal suspend fun searchBookChapters(
         totalPages = totalPages,
         complete = complete,
     ))
-    pages.toSortedMap().forEach { (page, data) -> collect(page, data) }
+    for ((page, data) in pages.toSortedMap()) {
+        collect(page, data)
+        if (!data.hasMore) break
+    }
     currentCoroutineContext().ensureActive()
     publish()
     scanBookChapterPages(load, pages) {
         collect(it.page, it)
+        // 新读取的末页可能早于缓存中的末页，以本轮目录为准。
+        if (!it.hasMore) matchedPages.keys.removeAll { page -> page > it.page }
         publish(complete = !it.hasMore)
         false
     }
@@ -67,7 +72,11 @@ internal suspend fun findBookChapterPage(
     if (hinted != null && hinted.items.any(matches)) return hinted
     // 只定位一章时保留提示页和已见 UID；不用为一次跳转在内存保留整本目录。
     return scanBookChapterPages(
-        load = { page, validate -> if (page == hint && hinted != null) hinted else load(page, validate) },
+        load = { page, validate ->
+            // 第一页仍有后续且已扫到失效的提示页，说明目录响应矛盾。本次定位不重发同一页。
+            if (page == hint) checkNotNull(hinted) { "目录读取不完整，请重试" }
+            else load(page, validate)
+        },
     ) { it.items.any(matches) }
 }
 
@@ -88,7 +97,11 @@ private suspend fun scanBookChapterPages(
         // 章节接口的失败响应也是空页，不允许据此宣布“整本没找到”。
         val data = pages?.get(page)?.takeIf(::containsNewChapter) ?: run {
             pages?.remove(page)
-            load(page, ::validate)
+            try {
+                load(page, ::validate)
+            } catch (unavailable: KwBookPageUnavailableException) {
+                throw IllegalStateException("目录读取不完整，请重试", unavailable)
+            }
         }
         currentCoroutineContext().ensureActive()
         validate(data)

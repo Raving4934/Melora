@@ -46,7 +46,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +71,7 @@ import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.local.LocalSortField
+import com.leyu.melora.playback.local.filterLocalSongs
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.BrandBlue
@@ -77,10 +82,43 @@ import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.withContext
+
+internal class LocalMatches(
+    val query: String,
+    val songs: List<LocalSong>,
+    private val library: List<LocalSong> = songs,
+) {
+    fun isCurrent(text: CharSequence, library: List<LocalSong>): Boolean =
+        query.contentEquals(text) && this.library == library
+}
 
 @Composable
-internal fun rememberLocalSearchResults(songs: List<LocalSong>, query: String): List<LocalSong> =
-    remember(songs, query) { if (query.isBlank()) songs else songs.filter { it.matches(query) } }
+internal fun rememberLocalSearchResults(
+    songs: List<LocalSong>,
+    queryState: TextFieldState?,
+    selection: SongSelectionState,
+): LocalMatches? {
+    if (queryState == null) return LocalMatches("", songs)
+    // 多选只属于当前查询。仅排序、切换窗口布局时保留，换词或清空立即退出。
+    LaunchedEffect(queryState, selection) {
+        snapshotFlow { queryState.text.toString() }.drop(1).collect { selection.finish() }
+    }
+    val query = queryState.text.toString()
+    if (query.isBlank() || songs.isEmpty()) return LocalMatches(query, songs)
+    // 计算时保留上一次的非空列表。列表与实际命中的关键词一起发布，批量操作只接受当前结果。
+    val matches by produceState<LocalMatches?>(null, songs, query) {
+        val filtered = withContext(Dispatchers.Default) { filterLocalSongs(songs, query) }
+        if (queryState.text.toString() == query) {
+            // 排序同一个关键词时保留原有选择。
+            if (selection.active && value != null && value?.query != query) selection.finish()
+            value = LocalMatches(query, filtered, songs)
+        }
+    }
+    return matches?.takeIf { it.query == query || it.songs.isNotEmpty() }
+}
 
 /** 本地搜索页：搜索框 + 结果列表；排序与列表页共用。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,7 +137,13 @@ internal fun LocalSearchPage(
     val context = LocalContext.current
     val listState = rememberLazyGridState()
     val query = queryState.text.toString()
-    val filtered = rememberLocalSearchResults(songs, query)
+    val results = rememberLocalSearchResults(songs, queryState, selection)
+    val filtered = results?.songs.orEmpty()
+    val isCurrent = results?.isCurrent(query, songs) == true
+    val canUseResults: () -> Boolean = { isCurrent && query.contentEquals(queryState.text) }
+    LaunchedEffect(results?.query) {
+        if (results?.query?.isNotBlank() == true) listState.requestScrollToItem(0)
+    }
 
     val titleHeight = chromeTitleHeight()
     val hasActions = query.isNotBlank() && filtered.isNotEmpty()
@@ -152,21 +196,23 @@ internal fun LocalSearchPage(
                             )
                         },
                         onOpenSortSheet = onOpenSortSheet,
+                        canUseResults = canUseResults,
                     )
                 }
             }
         },
         bottomBar = {
-            LocalBatchActionsBar(
+            if (hasActions) LocalBatchActionsBar(
                 selection = selection,
                 songs = filtered,
                 onDelete = onDeleteSelection,
                 onAddToPlaylist = onAddToPlaylist,
+                canUseResults = canUseResults,
             )
         },
     ) {
         when {
-            content == null -> Box(Modifier.fillMaxSize())
+            content == null || results == null -> Box(Modifier.fillMaxSize())
             query.isBlank() -> {
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -205,6 +251,7 @@ internal fun LocalSearchPage(
                 onSongClick = { _, song -> PlaybackController.playTrack(context, UiTrack.fromOnline(song.toOnlineSong())) },
                 onMore = onMore,
                 onDelete = onDeleteSelection,
+                canUseResults = canUseResults,
             )
         }
     }

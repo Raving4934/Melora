@@ -16,7 +16,7 @@ import com.leyu.melora.ui.common.LocatePlayingButtonSize
 import com.leyu.melora.ui.common.SongBatchActionRow
 import com.leyu.melora.ui.common.BatchAction
 import com.leyu.melora.ui.common.submitLibraryWrite
-import com.leyu.melora.ui.common.MeloraAlertDialog
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
@@ -57,7 +57,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -77,7 +76,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.painter.Painter
@@ -143,10 +141,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 
-private const val LOCAL_SONGS_QUEUE_ID = "local.songs"
+private const val LOCAL_SONGS_SHUFFLE_QUEUE_ID = "local.songs.shuffle"
 internal const val LOCAL_SEARCH_QUEUE_ID = "local.search"
 
 /** 由主导航持有，切页不重建；歌曲和索引只发布同一份后台计算结果。 */
@@ -184,7 +181,7 @@ internal fun LocalSongsPage(
 
     var searchQuery by rememberSaveable(stateSaver = LocalSearchQuerySaver) { mutableStateOf(TextFieldState()) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var showSortSheet by remember { mutableStateOf(false) }
+    var showSortSheet by rememberSaveable { mutableStateOf(false) }
     var moreSong by remember { mutableStateOf<LocalSong?>(null) }
     var pendingDelete by remember { mutableStateOf<List<LocalDeletionTarget>?>(null) }
     var addToPlaylist by remember { mutableStateOf<List<OnlineSong>?>(null) }
@@ -346,22 +343,15 @@ internal fun LocalSongsPage(
     }
 
     pendingDelete?.let { targets ->
-        MeloraAlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("永久删除", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain) },
-            text = { Text("将从设备中删除 ${targets.size} 个音频文件，且无法恢复。", fontSize = 13.sp, color = TextSub) },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingDelete = null
-                    deletion.start(targets)
-                }) {
-                    Text("删除", color = Color(0xFFDC2626), fontWeight = FontWeight.SemiBold)
-                }
+        MeloraConfirmSheet(
+            title = "永久删除",
+            message = "将从设备中删除 ${targets.size} 个音频文件，且无法恢复。",
+            confirmText = "删除",
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                deletion.start(targets)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消", color = TextSub) }
-            },
-            containerColor = MeloraAppearance.card,
         )
     }
 }
@@ -400,26 +390,23 @@ internal fun LocalSongsListContent(
     val expanded = inlineQuery != null
     val query = inlineQuery?.text?.toString().orEmpty()
     val filtering = query.isNotBlank()
-    val songs = rememberLocalSearchResults(content?.songs.orEmpty(), query)
+    val library = content?.songs.orEmpty()
+    val results = rememberLocalSearchResults(library, inlineQuery, selection)
+    val songs = results?.songs.orEmpty()
+    val isCurrent = results?.isCurrent(query, library) == true
+    val canUseResults: () -> Boolean = { isCurrent && query.contentEquals(inlineQuery?.text ?: "") }
     val hasSongs = songs.isNotEmpty()
     // 清空搜索回到原曲库位置，输入新关键词从首条结果开始。
     val grid = if (filtering) rememberLazyGridState() else listState
-    LaunchedEffect(grid, query) {
-        if (filtering) grid.requestScrollToItem(0)
-    }
-    if (inlineQuery != null) {
-        LaunchedEffect(inlineQuery) {
-            snapshotFlow { inlineQuery.text.toString() }.drop(1).collect {
-                if (selection.active) selection.finish()
-            }
-        }
+    LaunchedEffect(grid, results?.query) {
+        if (filtering && results != null) grid.requestScrollToItem(0)
     }
     val scope = rememberCoroutineScope()
     val sourceUids = content?.songUids.orEmpty()
     val sections = if (filtering) emptyMap() else content?.sections.orEmpty()
     val scrollToTop = rememberFastScrollToTop(grid)
     val locateInToolbar = expanded || hasWideSongActions()
-    val queueId = if (filtering) LOCAL_SEARCH_QUEUE_ID else LOCAL_SONGS_QUEUE_ID
+    val queueId = if (filtering) LOCAL_SEARCH_QUEUE_ID else content?.queueId
     // 分组可以从右列开始。整行定位后保留用户选定的分组，滚动时再跟随首列。
     var requestedSection by remember(sections, columns) { mutableStateOf<Int?>(null) }
     if (columns > 1 && sections.isNotEmpty()) {
@@ -494,7 +481,10 @@ internal fun LocalSongsListContent(
         }
     }
     val playShuffle: () -> Unit = {
-        PlaybackController.playQueue(context, songs.shuffled().map { it.toOnlineSong() }.toUiTracks(), 0, queueId)
+        PlaybackController.playQueue(
+            context, songs.shuffled().map { it.toOnlineSong() }.toUiTracks(),
+            queueId = if (filtering) LOCAL_SEARCH_QUEUE_ID else LOCAL_SONGS_SHUFFLE_QUEUE_ID,
+        )
     }
     val twoRows = !expanded && !singleRow
     val titleHeight = if (singleRow) LocalListActionsHeight else chromeTitleHeight()
@@ -518,6 +508,7 @@ internal fun LocalSongsListContent(
                     onPlayShuffle = playShuffle,
                     onOpenSortSheet = onOpenSortSheet,
                     onLocatePlaying = onLocatePlaying.takeIf { locateInToolbar },
+                    canUseResults = canUseResults,
                 )
             } else if (twoRows) {
                 Spacer(Modifier.height(LocalListActionsHeight))
@@ -555,7 +546,8 @@ internal fun LocalSongsListContent(
                 },
                 onMore = onMore,
                 onDelete = onDeleteSelection,
-                emptyContent = if (content != null) ({
+                canUseResults = canUseResults,
+                emptyContent = if (content != null && results != null) ({
                     if (filtering) Text(
                         "未找到与「$query」相关的歌曲",
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -626,6 +618,7 @@ internal fun LocalSongsListContent(
                 songs = songs,
                 onDelete = onDeleteSelection,
                 onAddToPlaylist = onAddToPlaylist,
+                canUseResults = canUseResults,
             )
         },
     ) {
@@ -653,6 +646,7 @@ internal fun LocalSongsListContent(
                     onPlayShuffle = playShuffle,
                     onOpenSortSheet = onOpenSortSheet,
                     onLocatePlaying = onLocatePlaying,
+                    canUseResults = canUseResults,
                 )
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MeloraAppearance.divider)
                 Box(Modifier.weight(1f)) {
@@ -684,6 +678,7 @@ internal fun LocalSongGrid(
     onDelete: (List<LocalSong>) -> Unit,
     songLayout: LocalSongLayout = LocalSongLayout.Compact,
     emptyContent: (@Composable () -> Unit)? = null,
+    canUseResults: () -> Boolean,
 ) {
     val playingLocalId = rememberPlayingLocalId(songs)
     LazyVerticalGrid(
@@ -709,6 +704,7 @@ internal fun LocalSongGrid(
                 onMore = { onMore(song) },
                 onDelete = { onDelete(listOf(song)) },
                 songLayout = songLayout,
+                canUseResults = canUseResults,
             )
         }
     }
@@ -738,8 +734,11 @@ private fun LocalSelectionControls(
     songs: List<LocalSong>,
     selection: SongSelectionState,
     modifier: Modifier,
+    canUseResults: () -> Boolean,
 ) {
-    val online = remember(songs) { songs.map { it.toOnlineSong() } }
+    val available = remember(songs) { songs.mapTo(linkedSetOf(), LocalSong::localUid) }
+    val count = selection.selectedUids.count { it in available }
+    val enabled = canUseResults()
     Row(
         modifier = modifier
             .height(LocalListActionsHeight)
@@ -747,22 +746,23 @@ private fun LocalSelectionControls(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = if (selection.allSelected(online)) "取消全选" else "全选",
+            text = if (available.isNotEmpty() && count == available.size) "取消全选" else "全选",
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
-            color = BrandBlue,
+            color = if (enabled) BrandBlue else TextMuted,
             maxLines = 1,
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(
+                    enabled = enabled,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                ) { selection.toggleAll(online) }
+                ) { if (canUseResults()) selection.toggleAll(available) }
                 .padding(vertical = 6.dp),
         )
         Spacer(Modifier.weight(1f))
         Text(
-            "已选中 ${selection.selectedUids.size} 项",
+            "已选中 $count 项",
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = TextMain,
@@ -834,24 +834,31 @@ private fun LocalPanelToolbar(
     onPlayShuffle: () -> Unit,
     onOpenSortSheet: () -> Unit,
     onLocatePlaying: () -> Unit,
+    canUseResults: () -> Boolean,
 ) {
     val focus = LocalFocusManager.current
     val hasSongs = songs.isNotEmpty()
+    val current = canUseResults()
+    val enabled = hasSongs && current
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).testTag("local-song-toolbar")
             .padding(start = 20.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selection.active && hasSongs) {
-            LocalSelectionControls(songs, selection, Modifier.fillMaxWidth())
+            LocalSelectionControls(songs, selection, Modifier.fillMaxWidth(), canUseResults)
         } else {
-            PlayAllPill(filled = true, enabled = hasSongs, onClick = onPlayAll)
+            PlayAllPill(filled = true, enabled = enabled, onClick = { if (canUseResults()) onPlayAll() })
             Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onPlayShuffle, enabled = hasSongs, modifier = Modifier.size(LocalListActionsHeight)) {
+            IconButton(
+                onClick = { if (canUseResults()) onPlayShuffle() },
+                enabled = enabled,
+                modifier = Modifier.size(LocalListActionsHeight),
+            ) {
                 Icon(
-                    MeloraIcons.Shuffle, "随机播放全部", tint = if (hasSongs) BrandBlue else TextMuted,
+                    MeloraIcons.Shuffle, "随机播放全部", tint = if (enabled) BrandBlue else TextMuted,
                     modifier = Modifier.size(40.dp)
-                        .background(if (hasSongs) MeloraAppearance.tintBlue else MeloraAppearance.softFill, CircleShape)
+                        .background(if (enabled) MeloraAppearance.tintBlue else MeloraAppearance.softFill, CircleShape)
                         .padding(10.dp),
                 )
             }
@@ -864,13 +871,18 @@ private fun LocalPanelToolbar(
                 modifier = Modifier.semantics { stateDescription = if (ascending) "升序" else "降序" },
             )
             LocalToolbarAction(
-                MeloraIcons.MultiSelect, "多选", "批量管理", enabled = hasSongs,
+                MeloraIcons.MultiSelect, "多选", "批量管理", enabled = enabled,
                 onClick = {
-                    focus.clearFocus()
-                    selection.start()
+                    if (canUseResults()) {
+                        focus.clearFocus()
+                        selection.start()
+                    }
                 },
             )
-            LocalToolbarAction(MeloraIcons.Locate, "定位", "定位当前播放", onClick = onLocatePlaying)
+            LocalToolbarAction(
+                MeloraIcons.Locate, "定位", "定位当前播放",
+                enabled = current, onClick = { if (canUseResults()) onLocatePlaying() },
+            )
         }
     }
 }
@@ -883,16 +895,21 @@ internal fun LocalListHeader(
     onOpenSortSheet: () -> Unit,
     onLocatePlaying: (() -> Unit)? = null,
     leading: (@Composable RowScope.() -> Unit)? = null,
+    canUseResults: () -> Boolean,
 ) {
     val hasSongs = songs.isNotEmpty()
+    val current = canUseResults()
+    val enabled = hasSongs && current
     if (selection.active && hasSongs) {
-        LocalSelectionControls(songs, selection, Modifier.fillMaxWidth())
+        LocalSelectionControls(songs, selection, Modifier.fillMaxWidth(), canUseResults)
         return
     }
     val focusManager = LocalFocusManager.current
     val onStartSelection: () -> Unit = {
-        focusManager.clearFocus()
-        selection.start()
+        if (canUseResults()) {
+            focusManager.clearFocus()
+            selection.start()
+        }
     }
     val ascending by MeloraSettings.localSortAscending.collectAsStateWithLifecycle()
     val sortDirection = if (ascending) "升序" else "降序"
@@ -907,16 +924,24 @@ internal fun LocalListHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke(this)
-        IconButton(onClick = onPlayShuffle, enabled = hasSongs, modifier = Modifier.size(LocalListActionsHeight)) {
-            Icon(MeloraIcons.Shuffle, "随机播放全部", tint = if (hasSongs) TextSub else TextMuted, modifier = Modifier.size(20.dp))
+        IconButton(
+            onClick = { if (canUseResults()) onPlayShuffle() },
+            enabled = enabled,
+            modifier = Modifier.size(LocalListActionsHeight),
+        ) {
+            Icon(MeloraIcons.Shuffle, "随机播放全部", tint = if (enabled) TextSub else TextMuted, modifier = Modifier.size(20.dp))
         }
         if (leading == null) {
             Text("${songs.size} 首", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextSub)
             Spacer(Modifier.weight(1f))
         }
         if (onLocatePlaying != null) {
-            IconButton(onClick = onLocatePlaying, modifier = Modifier.size(LocalListActionsHeight)) {
-                Icon(MeloraIcons.Locate, "定位当前播放", tint = TextSub, modifier = Modifier.size(19.dp))
+            IconButton(
+                onClick = { if (canUseResults()) onLocatePlaying() },
+                enabled = current,
+                modifier = Modifier.size(LocalListActionsHeight),
+            ) {
+                Icon(MeloraIcons.Locate, "定位当前播放", tint = if (current) TextSub else TextMuted, modifier = Modifier.size(19.dp))
             }
         }
         IconButton(
@@ -930,7 +955,7 @@ internal fun LocalListHeader(
                 modifier = Modifier.size(20.dp),
             )
         }
-        SongSelectionButton(onClick = onStartSelection, modifier = Modifier.size(LocalListActionsHeight), enabled = hasSongs)
+        SongSelectionButton(onClick = onStartSelection, modifier = Modifier.size(LocalListActionsHeight), enabled = enabled)
     }
 }
 
@@ -975,6 +1000,7 @@ internal fun LocalSongRow(
     onMore: (() -> Unit)?,
     onDelete: (() -> Unit)? = null,
     songLayout: LocalSongLayout = LocalSongLayout.Compact,
+    canUseResults: () -> Boolean = { true },
 ) {
     val inPanel = songLayout != LocalSongLayout.Compact
     val twoColumns = songLayout.columns == 2
@@ -986,6 +1012,8 @@ internal fun LocalSongRow(
     }
     val wideWindow = twoColumns || hasWideSongActions()
     val verticalPadding = if (inPanel) 12.dp else 8.dp
+    val enabled = canUseResults()
+    val click: () -> Unit = { if (canUseResults()) onClick() }
     val rowModifier = if (inPanel || wideWindow) {
         Modifier
             .fillMaxWidth()
@@ -993,7 +1021,7 @@ internal fun LocalSongRow(
             .then(if (inPanel) Modifier else Modifier.padding(start = 8.dp, end = LocalSongIndexWidth))
             .clip(RoundedCornerShape(12.dp))
             .then(if (inPanel && isCurrent) Modifier.background(MeloraAppearance.tintBlue) else Modifier)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = click)
             .heightIn(min = if (twoColumns) 84.dp else if (inPanel) 78.dp else 0.dp)
             .padding(
                 start = if (inPanel) songLayout.gap else 8.dp,
@@ -1002,7 +1030,7 @@ internal fun LocalSongRow(
     } else {
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = click)
             .padding(start = 16.dp, end = LocalRowActionInset, top = 8.dp, bottom = 8.dp)
     }
     Row(
@@ -1066,9 +1094,10 @@ internal fun LocalSongRow(
         }
 
         SongRowActions(
-            selectionMode, selected, onMore, onClick, song,
+            selectionMode, selected, onMore, click, song,
             onDeleteLocal = onDelete.takeIf { song.cue == null },
             compactWithDuration = twoColumns || !currentWindowLayout().wideContent,
+            actionsEnabled = canUseResults,
         ) {
             song.toOnlineSong()
         }
@@ -1116,6 +1145,7 @@ internal fun LocalBatchActionsBar(
     songs: List<LocalSong>,
     onDelete: (List<LocalSong>) -> Unit,
     onAddToPlaylist: (List<OnlineSong>) -> Unit,
+    canUseResults: () -> Boolean,
 ) {
     if (!selection.active) return
     val context = LocalContext.current
@@ -1123,10 +1153,10 @@ internal fun LocalBatchActionsBar(
         songs.filter { it.localUid() in selection.selectedUids }
     }
     var savingFavorites by remember { mutableStateOf(false) }
-    val enabled = selected.isNotEmpty() && !savingFavorites
+    val enabled = selected.isNotEmpty() && !savingFavorites && canUseResults()
     SongBatchActionRow {
         BatchAction(MeloraIcons.FavoriteOutline, "收藏", enabled) {
-            if (savingFavorites) return@BatchAction
+            if (savingFavorites || !canUseResults()) return@BatchAction
             savingFavorites = true
             val requested = selection.selectedUids
             submitLibraryWrite(onCompletion = { result ->
@@ -1140,11 +1170,14 @@ internal fun LocalBatchActionsBar(
                 UserLibrary.setFavorites(selected.map { it.toOnlineSong() }, favorite = true)
             }
         }
-        BatchAction(DuotoneIcons.Trash, "永久删除", enabled && selected.none { it.cue != null }) { onDelete(selected) }
+        BatchAction(DuotoneIcons.Trash, "永久删除", enabled && selected.none { it.cue != null }) {
+            if (canUseResults()) onDelete(selected)
+        }
         BatchAction(DuotoneIcons.PlaylistAdd, "添加到歌单", enabled) {
-            onAddToPlaylist(selected.map { it.toOnlineSong() })
+            if (canUseResults()) onAddToPlaylist(selected.map { it.toOnlineSong() })
         }
         BatchAction(MeloraIcons.Queue, "播放选中队列", enabled) {
+            if (!canUseResults()) return@BatchAction
             PlaybackController.playQueue(context, selected.map { it.toOnlineSong() }.toUiTracks(), 0, "local.selection")
             selection.finish()
         }

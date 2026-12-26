@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.CachedPlaylistPage
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.toCatalogSnapshot
@@ -48,6 +50,8 @@ import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CatalogGridSpacing
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
+import com.leyu.melora.ui.common.findPlaylistDetail
+import com.leyu.melora.ui.common.playlistDetailSaver
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.EmptyState
@@ -124,7 +128,6 @@ fun PlaylistsScreen(
     val selectedTagId by MeloraSettings.playlistTagId.collectAsStateWithLifecycle()
     val sortOrder by MeloraSettings.playlistSort.collectAsStateWithLifecycle()
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
-    var openedPlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
 
     val sort = playlistSorting(selectedPlatform.id, selectedTagId, sortOrder).selected
     val pageKey = "playlists.${selectedPlatform.id}.${sort.id}.$selectedTagId"
@@ -142,6 +145,9 @@ fun PlaylistsScreen(
         )
     }
     val playlists = catalog.list
+    var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { playlists.findPlaylistDetail(it) }) {
+        mutableStateOf<OnlinePlaylist?>(null)
+    }
     val hasMore = catalog.hasMore
     var loading by remember(pageKey) { mutableStateOf(playlists.isEmpty()) }
     var error by remember(pageKey) { mutableStateOf<String?>(null) }
@@ -191,8 +197,8 @@ fun PlaylistsScreen(
                 }
             }.onFailure {
                 if (!requests.isCurrent(request)) return@onFailure
-                if (catalog.list.isEmpty()) error = it.message ?: "歌单加载失败"
-                else PlaybackController.postMessage(context, it.message ?: "歌单同步失败")
+                if (catalog.list.isEmpty()) error = it.catalogMessage("歌单加载失败")
+                else PlaybackController.postMessage(context, it.catalogMessage("歌单同步失败"))
             }
         } finally {
             if (requests.isCurrent(request)) loading = false
@@ -217,8 +223,9 @@ fun PlaylistsScreen(
         modifier = modifier,
         contentKey = { playlist -> "${playlist.source}:${playlist.id}" },
         detail = { playlist ->
+            val selected = remember(playlists, playlist) { playlists.findPlaylistDetail(playlist) ?: playlist }
             PlaylistDetailContent(
-                playlist = playlist,
+                playlist = selected,
                 onBack = { openedPlaylist = null },
             )
         },

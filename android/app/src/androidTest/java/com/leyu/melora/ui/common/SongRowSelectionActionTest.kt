@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
@@ -25,6 +27,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +36,33 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SongRowSelectionActionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun selectionOnlyAnimatesChangesAndReversesFromTheCurrentValue() {
+        val selected = mutableStateOf(true)
+        var progress: State<Float>? = null
+        compose.setContent {
+            val transition = selectionTransition(selected.value, durationMillis = 180)
+            SideEffect { progress = transition }
+        }
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnIdle {
+                assertNull(progress)
+                selected.value = false
+            }
+            compose.mainClock.advanceTimeBy(96)
+            val middle = compose.runOnIdle { requireNotNull(progress).value }
+            assertTrue(middle > 0f && middle < 1f)
+            compose.runOnIdle { selected.value = true }
+            compose.mainClock.advanceTimeByFrame()
+            compose.runOnIdle {
+                val reversal = requireNotNull(progress).value
+                assertTrue(reversal > 0f && reversal < 1f)
+            }
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.runOnIdle { assertNull(progress) }
+        } finally { compose.mainClock.autoAdvance = true }
+    }
 
     @Test fun wideSongsSeparateTheAlbumAndChaptersKeepTheirOwnMenu() {
         val raw = JSONObject().put("source", "kw").put("songmid", "wide-row").put("interval", "04:31")

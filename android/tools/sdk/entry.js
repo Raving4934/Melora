@@ -151,13 +151,18 @@ async function dispatch(action, source, params = {}) {
     }
     case 'songlistSearch': {
       if (!platform.songList || !platform.songList.search) throw new Error(`${source} 不支持歌单搜索`)
-      const result = await platform.songList.search(params.text, params.page || 1, params.limit || 20)
+      const page = params.page || 1
+      const limit = params.limit || 20
+      const result = await platform.songList.search(params.text, page, limit)
+      const normalized = normalizePlaylists(result.list, source)
       return {
         kind: 'playlists',
         source,
-        ...normalizePlaylists(result.list, source),
+        list: normalized.list,
+        rawCount: result.rawCount ?? normalized.rawCount ?? normalized.list.length,
         total: result.total ?? 0,
-        page: params.page || 1,
+        page,
+        limit: result.limit ?? limit,
       }
     }
     case 'hotSearch': {

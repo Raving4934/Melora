@@ -22,7 +22,6 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.CopyOnWriteArrayList
-import java.io.IOException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,7 +40,7 @@ class BookCatalogPagingTest {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
         OnlineCache.clear(key)
-        if (PlaybackController.state.value.message == "fixture page failure") PlaybackController.consumeMessage()
+        if (PlaybackController.state.value.message == "请求超时，请稍后重试") PlaybackController.consumeMessage()
     }
 
     private fun page(vararg ids: Int, hasMore: Boolean, total: Int) = KwBookApi.BookPage(
@@ -104,10 +103,10 @@ class BookCatalogPagingTest {
         var recovered = false
         show { number -> when (number) {
             1 -> page(1, hasMore = true, total = 2)
-            2 -> if (recovered) page(2, hasMore = false, total = 2) else throw IOException("fixture page failure")
+            2 -> if (recovered) page(2, hasMore = false, total = 2) else throw java.net.SocketTimeoutException("fixture page failure")
             else -> error("unexpected page $number")
         } }
-        compose.waitUntil(5_000) { PlaybackController.state.value.message == "fixture page failure" }
+        compose.waitUntil(5_000) { PlaybackController.state.value.message == "请求超时，请稍后重试" }
         compose.mainClock.advanceTimeBy(1_000)
         compose.runOnIdle {
             assertEquals(listOf(1, 2), calls.toList())

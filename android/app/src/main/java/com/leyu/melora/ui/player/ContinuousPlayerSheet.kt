@@ -152,12 +152,6 @@ internal fun ContinuousPlayerSheet(
     val lyricLines = currentLyric?.lines.orEmpty()
     val displayLyricLines = remember(track, lyricLines) { fullPlayerLyricsOrFallback(track, lyricLines) }
     val timeline = remember(displayLyricLines) { LyricTimeline(displayLyricLines) }
-    val lyricPosition = rememberLyricPosition(
-        playback,
-        visible = !detailCovered && (eInkMode || lyricLines.isNotEmpty()),
-        eInkTimeline = timeline.takeIf { eInkMode },
-    )
-    val lyricFrameState = rememberLyricFrame(displayLyricLines, lyricPosition, timeline)
     val swipeOffset = remember(track.uid) { mutableFloatStateOf(0f) }
     val currentPrevious by rememberUpdatedState(onPrevious)
     val currentNext by rememberUpdatedState(onNext)
@@ -235,6 +229,20 @@ internal fun ContinuousPlayerSheet(
             sheetState.settledValue == PlayerSheetAnchor.Expanded
         val expanded by remember(progress) { derivedStateOf { progress() >= 0.99f } }
         val showMini by remember(progress) { derivedStateOf { progress() < 0.22f } }
+        // 只在单栏队列完全盖住歌词后停帧。手势起步、分栏和回到迷你条时继续跟随播放。
+        val queueAtRest by remember(verticalPagerState) {
+            derivedStateOf {
+                !verticalPagerState.isScrollInProgress && verticalPagerState.settledPage == 1 &&
+                    verticalPagerState.currentPageOffsetFraction == 0f
+            }
+        }
+        val lyricsCovered = !twoPanes && expanded && backState.transition == null && queueAtRest
+        val lyricPosition = rememberLyricPosition(
+            playback,
+            visible = !detailCovered && !lyricsCovered && (eInkMode || lyricLines.isNotEmpty()),
+            eInkTimeline = timeline.takeIf { eInkMode },
+        )
+        val lyricFrameState = rememberLyricFrame(displayLyricLines, lyricPosition, timeline)
         LaunchedEffect(collapsed) {
             if (collapsed) immersive = false
             // 全屏接管交互时结束底层搜索输入；只在展开边界执行，不干扰播放器内的输入弹窗。

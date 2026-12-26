@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
@@ -70,7 +71,7 @@ internal enum class RecommendationSongs(val kind: String, val title: String, val
 
 internal fun UserLibrary.PlayContainer.withRecommendationArtwork(songs: List<OnlineSong>): UserLibrary.PlayContainer {
     val first = songs.firstOrNull() ?: return this
-    return copy(img = CoverLoader.cachedUrl(first) ?: first.img ?: img)
+    return copy(img = CoverLoader.cachedUrl(first) ?: img)
 }
 
 /**
@@ -108,7 +109,7 @@ fun OnlineSongsPage(
         error = null
         runCatchingCancellable { fetchSongs() }
             .onSuccess { songs = it }
-            .onFailure { error = it.message ?: "加载失败" }
+            .onFailure { error = it.catalogMessage("加载失败") }
         loading = false
     }
 

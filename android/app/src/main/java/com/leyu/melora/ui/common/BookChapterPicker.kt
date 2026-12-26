@@ -78,6 +78,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.BOOK_CATALOG_PAGE_SIZE
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -110,9 +111,25 @@ internal object BookCatalogPaging {
         val pages = pageCount(total) ?: return null
         return (pages - page + 1).coerceIn(1, pages)
     }
-
-
 }
+
+/** 后续目录页常只有章节。保留已知资料，首页或明确的末页可以修正原总集数。 */
+internal fun KwBookApi.BookChapters.catalogMetadata(
+    previous: KwBookApi.BookMetadata?,
+    advertisedTotal: Int,
+): KwBookApi.BookMetadata = metadata.copy(
+    description = metadata.description.ifBlank { previous?.description.orEmpty() },
+    playCount = metadata.playCount.takeIf { it > 0 } ?: previous?.playCount ?: 0,
+    total = when {
+        total <= 0 -> previous?.total?.takeIf { it > 0 } ?: advertisedTotal.coerceAtLeast(0)
+        hasMore && page > 1 -> maxOf(total, previous?.total ?: 0)
+        else -> total
+    },
+    author = metadata.author.ifBlank { previous?.author.orEmpty() },
+    artwork = metadata.artwork?.takeIf(String::isNotBlank) ?: previous?.artwork,
+    releaseDate = metadata.releaseDate.ifBlank { previous?.releaseDate.orEmpty() },
+    language = metadata.language.ifBlank { previous?.language.orEmpty() },
+)
 
 /** 保存连续的原始页；展示时按 UID 去重，单页缓存与播放续页契约不变。 */
 internal data class BookCatalogState(
@@ -134,6 +151,25 @@ internal data class BookCatalogState(
 
     fun isCurrentRequest(generation: Long): Boolean = generation == requestGeneration
 
+    /** 可见页来自内存或磁盘时都接回之前读过的连续页。只读现成缓存，不跨缺页或末页。 */
+    fun withCachedPrefix(
+        page: Int,
+        firstLoadedPage: Int,
+        cached: (Int) -> KwBookApi.BookChapters?,
+    ): BookCatalogState {
+        if (firstLoadedPage == page || page !in pages) return this
+        val descending = firstLoadedPage > page
+        val prefix = if (descending) (page + 1)..firstLoadedPage else (page - 1) downTo firstLoadedPage
+        val loaded = pages.toMutableMap()
+        for (number in prefix) {
+            if (descending && !loaded.getValue(number - 1).hasMore) break
+            val earlier = cached(number) ?: break
+            if (!descending && !earlier.hasMore) break
+            loaded[number] = earlier
+        }
+        return if (loaded.size == pages.size) this else copy(pages = loaded)
+    }
+
     fun accept(
         generation: Long,
         requestedPage: Int,
@@ -143,7 +179,12 @@ internal data class BookCatalogState(
         if (!isCurrentRequest(generation) || response.items.isEmpty()) return this
         if (append && requestedPage !in pages &&
             requestedPage != nextPage(false) && requestedPage != nextPage(true)) return this
-        val retained = if (append) pages else emptyMap()
+        val retained = when {
+            !append -> emptyMap()
+            // 同页重新校验时，过期目录可能包含新版末页之后已下架的章节。
+            requestedPage in pages && !response.hasMore -> pages.filterKeys { it <= requestedPage }
+            else -> pages
+        }
         // 接口重复返回上一页不能无限续载；不丢掉已经显示的行。
         val existingUids = retained.filterKeys { it != requestedPage }.values
             .flatMap { it.items }.mapTo(hashSetOf()) { it.uid }
@@ -289,6 +330,8 @@ internal fun parseBookChapterQuery(raw: String): BookChapterQuery {
     return BookChapterQuery(keyword, isEpisode, episode)
 }
 
+internal data class BookEpisodeLookupFailure(val episode: Int, val message: String)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BookChapterPicker(
@@ -302,14 +345,16 @@ internal fun BookChapterPicker(
     loadSearchPage: BookChapterSearchLoader,
     onSelectChapter: (BookChapterMatch) -> Unit,
     onLocateCurrent: (() -> Unit)? = null,
+    episodeLookupFailure: BookEpisodeLookupFailure? = null,
 ) {
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
-    val queryState = rememberTextFieldState()
+    val queryState = rememberTextFieldState(initialText = episodeLookupFailure?.episode?.toString().orEmpty())
     val query = queryState.text.toString()
     val input = remember(query) { parseBookChapterQuery(query) }
     var forceTitleSearch by remember(query) { mutableStateOf(false) }
     val searchByTitle = input.keyword.isNotEmpty() && (!input.isEpisode || forceTitleSearch)
+    val episodeError = episodeLookupFailure?.takeIf { !searchByTitle && input.episode == it.episode }?.message
     var attempt by remember { mutableIntStateOf(0) }
     var stopped by remember(query, forceTitleSearch) { mutableStateOf(false) }
     var loading by remember(query, forceTitleSearch) { mutableStateOf(false) }
@@ -326,7 +371,7 @@ internal fun BookChapterPicker(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message ?: "目录读取失败，请重试"
+            error = failure.catalogMessage("目录读取失败，请重试")
         } finally {
             loading = false
         }
@@ -348,6 +393,7 @@ internal fun BookChapterPicker(
     val actionLabel = when {
         locateCurrent -> "定位当前"
         searchByTitle -> "搜索章节"
+        episodeError != null -> "重试定位"
         else -> "定位集数"
     }
 
@@ -415,6 +461,7 @@ internal fun BookChapterPicker(
                 Box(Modifier.fillMaxWidth().heightIn(min = statusHeight)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = statusHeight), verticalAlignment = Alignment.CenterVertically) {
                         val status = when {
+                            episodeError != null -> episodeError
                             !searchByTitle -> "目录分段"
                             error != null -> error!!
                             progress.complete -> if (progress.matches.isEmpty()) "未找到匹配章节" else "找到 ${progress.matches.size} 条"
@@ -423,7 +470,8 @@ internal fun BookChapterPicker(
                         }
                         Text(status, Modifier.weight(1f).testTag("book-chapter-search-status"), fontSize = 12.sp, lineHeight = 17.sp,
                             fontWeight = if (searchByTitle) FontWeight.Normal else FontWeight.SemiBold,
-                            color = if (error != null) AccentRed else TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            color = if (error != null || episodeError != null) AccentRed else TextSub,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                         when {
                             searchByTitle && !progress.complete -> TextButton(onClick = {
                                 if (loading) stopped = true else { stopped = false; attempt++ }
@@ -540,6 +588,7 @@ private fun BookChapterSearchBar(
                 textMeasurer.measure("定位当前", ChapterActionStyle).size.width,
                 textMeasurer.measure("定位集数", ChapterActionStyle).size.width,
                 textMeasurer.measure("搜索章节", ChapterActionStyle).size.width,
+                textMeasurer.measure("重试定位", ChapterActionStyle).size.width,
             ).toDp()
         }
         val inputWidth = with(density) { textMeasurer.measure(ChapterSearchHint, ChapterInputStyle).size.width.toDp() }

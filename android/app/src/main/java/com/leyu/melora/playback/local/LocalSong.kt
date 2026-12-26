@@ -9,6 +9,18 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** 查询只规整一次；路径中的文件夹和相邻元数据字段都不参与匹配。 */
+internal fun filterLocalSongs(songs: List<LocalSong>, query: String): List<LocalSong> {
+    val text = query.trim().lowercase(Locale.ROOT)
+    if (text.isEmpty()) return songs
+    return songs.filter { song ->
+        song.title.lowercase(Locale.ROOT).contains(text) ||
+            song.artist.lowercase(Locale.ROOT).contains(text) ||
+            song.album.lowercase(Locale.ROOT).contains(text) ||
+            song.uri.substringAfterLast('/').lowercase(Locale.ROOT).contains(text)
+    }
+}
+
 /** 本地媒体歌曲：索引自 MediaStore 或自定义文件夹，播放时由本地文件直接接管。 */
 data class LocalSong(
     val id: String,
@@ -69,16 +81,6 @@ data class LocalSong(
     /** 本地资源通知播放注册表时使用的实际质量标识，不用目录能力猜测未知位深。 */
     val playbackQuality: String
         get() = audioSpecification.verifiedQuality ?: if (isLossless) "flac" else "local"
-
-    /** 本地搜索：标题/歌手/专辑/文件名包含即命中（忽略大小写）。 */
-    fun matches(query: String): Boolean {
-        val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return true
-        return title.lowercase(Locale.ROOT).contains(q) ||
-            artist.lowercase(Locale.ROOT).contains(q) ||
-            album.lowercase(Locale.ROOT).contains(q) ||
-            uri.lowercase(Locale.ROOT).substringAfterLast('/').contains(q)
-    }
 
     /** 映射为在线歌曲壳（source=local）：收藏、入队、队列持久化统一走既有链路。 */
     fun toOnlineSong(): OnlineSong = OnlineSong(JSONObject().apply {

@@ -50,7 +50,7 @@ class SearchDataTest {
         assertFalse(response.hasMoreSearchResults(2))
         assertFalse(response.copy(total = 20).hasMoreSearchResults(1))
         assertTrue(response.copy(total = 0).hasMoreSearchResults(2))
-        assertFalse(response.copy(list = emptyList(), total = 0).hasMoreSearchResults(2))
+        assertFalse(response.copy(list = emptyList(), rawCount = 0, total = 0).hasMoreSearchResults(2))
     }
 
     @Test fun filteredPageStillLoadsMoreWhenCatalogHasAnotherPage() = runBlocking {

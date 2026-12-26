@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.common
 
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookPageUnavailableException
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SongPage
@@ -13,6 +14,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BookChapterPagingTest {
+    @Test fun aRefreshedEndPageDropsOldChaptersEvenWhenRestoringInReverse() {
+        val first = chapters(1, 1..100)
+        val second = chapters(2, 101..200)
+        val both = BookCatalogState(mapOf(1 to first, 2 to second))
+        val shortened = first.copy(hasMore = false, metadata = first.metadata.copy(total = 100))
+        val updated = both.accept(0, 1, shortened, append = true)
+
+        assertEquals(setOf(1), updated.pages.keys)
+        assertNull(updated.nextPage(false))
+        assertEquals(100, updated.items.size)
+        assertSame(updated, updated.withCachedPrefix(1, 2) { error("不能重新接上越界的缓存页") })
+        assertSame(updated, updated.accept(0, 2, second, append = true))
+        assertSame(both, both.accept(9, 1, shortened, append = true))
+    }
+
+    @Test fun aDiskPageReusesOnlyTheContiguousPrefixInMemory() {
+        val middle = BookCatalogState(mapOf(3 to chapters(3, 201..300)))
+        val ascending = middle.withCachedPrefix(3, 1) { if (it == 2) chapters(2, 101..200) else null }
+        assertEquals(setOf(2, 3), ascending.pages.keys)
+        val descending = middle.withCachedPrefix(3, 5) { if (it == 4) chapters(4, 301..400) else null }
+        assertEquals(setOf(3, 4), descending.pages.keys)
+        assertSame(middle, middle.withCachedPrefix(3, 1) { chapters(2, 101..199).copy(hasMore = false) })
+    }
+
+    @Test fun sparseCatalogPagesKeepTheAlbumHeaderAndAllowANewLastPage() {
+        val header = KwBookApi.BookMetadata(
+            description = "首页简介", total = 300, author = "原主播", artwork = "file:///cover.jpg", playCount = 299L,
+        )
+        val shorter = chapters(2, 101..130).copy(
+            hasMore = false, metadata = KwBookApi.BookMetadata(total = 130, author = "新主播"),
+        )
+        assertEquals(header.copy(total = 130, author = "新主播"), shorter.catalogMetadata(header, 600))
+        assertEquals(header, shorter.copy(metadata = KwBookApi.BookMetadata()).catalogMetadata(header, 600))
+    }
+
     @Test
     fun ordinalTenHundredRequestsOnlyPageTenWindow() {
         val requestedPage = checkNotNull(BookCatalogPaging.pageForOrdinal(1_000))
@@ -131,6 +167,19 @@ class BookChapterPagingTest {
         assertEquals(2, found?.items?.get(1)?.raw?.optInt("bookOrdinal"))
     }
 
+    @Test fun unavailableHintIsNotRequestedTwiceWhenTheFirstPageStillPromisesMore() = kotlinx.coroutines.runBlocking {
+        val requests = mutableListOf<Int>()
+        val failure = runCatching {
+            findBookChapterPage(2, { false }) { page, _ ->
+                requests += page
+                if (page == 2) throw KwBookPageUnavailableException()
+                chapters(1, 1..100)
+            }
+        }.exceptionOrNull()
+        assertEquals("目录读取不完整，请重试", failure?.message)
+        assertEquals(listOf(2, 1), requests)
+    }
+
     @Test fun genuineHintErrorsDoNotRetryTheFirstPage() = kotlinx.coroutines.runBlocking {
         for ((response, message) in listOf(
             null to "听书目录读取失败，请重试",
@@ -189,6 +238,34 @@ class BookChapterPagingTest {
         val found = findBookChapterPage(2, { it.uid == target.uid }) { page, _ -> chapters(page, 101..200) }
         assertEquals(2, found?.page)
         assertTrue(found!!.items.any { it.uid == target.uid })
+    }
+
+    @Test fun titleSearchDropsCachedMatchesBeyondTheConfirmedEnd() = kotlinx.coroutines.runBlocking {
+        val lastPage = chapters(1, 1..3).copy(hasMore = false, metadata = KwBookApi.BookMetadata(total = 3))
+        val oldPage = chapters(2, 101..103)
+        for (lastPageIsCached in listOf(true, false)) {
+            val pages = mutableMapOf(2 to oldPage).apply {
+                if (lastPageIsCached) put(1, lastPage)
+            }
+            val requested = mutableListOf<Int>()
+            val updates = mutableListOf<BookChapterSearchProgress>()
+            searchBookChapters("标题", pages, load = { page, _ ->
+                requested += page
+                assertEquals(1, page)
+                lastPage
+            }, onUpdate = { updates += it })
+
+            assertEquals(if (lastPageIsCached) emptyList<Int>() else listOf(1), requested)
+            if (lastPageIsCached) {
+                assertTrue(updates.all { update -> update.matches.all { it.page.page == 1 } })
+            } else {
+                assertEquals(oldPage.items.map(OnlineSong::uid), updates.first().matches.map { it.song.uid })
+            }
+            val final = updates.last()
+            assertTrue(final.complete)
+            assertEquals(1, final.scannedPages)
+            assertEquals(lastPage.items.map(OnlineSong::uid), final.matches.map { it.song.uid })
+        }
     }
 
     @Test fun endRangeDoesNotWrapBackwardsWhenSavedPageExceedsNewTotal() {

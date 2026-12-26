@@ -68,16 +68,15 @@ internal fun LazyListScope.playlistGridItems(
     }
 }
 
-internal fun OnlinePlaylist.markCollectionPlayed(queueId: String) =
-    recordContainerPlayback(
-        UserLibrary.PlayContainer(
-            kind = if (isBookAlbum) "book" else "playlist",
-            id = id,
-            name = name,
-            img = img,
-            source = source,
-            queueId = queueId,
-        ),
+internal fun OnlinePlaylist.playContainer(queueId: String): UserLibrary.PlayContainer =
+    UserLibrary.PlayContainer(
+        kind = if (isBookAlbum) "book" else "playlist",
+        id = id,
+        name = name,
+        img = img,
+        source = source,
+        queueId = queueId,
+        artist = if (isBookAlbum) author else "",
     )
 
 // 歌单/有声专辑点击播放：优先使用缓存的首个可播页，queueId 供卡片按钮跟随状态。
@@ -87,9 +86,9 @@ fun playOnlinePlaylist(context: android.content.Context, playlist: OnlinePlaylis
         return
     }
     val queueId = collectionQueueId(playlist.source, playlist.id, playlist.isBookAlbum)
-    playlist.markCollectionPlayed(queueId)
     PlaybackController.requestQueue(
         context, queueId, OnlineRepository.playlistEntryPageKey(playlist), SongPage::list,
+        container = { playlist.playContainer(queueId) },
         cacheTtlMs = PLAYLIST_DETAIL_TTL_MS, codec = songPageCodec,
     ) {
         OnlineRepository.playlistEntryPage(context, playlist)

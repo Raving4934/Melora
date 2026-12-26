@@ -34,6 +34,13 @@ class RecentPlaybackEntriesTest {
         assertEquals(RecentPlaybackDay.Earlier, recentPlaybackDay(null, today))
     }
 
+    @Test fun equalIdsKeepEveryMusicOccurrenceAndOnlyTheFirstChapter() {
+        val songs = listOf(song("42"), song("42", book = true), song("42"), song("42", book = true))
+        val entries = recentPlaybackEntries(songs, emptyList())
+        assertEquals(listOf("track:kw_42:0", "track:kw_42:1", "track:book:kw_42:0"), entries.map { it.key })
+        assertEquals(recentEntryCount(songs, emptyList()), entries.size)
+    }
+
     private fun song(id: String, time: Long? = null, book: Boolean = false) = OnlineSong(
         JSONObject().put("source", "kw").put("songmid", id).put("name", id)
             .put("albumId", "42").put("isBookChapter", book).apply {

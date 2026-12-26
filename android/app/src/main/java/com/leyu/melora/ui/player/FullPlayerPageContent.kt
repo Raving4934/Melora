@@ -52,6 +52,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import androidx.compose.ui.draw.alpha
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
@@ -273,6 +274,7 @@ import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 
@@ -338,7 +340,7 @@ internal fun FullPlayerPageContent(
 
     // 弹窗状态管理
     val lyricsConfig by MeloraSettings.playerLyrics.collectAsStateWithLifecycle()
-    var showTimerSettings by remember { mutableStateOf(false) }
+    var showTimerSettings by rememberSaveable { mutableStateOf(false) }
     var showMoreActions by remember { mutableStateOf(false) }
     var showAudioEffects by remember { mutableStateOf(false) }
     var showAudioSignal by remember(track?.audioUid, state.currentIndex) { mutableStateOf(false) }
@@ -1379,7 +1381,7 @@ internal fun SongsCollectionPage(
     val isArtist = collection.albumName == null
     val artistName = collection.artistName?.takeIf { it.isNotBlank() } ?: collection.title
     val artistKey = "${collection.source}_$artistName"
-    var artwork by remember(collection) { mutableStateOf(collection.artwork) }
+    var artwork by remember(collection) { mutableStateOf(collection.artwork?.takeIf(String::isNotBlank)) }
     var albumProfile by remember(collection) { mutableStateOf<AlbumProfile?>(null) }
     var artistProfile by remember(collection) { mutableStateOf<ArtistProfile?>(null) }
     val albumKey = collection.albumName
@@ -1397,17 +1399,22 @@ internal fun SongsCollectionPage(
     val useNeteaseCatalog = collection.source == "wy" && !collection.preferBook
     var catalogId by remember(collection) { mutableStateOf(collection.albumCatalogId()) }
 
+    // 专辑资料和首曲可并行返回，只接收当前页面的第一张有效封面。
+    fun offerArtwork(image: String?) {
+        if (artwork == null && !image.isNullOrBlank()) artwork = image
+    }
+
     suspend fun loadProfile(): String? {
         val album = collection.albumName
         return if (album == null) {
             val profile = CatalogMetadata.artist(artistName)
             artistProfile = profile
-            if (artwork.isNullOrBlank()) artwork = profile?.image
+            offerArtwork(profile?.image)
             profile?.id
         } else {
             val profile = CatalogMetadata.album(album, collection.artistName)
             albumProfile = profile
-            if (artwork.isNullOrBlank()) artwork = profile?.image
+            offerArtwork(profile?.image)
             profile?.id
         }
     }
@@ -1417,7 +1424,9 @@ internal fun SongsCollectionPage(
         if (!useNeteaseCatalog || catalogId != null) loadProfile()
     }
     LaunchedEffect(collection, firstSong?.uid) {
-        if (!isArtist && artwork.isNullOrBlank() && firstSong != null) artwork = CoverLoader.resolve(context, firstSong)
+        if (isArtist || artwork != null || firstSong == null) return@LaunchedEffect
+        val image = CoverLoader.resolve(context, firstSong)
+        if (isActive && songs.firstOrNull()?.uid == firstSong.uid) offerArtwork(image)
     }
 
     val search = remember(collection) { CollectionSearch(collection) }
@@ -1489,7 +1498,7 @@ internal fun SongsCollectionPage(
                     }) { page -> OnlineRepository.search(context, collection.source, collection.keyword, page) }
                 }
             }.onFailure {
-                if (songs.isEmpty()) error = it.message ?: "加载失败" else loadMoreFailed = true
+                if (songs.isEmpty()) error = it.catalogMessage("加载失败") else loadMoreFailed = true
             }
         } finally {
             loading = false
@@ -2205,10 +2214,9 @@ private fun PlayerCoverPage(
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
         val coverLimit = if (maxWidth >= 600.dp) minOf(maxWidth, 480.dp) else maxWidth
         val album = poster?.let { LocalDensity.current.playerPosterLayout(coverLimit, normalPaneHeight, it.height, c) }
-        val normalSide = album?.side ?: lerp(
-            minOf(coverLimit, (normalPaneHeight - normalLyricsHeight).coerceAtLeast(0.dp)),
-            playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp, c,
-        )
+        val squareSide = minOf(coverLimit, (normalPaneHeight - normalLyricsHeight).coerceAtLeast(0.dp))
+        val circleSide = playerCoverSideDp(maxWidth.value, normalPaneHeight.value, normalLyricsHeight.value).dp
+        val normalSide = album?.side ?: lerp(squareSide, circleSide, c)
         val floatingSide = when {
             targetLandscape != null -> targetLandscape.coverSideDp.dp
             lyricsInCover -> minOf(maxWidth * 0.75f, immersivePaneHeight * 0.40f)
@@ -2222,18 +2230,28 @@ private fun PlayerCoverPage(
         // 与歌词共用外层窗口判定，不能用扣除页内边距后的宽度再次判断断点。无歌词时也居中。
         val centering = if (!normalLyricsVisible || largePortrait || compact) 1f else c
         val roomyLyrics = largePortrait && normalLyricsVisible
+        val adaptivePhoneMiniLyrics = normalLyricsVisible && !compact && !largePortrait && poster == null
+        // 用两个固定端点插值。若用变化中的封面尺寸反算留白，会在高度受限时先下沉再上移。
+        val squareFree = (normalPaneHeight - squareSide - normalBelowCover).coerceAtLeast(0.dp)
+        val circleFree = (normalPaneHeight - circleSide - normalBelowCover).coerceAtLeast(0.dp)
+        val circleNormalTop = minOf(20.dp, circleFree * 0.30f)
         val normalTop = when {
             poster != null -> (remaining - extraCoverToTitle).coerceAtLeast(0.dp) * 0.55f
             roomyLyrics -> minOf(12.dp, remaining)
+            adaptivePhoneMiniLyrics -> lerp(squareFree, circleNormalTop, c)
             else -> remaining * (1f - centering * 0.5f)
         }
-        val normalLyricHeight = if (roomyLyrics) (normalPaneHeight - normalSide - normalTop - 20.dp).coerceAtLeast(0.dp) else previewHeight
+        val circleNormalLyricHeight = previewHeight + circleFree - circleNormalTop
+        val normalLyricHeight = when {
+            roomyLyrics -> (normalPaneHeight - normalSide - normalTop - 20.dp).coerceAtLeast(0.dp)
+            adaptivePhoneMiniLyrics -> lerp(previewHeight, circleNormalLyricHeight, c)
+            else -> previewHeight
+        }
         val immersiveTop = immersivePaneHeight * 0.04f
         val immersiveTimeHeight = 26.dp
         val timeHeight = immersiveTimeHeight * t
         val topSpace = if (lyricsInCover) lerp(normalTop, immersiveTop, t)
             else ((maxHeight - side - timeHeight) / 2f).coerceAtLeast(0.dp)
-        val normalLyricWidth = if (roomyLyrics) maxWidth else normalSide
         val immersiveLyricHeight = (immersivePaneHeight - immersiveTop - floatingSide - immersiveTimeHeight - 24.dp).coerceAtLeast(0.dp)
         val previewSlot = if (normalLyricsVisible) normalLyricHeight else 0.dp
         val lyricHeight = lerp(previewSlot, immersiveLyricHeight, t)
@@ -2243,7 +2261,8 @@ private fun PlayerCoverPage(
             val to = immersiveTop + floatingSide + immersiveTimeHeight + immersiveLyricHeight / 2
             (to - from) * (1f - t) * (if (normalLyricsVisible) t else 1f)
         } else 0.dp
-        val lyricWidth = lerp(maxWidth * (1f - centering) + normalLyricWidth * centering, maxWidth, t)
+        // 固定歌词列宽为 maxWidth，避免圆形/黑胶在沉浸多行阶段逐帧改变宽度引发反复换行与跳动。
+        val lyricWidth = maxWidth
         // 切歌淡入只由歌曲和歌词状态驱动，沉浸进出不重置它。
         val opacity = if (normalLyricsVisible) rememberMiniLyricOpacity(
             track?.uid, lyrics.isEmpty(), motionEnabled && !MeloraAppearance.isEInk,
@@ -2266,7 +2285,7 @@ private fun PlayerCoverPage(
                     modifier = preview
                         .then(
                             when {
-                                !previewMode || roomyLyrics -> Modifier.lyricViewportFade()
+                                !previewMode || roomyLyrics || (c > 0.5f && normalLyricHeight > previewHeight + 12.dp) -> Modifier.lyricViewportFade()
                                 !compact -> Modifier.lyricViewportFade(0.14f)
                                 else -> Modifier
                             },

@@ -17,8 +17,15 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.decode.DataSource
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import coil3.request.crossfade
+import coil3.request.ImageResult
+import coil3.request.SuccessResult
+import coil3.request.transitionFactory
+import coil3.transition.CrossfadeTransition
+import coil3.transition.Transition
+import coil3.transition.TransitionTarget
+import com.leyu.melora.playback.sharedNetworkClient
 import com.leyu.melora.playback.BackupManager
 import com.leyu.melora.playback.BackupSchedule
 import com.leyu.melora.playback.BackupRestoreTransaction
@@ -104,7 +111,7 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             return
         }
         if (startupRecoveryPending) initializeSettings()
-        val _ = CacheBudget.start(this)
+        val _ = CacheBudget.start(this, initialDelayMs = 2_500L)
         startupRecoveryPending = false
 
         // 用户库、下载记录和一次性音源迁移互不依赖，并行放到 IO 线程；
@@ -204,8 +211,24 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
         ImageLoader.Builder(context)
             .diskCache { BudgetImageCache(context.cacheDir.resolve(CacheManager.IMAGE_DIR)) }
             .components {
-                add(OkHttpNetworkFetcherFactory(concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() }))
+                add(
+                    OkHttpNetworkFetcherFactory(
+                        callFactory = { sharedNetworkClient },
+                        concurrentRequestStrategy = { DeDupeConcurrentRequestStrategy() },
+                    ),
+                )
             }
-            .crossfade(true)
+            .transitionFactory(NetworkCrossfadeFactory)
             .build()
+
+    // 仅对真实网络返回执行短淡入；内存与磁盘命中首帧直接绘制，消除冷启淡入延迟。
+    private object NetworkCrossfadeFactory : Transition.Factory {
+        private val network = CrossfadeTransition.Factory(durationMillis = 160)
+        override fun create(target: TransitionTarget, result: ImageResult): Transition =
+            if (result is SuccessResult && result.dataSource == DataSource.NETWORK) {
+                network.create(target, result)
+            } else {
+                Transition.Factory.NONE.create(target, result)
+            }
+    }
 }

@@ -354,7 +354,7 @@ export default {
   filterSongListResult(raw) {
     const list = []
     raw.forEach(item => {
-      if (!item.id) return
+      if (!item?.id) return
 
       const playCount = parseInt(item.playNum)
       list.push({
@@ -384,9 +384,10 @@ export default {
     }).then(body => {
       if (!body.songListResultData) throw new Error('get song list faild.')
 
-      const list = this.filterSongListResult(body.songListResultData.result)
+      const rows = body.songListResultData.result
       return {
-        list,
+        list: this.filterSongListResult(rows),
+        rawCount: rows.length,
         limit,
         total: parseInt(body.songListResultData.totalCount),
         source: 'mg',

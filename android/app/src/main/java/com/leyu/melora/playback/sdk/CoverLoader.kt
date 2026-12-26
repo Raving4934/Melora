@@ -1,6 +1,8 @@
 package com.leyu.melora.playback.sdk
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
 import android.graphics.BitmapFactory
 import coil3.SingletonImageLoader
 import coil3.annotation.ExperimentalCoilApi
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.LinkedHashMap
@@ -42,6 +45,8 @@ object CoverLoader {
     private const val RETRY_DELAY_MS = 350L
     internal const val MAX_RESOLVED_ENTRIES = 256
     internal const val COVER_TTL_MS = 30 * 60 * 1000L
+    internal const val DISK_COVER_TTL_MS = 7 * 24 * 60 * 60 * 1000L
+    internal const val DISK_PREFS_NAME = "melora-cover-urls"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cacheLock = Any()
@@ -50,16 +55,64 @@ object CoverLoader {
         valueTtlMs = COVER_TTL_MS,
         lock = cacheLock,
     )
+    private val diskStore = CoverUrlDiskStore(maxEntries = MAX_RESOLVED_ENTRIES, ttlMs = DISK_COVER_TTL_MS)
+    private val diskLock = Any()
+    @Volatile private var diskPrefs: SharedPreferences? = null
+    private var pendingFlush: Long? = null
     private data class Resolution(val url: String?)
 
     private val requestGate = Semaphore(MAX_CONCURRENT_REQUESTS)
     // 与地址缓存共用锁，保证 clear 的 fence 与缓存清理之间没有新旧代次穿插。
     private val inFlight = SingleFlight<String, Resolution>(scope, cacheLock)
 
+    // 同一批列表项只读一次地址表。磁盘操作统一按 diskLock → cacheLock 排序，
+    // 避免首屏并发加载互相覆盖，也让清除和延时写入有确定先后。
+    private suspend fun ensureDiskHydrated(context: Context) {
+        if (diskPrefs != null) return
+        withContext(Dispatchers.IO) {
+            synchronized(diskLock) {
+                if (diskPrefs != null) return@synchronized
+                val prefs = context.getSharedPreferences(DISK_PREFS_NAME, Context.MODE_PRIVATE)
+                val loaded = diskStore.loadFrom(prefs.all)
+                synchronized(cacheLock) {
+                    loaded.forEach { (uid, url) ->
+                        if (resolved.peek(uid) == null) resolved.put(uid, url)
+                    }
+                    diskPrefs = prefs
+                }
+            }
+        }
+    }
+
+    /** 调用方持有 cacheLock，补图和失效记录合并写入。 */
+    private fun scheduleDiskFlush() {
+        val prefs = diskPrefs ?: return
+        if (pendingFlush != null) return
+        val generation = inFlight.currentGeneration()
+        pendingFlush = generation
+        scope.launch {
+            delay(400L)
+            synchronized(diskLock) {
+                val snapshot = synchronized(cacheLock) {
+                    if (pendingFlush != generation) return@launch
+                    pendingFlush = null
+                    diskStore.snapshot()
+                }
+                prefs.edit {
+                    clear()
+                    snapshot.forEach { (key, value) -> putString(key, value) }
+                }
+            }
+        }
+    }
+
     /** 行退出组合或页面停止收集时一起取消，仍有播放/下载等待者的任务由 SingleFlight 保留。 */
     fun observe(context: Context, song: OnlineSong): Flow<String?> {
         val app = context.applicationContext
-        return observe(song) { rejected -> SourceResolver.picFast(app, song, rejected) }
+        return flow {
+            if (song.img == null) ensureDiskHydrated(app)
+            emitAll(observe(song) { rejected -> SourceResolver.picFast(app, song, rejected) })
+        }
     }
 
     internal fun observe(song: OnlineSong, lookup: suspend (Set<String>) -> String?): Flow<String?> = flow {
@@ -79,12 +132,15 @@ object CoverLoader {
     suspend fun resolve(context: Context, song: OnlineSong): String? {
         if (song.img != null) cachedUrl(song)?.let { return it }
         val app = context.applicationContext
+        ensureDiskHydrated(app)
         return resolveAddress(song.audioUid, forList = false) { rejected -> SourceResolver.picFast(app, song, rejected) }
     }
 
     /** 仅在图片读取或解码失败后重查。各画面共用候选，已经失败的地址不会立即被重新选入。 */
     internal suspend fun recover(context: Context, song: OnlineSong, failedUrl: String): String? {
+        if (!supportsCoverRefresh(failedUrl)) return null
         val app = context.applicationContext
+        ensureDiskHydrated(app)
         return recover(song, failedUrl) { rejected -> SourceResolver.picFast(app, song, rejected) }
     }
 
@@ -93,10 +149,12 @@ object CoverLoader {
         failedUrl: String,
         lookup: suspend (Set<String>) -> String?,
     ): String? {
-        if (!failedUrl.isRemoteCover()) return null
         currentCoroutineContext().ensureActive()
         val uid = song.audioUid
-        resolved.reject(uid, failedUrl)
+        synchronized(cacheLock) {
+            resolved.reject(uid, failedUrl)
+            if (diskStore.removeIfMatching(uid, failedUrl)) scheduleDiskFlush()
+        }
         return resolveAddress(uid, forList = true, lookup)
     }
 
@@ -110,7 +168,7 @@ object CoverLoader {
                 val url = retryNullable(MAX_ATTEMPTS, RETRY_DELAY_MS) {
                     requestGate.withPermit {
                         currentCoroutineContext().ensureActive()
-                        lookup(resolved.rejectedUrls(uid))?.takeIf { it.isRemoteCover() && it !in resolved.rejectedUrls(uid) }
+                        lookup(resolved.rejectedUrls(uid))?.takeIf { supportsCoverRefresh(it) && it !in resolved.rejectedUrls(uid) }
                     }
                 }
                 val coroutine = currentCoroutineContext()
@@ -118,7 +176,13 @@ object CoverLoader {
                     coroutine.ensureActive()
                     val current = url?.takeUnless(resolved.rejectedUrls(uid)::contains)
                     if (inFlight.currentGeneration() == generation) {
-                        if (current != null) resolved.put(uid, current) else resolved.recordMiss(uid)
+                        if (current != null) {
+                            resolved.put(uid, current)
+                            diskStore.put(uid, current)
+                            scheduleDiskFlush()
+                        } else {
+                            resolved.recordMiss(uid)
+                        }
                     }
                     Resolution(current)
                 }
@@ -169,16 +233,72 @@ object CoverLoader {
         return data.takeIf { bounds.outWidth > 0 && bounds.outHeight > 0 }
     }
 
-    /** 清掉所有已解析地址，并让清理前的在途结果失效；活动订阅保留当前画面快照但标记失效。 */
-    fun clear() {
-        synchronized(cacheLock) {
-            inFlight.fence()
-            resolved.clear()
+    /** 清掉所有已解析地址（含持久化缓存），并让清理前的在途结果失效；活动订阅保留当前画面快照但标记失效。 */
+    fun clear(context: Context? = null) {
+        synchronized(diskLock) {
+            val prefs = diskPrefs ?: context?.applicationContext?.getSharedPreferences(DISK_PREFS_NAME, Context.MODE_PRIVATE)
+            synchronized(cacheLock) {
+                inFlight.fence()
+                resolved.clear()
+                diskStore.clear()
+                pendingFlush = null
+                diskPrefs = prefs
+            }
+            prefs?.edit { clear() }
         }
     }
 }
 
-internal fun String.isRemoteCover() = startsWith("http://") || startsWith("https://")
+/** 轻量持久化已解析的 HTTP 封面地址，避免冷启动对 img=null 的推荐/榜单歌曲重新启动 QuickJS 联网查图。 */
+internal class CoverUrlDiskStore(
+    private val maxEntries: Int,
+    private val ttlMs: Long,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    private val entries = LinkedHashMap<String, Pair<Long, String>>(maxEntries, 0.75f, true)
+
+    internal fun loadFrom(raw: Map<String, *>): Map<String, String> {
+        val now = nowMs()
+        val result = LinkedHashMap<String, String>()
+        raw.entries
+            .mapNotNull { (uid, value) ->
+                val text = value as? String ?: return@mapNotNull null
+                val sep = text.indexOf('|')
+                if (sep <= 0) return@mapNotNull null
+                val writtenAt = text.substring(0, sep).toLongOrNull() ?: return@mapNotNull null
+                val url = text.substring(sep + 1)
+                if (!supportsCoverRefresh(url)) return@mapNotNull null
+                if (writtenAt < 0 || now < writtenAt || now - writtenAt >= ttlMs) return@mapNotNull null
+                Triple(uid, writtenAt, url)
+            }
+            .sortedBy { it.second }
+            .takeLast(maxEntries)
+            .forEach { (uid, writtenAt, url) ->
+                entries[uid] = writtenAt to url
+                result[uid] = url
+            }
+        return result
+    }
+
+    fun put(uid: String, url: String) {
+        if (!supportsCoverRefresh(url)) return
+        entries[uid] = nowMs() to url
+        if (entries.size > maxEntries) entries.remove(entries.keys.first())
+    }
+
+    // 列表对旧图的失败回调可能晚于播放器补图，不能清掉已经写入的新地址。
+    fun removeIfMatching(uid: String, url: String): Boolean {
+        if (entries[uid]?.second != url) return false
+        entries.remove(uid)
+        return true
+    }
+
+    fun snapshot(): Map<String, String> = entries.mapValues { (_, pair) -> "${pair.first}|${pair.second}" }
+
+    fun clear() {
+        entries.clear()
+    }
+}
 
 /**
  * 封面地址的进程内有界缓存。

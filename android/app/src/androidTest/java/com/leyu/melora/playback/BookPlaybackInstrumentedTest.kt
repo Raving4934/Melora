@@ -18,15 +18,22 @@ import androidx.media3.session.MediaSession
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.util.concurrent.Futures
+import com.leyu.melora.playback.local.LOCAL_AUDIO_UNAVAILABLE_MESSAGE
+import com.leyu.melora.playback.sdk.BoardItem
+import com.leyu.melora.playback.sdk.BookChapterCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
+import com.leyu.melora.ui.leaderboard.playBoard
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -454,9 +462,319 @@ class BookPlaybackInstrumentedTest {
         }
     }
 
+    @Test fun boardSkipsFilteredPagesAndRecordsOnlyAudioThatStarts() = withBook(resolveQueueItems = true) { player, controller, queue, item ->
+        val testContext = isolatedContext()
+        val id = "board-history-${System.nanoTime()}"
+        val board = BoardItem(id, "离线榜单", id)
+        val cancelled = BoardItem("$id-cancelled", "取消的榜单", "$id-cancelled")
+        val failed = BoardItem("$id-empty", "空榜单", "$id-empty")
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", id).put("name", "测试可播放曲目"))
+        val playable = UiTrack.fromOnline(song)
+        val audio = item(playable).localConfiguration!!.uri
+        val invalidFile = File.createTempFile("invalid-container-", ".wav", testContext.cacheDir).apply { writeText("invalid wave") }
+        val invalid = UiTrack(Uri.fromFile(invalidFile).toString(), "无法解码的文件", "", "")
+        val invalidContainer = UserLibrary.PlayContainer("playlist", "$id-invalid", "不可播放的歌单", null, "kw", "$id-invalid")
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val pages = CopyOnWriteArrayList<Int>()
+        try {
+            withIsolatedUserLibrary {
+                withSavedChapter(song, audio) {
+                    withInjectedPlaybackController(testContext, controller, queue, listen = true) {
+                        main {
+                            PlaybackController.playQueue(testContext, listOf(invalid), container = invalidContainer)
+                        }
+                        await {
+                            player.currentMediaItem?.mediaId == invalid.audioUid &&
+                                (player.playerError != null || PlaybackController.state.value.playbackFailure != null)
+                        }
+                        runBlocking { UserLibrary.enqueueWrite {}.await() }
+                        assertTrue("实际音频解码失败不记为播放", UserLibrary.recentContainers.value.isEmpty())
+
+                        main {
+                            playBoard(testContext, "kw", failed) {
+                                check(it == 1)
+                                SongPage(emptyList(), total = 0, page = 1, allPage = 1)
+                            }
+                        }
+                        await { PlaybackController.state.value.message == "暂无可播放内容" }
+                        runBlocking { UserLibrary.enqueueWrite {}.await() }
+                        assertEquals(invalid.audioUid, main { player.currentMediaItem?.mediaId })
+                        assertTrue(UserLibrary.recentContainers.value.isEmpty())
+
+                        main {
+                            playBoard(testContext, "kw", cancelled) {
+                                started.complete(Unit)
+                                release.await()
+                                SongPage(listOf(song), total = 1, page = 1, allPage = 1)
+                            }
+                        }
+                        await { started.isCompleted }
+                        val oldRequest = main {
+                            PlaybackController::class.java.getDeclaredField("queueLoadJob")
+                                .apply { isAccessible = true }.get(PlaybackController) as Job
+                        }
+                        main {
+                            playBoard(testContext, "kw", board) { page ->
+                                pages += page
+                                when (page) {
+                                    1 -> SongPage(emptyList(), total = 11, page = 1, allPage = 2, pageSize = 10, rawCount = 10)
+                                    2 -> SongPage(listOf(song), total = 11, page = 1, allPage = 2, pageSize = 10)
+                                    else -> error("访问了榜单末页之外的页码")
+                                }
+                            }
+                            assertTrue(oldRequest.isCancelled)
+                        }
+                        release.complete(Unit)
+                        await { player.currentMediaItem?.mediaId == playable.audioUid && player.isPlaying }
+                        await { UserLibrary.recentContainers.value.map { it.id } == listOf(id) }
+                        runBlocking { UserLibrary.enqueueWrite {}.await() }
+                        assertEquals(listOf(1, 2), pages.toList())
+                        assertEquals(1, main { player.mediaItemCount })
+                        val persisted = JSONObject(UserLibrary.exportSnapshot()).getJSONArray("recentContainers")
+                        assertEquals(1, persisted.length())
+                        assertEquals(id, persisted.getJSONObject(0).getString("id"))
+                        main { controller.pause() }
+                    }
+                }
+            }
+        } finally {
+            release.complete(Unit)
+            for (item in listOf(board, cancelled, failed)) OnlineCache.clear("boardSongsPage.kw.${item.bangid}")
+            invalidFile.delete()
+        }
+    }
+
+    @Test fun bufferedContainerRecordsAfterNextOrQueueJump() {
+        val advance = listOf<() -> Unit>(PlaybackController::next, { PlaybackController.jumpTo(1) })
+        for (skip in advance) {
+            withBufferingContainer { _, player, _, next, container, release ->
+                main { skip() }
+                await { player.currentMediaItem?.mediaId == next.audioUid }
+                release()
+                await { player.isPlaying && UserLibrary.recentContainers.value.singleOrNull()?.id == container.id }
+            }
+        }
+    }
+
+    @Test fun failedSelectionAndPausePreserveAcceptedContainerUntilPlaybackStarts() {
+        withBufferingContainer { testContext, player, _, _, container, release ->
+            val missing = File(testContext.cacheDir, "${container.id}-missing.wav")
+            val track = UiTrack(Uri.fromFile(missing).toString(), "缺失的本地歌曲", "", "")
+            main { PlaybackController.playTrack(testContext, track) }
+            await { PlaybackController.state.value.message == LOCAL_AUDIO_UNAVAILABLE_MESSAGE }
+            main { PlaybackController.toggle() }
+            await { !player.playWhenReady }
+            release()
+            await { player.playbackState == Player.STATE_READY }
+            assertTrue(UserLibrary.recentContainers.value.isEmpty())
+            main { PlaybackController.toggle() }
+            await { player.isPlaying && UserLibrary.recentContainers.value.singleOrNull()?.id == container.id }
+        }
+    }
+
+    @Test fun autoAdvanceToManualNextTrackDoesNotRecordUnplayedContainer() {
+        withBufferingContainer(corruptFirst = true) { _, player, controller, next, _, release ->
+            main { assertNotNull(PlaybackController.applyQueueNext(player, next.audioUid)) }
+            await { controller.mediaItemCount == 2 && controller.getMediaItemAt(1).mediaId == next.audioUid }
+            release()
+            await { player.currentMediaItem?.mediaId == next.audioUid && player.isPlaying && controller.isPlaying }
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            assertTrue(UserLibrary.recentContainers.value.isEmpty())
+        }
+    }
+
+    @Test fun removedTrackReaddedByHandDoesNotInheritContainer() {
+        for (insertNext in listOf(false, true)) {
+            readdedTrackRecordsOnlyAfterExplicitSelection(insertNext, restore = false)
+        }
+    }
+
+    @Test fun restoredQueueRetainsManualEntryProvenance() {
+        readdedTrackRecordsOnlyAfterExplicitSelection(insertNext = false, restore = true)
+    }
+
+    private fun readdedTrackRecordsOnlyAfterExplicitSelection(insertNext: Boolean, restore: Boolean) {
+        withBufferingContainer { testContext, player, controller, next, container, release ->
+            val first = main {
+                val selected = checkNotNull(controller.currentMediaItem?.let(TrackRegistry::get))
+                PlaybackController.removeFromQueue(1)
+                selected
+            }
+            val original = listOf(first, next)
+            fun select(index: Int) {
+                PlaybackController.playFromCollection(
+                    testContext, original[index], index, container.queueId, container,
+                    original.map(UiTrack::audioUid), trackAt = original::get,
+                )
+            }
+            await { player.mediaItemCount == 1 && controller.mediaItemCount == 1 }
+            main {
+                if (insertNext) assertNotNull(PlaybackController.applyQueueNext(player, next.audioUid))
+                else PlaybackController.addToQueue(testContext, listOf(next))
+            }
+            await { controller.mediaItemCount == 2 && controller.getMediaItemAt(1).mediaId == next.audioUid }
+            if (restore) {
+                val prefs = testContext.getSharedPreferences("melora-queue", 0)
+                val savedQueue = checkNotNull(prefs.getString("queue", null))
+                main {
+                    controller.pause()
+                    controller.clearMediaItems()
+                }
+                await { player.mediaItemCount == 0 && controller.mediaItemCount == 0 && !prefs.contains("queue") }
+                main {
+                    assertTrue(prefs.edit().putString("queue", savedQueue).putString("queueId", container.queueId)
+                        .putInt("index", 0).commit())
+                    val restored = PlaybackController.javaClass.getDeclaredMethod("restoreQueue", Player::class.java,
+                        Boolean::class.javaPrimitiveType!!).apply { isAccessible = true }
+                        .invoke(PlaybackController, controller, false)
+                    assertEquals(QueueRestoreResult.Restored, restored)
+                    select(0)
+                }
+                await {
+                    controller.currentMediaItem?.mediaId == first.audioUid && controller.playWhenReady &&
+                        controller.playbackState == Player.STATE_BUFFERING
+                }
+            }
+            main { PlaybackController.jumpTo(1) }
+            await { player.currentMediaItem?.mediaId == next.audioUid }
+            release()
+            await { player.isPlaying && controller.isPlaying }
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            assertTrue(UserLibrary.recentContainers.value.isEmpty())
+
+            main { select(1) }
+            await { UserLibrary.recentContainers.value.singleOrNull()?.id == container.id }
+        }
+    }
+
+    @Test fun autoAdvanceToCatalogContinuationRecordsBook() {
+        withBufferingContainer(corruptFirst = true, audiobook = true) { _, player, controller, next, container, release ->
+            await { controller.mediaItemCount > 1 && controller.getMediaItemAt(1).mediaId == next.audioUid }
+            release()
+            await {
+                player.currentMediaItem?.mediaId == next.audioUid && player.isPlaying &&
+                    UserLibrary.recentContainers.value.singleOrNull()?.id == container.id
+            }
+        }
+    }
+
+    @Test fun independentSelectionOfQueuedTrackSupersedesAcceptedContainer() {
+        withBufferingContainer { testContext, player, controller, next, _, release ->
+            main { PlaybackController.playTrack(testContext, next) }
+            await { player.currentMediaItem?.mediaId == next.audioUid }
+            release()
+            await { player.isPlaying && controller.isPlaying }
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            assertTrue(UserLibrary.recentContainers.value.isEmpty())
+        }
+    }
+
+    @Test fun replacingAcceptedContainerRecordsOnlyTheNewSelection() {
+        withBufferingContainer { testContext, player, _, next, container, release ->
+            val replacement = container.copy(id = "${container.id}-other", queueId = "${container.queueId}-other")
+            main { PlaybackController.playQueue(testContext, listOf(next), container = replacement) }
+            await { player.currentMediaItem?.mediaId == next.audioUid }
+            release()
+            await { player.isPlaying && UserLibrary.recentContainers.value.singleOrNull()?.id == replacement.id }
+        }
+    }
+
+    @Test fun clearingQueueRetiresAcceptedContainerEvenIfSameTrackIsReadded() {
+        val clear = listOf<(MediaController) -> Unit>({ PlaybackController.clearQueue() }, MediaController::clearMediaItems)
+        for (clearQueue in clear) {
+            withBufferingContainer { _, player, controller, _, _, release ->
+                val item = main {
+                    val selected = checkNotNull(controller.currentMediaItem)
+                    clearQueue(controller)
+                    selected
+                }
+                await { controller.mediaItemCount == 0 && player.mediaItemCount == 0 }
+                release()
+                main {
+                    controller.addMediaItem(item)
+                    controller.prepare()
+                    controller.play()
+                }
+                await { player.currentMediaItem?.mediaId == item.mediaId && player.isPlaying && controller.isPlaying }
+                runBlocking { UserLibrary.enqueueWrite {}.await() }
+                assertTrue(UserLibrary.recentContainers.value.isEmpty())
+            }
+        }
+    }
+
+    private fun withBufferingContainer(
+        corruptFirst: Boolean = false,
+        audiobook: Boolean = false,
+        test: (Context, ExoPlayer, MediaController, UiTrack, UserLibrary.PlayContainer, () -> Unit) -> Unit,
+    ) {
+        val testContext = isolatedContext()
+        val id = "buffering-container-${System.nanoTime()}"
+        val book = BookAlbumRef("kw", id).takeIf { audiobook }
+        val songs = if (book != null) (100..105).map { number ->
+            OnlineSong(JSONObject(track(number).raw.toString()).put("songmid", "$id-$number").put("albumId", id))
+        } else listOf("首曲", "次曲").mapIndexed { index, name ->
+            OnlineSong(JSONObject().put("source", "kw").put("songmid", "$id-$index").put("name", name))
+        }
+        val tracks = songs.map(UiTrack::fromOnline)
+        val invalid = if (corruptFirst) File(testContext.cacheDir, "$id.wav").apply { writeText("invalid wave") }
+            else null
+        val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val container = if (book != null) {
+            UserLibrary.PlayContainer("book", book.playlistId, "缓冲测试专辑", null, book.source, book.queueId)
+        } else UserLibrary.PlayContainer("playlist", id, "缓冲测试歌单", null, "kw", "playlist.kw.$id")
+        val continuationKey = book?.let { BookChapterCache.key(it, 2) }
+        if (continuationKey != null) {
+            OnlineCache.put(continuationKey, KwBookApi.BookChapters(songs.drop(1), hasMore = false, page = 2))
+        }
+        try {
+            withBook(
+                resolveQueueItems = true,
+                resolveQueueItem = { requested, audio ->
+                    if (requested.lastPathSegment == tracks.first().audioUid) {
+                        entered.countDown()
+                        check(released.await(15, TimeUnit.SECONDS)) { "等待释放首曲缓冲超时" }
+                        invalid?.let(Uri::fromFile) ?: audio
+                    } else audio
+                },
+            ) { player, controller, queue, item ->
+                val audio = tracks.map(item).first().localConfiguration!!.uri
+                try {
+                    withIsolatedUserLibrary {
+                        withSavedChapter(songs.first(), audio) {
+                            withSavedChapter(songs[1], audio) {
+                                withInjectedPlaybackController(testContext, controller, queue, listen = true) {
+                                    main {
+                                        val initial = if (corruptFirst || audiobook) tracks.take(1) else tracks
+                                        PlaybackController.playQueue(testContext, initial, container = container)
+                                    }
+                                    await {
+                                        entered.count == 0L && controller.currentMediaItem?.mediaId == tracks.first().audioUid &&
+                                            controller.playWhenReady && controller.playbackState == Player.STATE_BUFFERING
+                                    }
+                                    assertTrue(UserLibrary.recentContainers.value.isEmpty())
+                                    test(testContext, player, controller, tracks[1], container, released::countDown)
+                                    main { controller.pause() }
+                                    runBlocking { UserLibrary.enqueueWrite {}.await() }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    released.countDown()
+                }
+            }
+        } finally {
+            invalid?.delete()
+            continuationKey?.let(OnlineCache::clear)
+        }
+    }
+
     private fun withBook(
         load: suspend (BookAlbumRef, Int) -> KwBookApi.BookChapters = { _, p -> page(p) },
         resolveQueueItems: Boolean = false,
+        resolveQueueItem: (requested: Uri, audio: Uri) -> Uri = { _, audio -> audio },
         test: (ExoPlayer, MediaController, BookPlaybackQueue, (UiTrack) -> MediaItem) -> Unit,
     ) {
         val file = silentWav()
@@ -465,7 +783,7 @@ class BookPlaybackInstrumentedTest {
             val builder = ExoPlayer.Builder(context)
             if (resolveQueueItems) {
                 val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(context)) { spec ->
-                    if (spec.uri.scheme == "melora") spec.withUri(Uri.fromFile(file)) else spec
+                    if (spec.uri.scheme == "melora") spec.withUri(resolveQueueItem(spec.uri, Uri.fromFile(file))) else spec
                 }
                 builder.setMediaSourceFactory(DefaultMediaSourceFactory(source))
             }
@@ -573,12 +891,14 @@ class BookPlaybackInstrumentedTest {
         controller: MediaController,
         queue: BookPlaybackQueue,
         detailUid: String? = null,
+        listen: Boolean = false,
         block: () -> Unit,
     ) {
         val names = listOf(
             "controller", "controllerFuture", "bookQueue", "appContext", "currentQueueId", "collectionSource",
             "lastSavedQueue", "playbackPreflight", "queueLoadJob", "urlPrefetchJob",
             "urlPrefetchUid", "pendingPlayback", "detailUid", "localQueueCheck", "lyricPrefetchUid", "lyricPrefetchJob",
+            "pendingContainerHistory", "positionJob", "lyricJob", "artworkJob", "artworkSource",
         )
         val fields = names.associateWith { name ->
             PlaybackController.javaClass.getDeclaredField(name).apply { isAccessible = true }
@@ -605,6 +925,11 @@ class BookPlaybackInstrumentedTest {
                 fields.getValue("lastSavedQueue").set(PlaybackController, null)
                 // 只验证播放与断点时，跳过无关的网络封面和歌词刷新。
                 if (detailUid != null) fields.getValue("detailUid").set(PlaybackController, detailUid)
+                if (listen) {
+                    assertNull("测试需要空闲的播放控制器", previous["positionJob"])
+                    PlaybackController::class.java.getDeclaredMethod("attach", MediaController::class.java)
+                        .apply { isAccessible = true }.invoke(PlaybackController, controller)
+                }
             }
             block()
             main {
@@ -614,7 +939,8 @@ class BookPlaybackInstrumentedTest {
             }
         } finally {
             main {
-                listOf("playbackPreflight", "queueLoadJob", "urlPrefetchJob", "localQueueCheck", "lyricPrefetchJob").forEach { name ->
+                listOf("playbackPreflight", "queueLoadJob", "urlPrefetchJob", "localQueueCheck", "lyricPrefetchJob",
+                    "positionJob", "lyricJob", "artworkJob").forEach { name ->
                     (fields.getValue(name).get(PlaybackController) as? Job)
                         ?.takeIf { it !== previous[name] }?.cancel()
                 }

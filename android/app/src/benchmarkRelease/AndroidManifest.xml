@@ -5,6 +5,7 @@
         <provider
             android:name="com.leyu.melora.benchmark.LibraryFixtureProvider"
             android:authorities="${applicationId}.fixture"
+            android:permission="android.permission.DUMP"
             android:exported="true" />
     </application>
 </manifest>

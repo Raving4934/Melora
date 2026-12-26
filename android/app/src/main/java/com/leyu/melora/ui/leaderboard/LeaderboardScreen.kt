@@ -9,7 +9,6 @@ import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
-import com.leyu.melora.ui.common.recordContainerPlayback
 import com.leyu.melora.ui.common.PlayAllPill
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
@@ -85,6 +84,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,6 +121,7 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.ui.common.rememberOnlineSongCover
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.PullRefreshContainer
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.KwBookApi
@@ -144,7 +146,7 @@ import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.PlaybackBars
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.pageInput
-import com.leyu.melora.ui.common.COVER_SKELETON_DELAY_MS
+import com.leyu.melora.ui.common.rememberCoverSkeleton
 import com.leyu.melora.ui.common.CoverSkeleton
 import com.leyu.melora.ui.common.finishSkeleton
 import com.leyu.melora.ui.common.ShimmerBox
@@ -168,13 +170,17 @@ import kotlinx.coroutines.launch
 internal const val BOARD_DIRECTORY_TTL_MS = 12 * 60 * 60 * 1000L
 internal const val BOARD_PREVIEW_TTL_MS = 30 * 60 * 1000L
 private const val BOARD_PREVIEW_LIMIT = 3
+// 首页会同时预览多个榜单。没有总数且整页都被过滤时，最多再试三页。
+private const val BOARD_UNKNOWN_SKIPS = 3
 private fun boardPageCacheKey(platform: String, boardId: String) = "boardSongsPage.$platform.$boardId"
 private fun bookBoardPreviewCacheKey(platform: String, boardId: String) = "boardBooksPreview.$platform.$boardId"
 
 private enum class LeaderboardLoad { Initial, Retry, Refresh }
 private class LeaderboardRequest(val kind: LeaderboardLoad)
+private fun boardDirectoryCacheKey(platform: PlatformSource) = "boards.${platform.id}"
+
 private class LeaderboardPage(val platform: PlatformSource, val listState: LazyListState) {
-    val cacheKey = "boards.${platform.id}"
+    val cacheKey = boardDirectoryCacheKey(platform)
     var boards by mutableStateOf(OnlineCache.peek<List<BoardItem>>(cacheKey).orEmpty())
         private set
     var previews = previewsFor(boards, emptyMap())
@@ -199,14 +205,32 @@ private class LeaderboardPage(val platform: PlatformSource, val listState: LazyL
 
 private data class BoardSelection(val platform: PlatformSource, val board: BoardItem)
 
-/** 榜单只保存完整首屏。前三条预览从同一份首屏截取。 */
+private val BoardSelectionSaver = listSaver<BoardSelection?, String>(
+    save = { target ->
+        target?.let { listOf(it.platform.id, it.board.bangid, it.board.name.take(256)) }.orEmpty()
+    },
+    restore = { fields ->
+        val platform = PlatformSource.musicPlatform(fields.getOrNull(0))
+        val bangid = fields.getOrNull(1)
+        val name = fields.getOrNull(2)
+        if (platform == null || bangid.isNullOrBlank() || name.isNullOrBlank()) null
+        else {
+            val board = OnlineCache.peek<List<BoardItem>>(boardDirectoryCacheKey(platform))
+                ?.firstOrNull { it.bangid == bangid }
+                ?: BoardItem(id = bangid, name = name, bangid = bangid)
+            BoardSelection(platform, board)
+        }
+    },
+)
+
+/** 榜单保存完整的首批可播结果。预览、快捷播放及详情沿用同一份快照。 */
 internal suspend fun loadBoardFirstPage(
     context: Context,
     platform: String,
     boardId: String,
     force: Boolean = false,
     onCached: (SongPage) -> Unit = {},
-    fetch: suspend () -> SongPage,
+    fetch: suspend (Int) -> SongPage,
 ): SongPage = OnlineCache.refreshPage(
     context, boardPageCacheKey(platform, boardId), BOARD_PREVIEW_TTL_MS, songPageCodec,
     force = force,
@@ -214,7 +238,10 @@ internal suspend fun loadBoardFirstPage(
     acceptCached = { it.list.isNotEmpty() },
     cacheResult = { it.list.isNotEmpty() },
     onCached = onCached,
-) { fetch().forRequestedPage(1) }
+) { firstPlayableBoardPage(fetch) }
+
+private suspend fun firstPlayableBoardPage(fetch: suspend (Int) -> SongPage): SongPage =
+    fetch(1).forRequestedPage(1).loadUntilPlayable(maxUnknownSkips = BOARD_UNKNOWN_SKIPS, fetch = fetch)
 
 private data class BoardPreviewEntry(
     val name: String,
@@ -254,7 +281,7 @@ private suspend fun loadBoardPreviewEntries(
         }.map(OnlinePlaylist::boardPreviewEntry)
     } else {
         loadBoardFirstPage(context, platform, board.bangid, force, onCached = { onCached(it.previewEntries()) }) {
-            OnlineRepository.boardSongs(context, platform, board.bangid, page = 1)
+            OnlineRepository.boardSongs(context, platform, board.bangid, page = it)
         }.previewEntries()
     }
 
@@ -293,26 +320,28 @@ private class BoardPreview(private val platform: String, private val board: Boar
     }
 }
 
-private fun playBoard(context: Context, platform: String, board: BoardItem) {
-    val queueId = "board.$platform.${board.bangid}"
-    val cacheKey = boardPageCacheKey(platform, board.bangid)
-    val cached = OnlineCache.peek<SongPage>(cacheKey)
-    recordContainerPlayback(
-        UserLibrary.PlayContainer(
-            kind = "board",
-            id = board.bangid,
-            name = board.name,
-            img = board.img ?: cached?.list?.firstOrNull()?.img,
-            source = platform,
-            queueId = queueId,
-        ),
+private fun BoardItem.playContainer(platform: String, artwork: String?): UserLibrary.PlayContainer =
+    UserLibrary.PlayContainer(
+        kind = "board",
+        id = bangid,
+        name = name,
+        img = img ?: artwork,
+        source = platform,
+        queueId = "board.$platform.$bangid",
     )
+
+internal fun playBoard(
+    context: Context,
+    platform: String,
+    board: BoardItem,
+    loadPage: suspend (Int) -> SongPage = { OnlineRepository.boardSongs(context, platform, board.bangid, it) },
+) {
+    val queueId = "board.$platform.${board.bangid}"
     PlaybackController.requestQueue(
-        context, queueId, cacheKey, songs = SongPage::list,
+        context, queueId, boardPageCacheKey(platform, board.bangid), songs = SongPage::list,
+        container = { songs -> board.playContainer(platform, songs.firstOrNull()?.img) },
         cacheTtlMs = BOARD_PREVIEW_TTL_MS, codec = songPageCodec,
-    ) {
-        OnlineRepository.boardSongs(context, platform, board.bangid, 1).forRequestedPage(1)
-    }
+    ) { firstPlayableBoardPage(loadPage) }
 }
 
 private val peakBadges = listOf(Color(0xFFB93253), Color(0xFFAB5014), Color(0xFF315FBF))
@@ -405,7 +434,7 @@ fun LeaderboardScreen(
     val listState = key(platform.id) { rememberLazyListState() }
     val page = remember(platform.id) { LeaderboardPage(platform, listState) }
     FastScrollToTopEffect(scrollToTopRequest, listState)
-    var selectedBoard by remember { mutableStateOf<BoardSelection?>(null) }
+    var selectedBoard by rememberSaveable(stateSaver = BoardSelectionSaver) { mutableStateOf<BoardSelection?>(null) }
 
     OnHomeListReselect(reselectRequest, listState, selectedBoard != null) {
         selectedBoard = null
@@ -456,9 +485,9 @@ fun LeaderboardScreen(
                     }
                 }.onFailure { failure ->
                     if (current.kind == LeaderboardLoad.Refresh) {
-                        PlaybackController.postMessage(context, failure.message ?: "榜单同步失败")
+                        PlaybackController.postMessage(context, failure.catalogMessage("榜单同步失败"))
                     } else if (page.boards.isEmpty()) {
-                        page.error = failure.message ?: "榜单加载失败"
+                        page.error = failure.catalogMessage("榜单加载失败")
                     }
                 }
                 if (current.kind == LeaderboardLoad.Refresh) {
@@ -496,7 +525,15 @@ fun LeaderboardScreen(
             )
             val genreColumns = leaderboardGenreColumnCount(contentWidth.value)
             val coverSize = (contentWidth - GENRE_BOARD_SPACING_DP.dp * (genreColumns - 1)) / genreColumns
-            val visible = visibleLeaderboard(page)
+            // 首屏先画等高卡片，切平台时先保留旧榜。仅慢请求显示骨架，连切不重置计时。
+            val skeleton = rememberCoverSkeleton(null, page.loading)
+            var previous by remember { mutableStateOf<LeaderboardPage?>(null) }
+            val visible = when {
+                skeleton -> null
+                page.loading -> previous
+                else -> page
+            }
+            SideEffect { previous = visible }
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
                 expectedTopBarHeight = chromeTitleHeight(),
@@ -518,6 +555,7 @@ fun LeaderboardScreen(
                     ) { shown ->
                         if (shown == null) {
                             SkeletonLeaderboard(
+                                showDetails = skeleton,
                                 modifier = Modifier.fillMaxSize().testTag("leaderboard-loading")
                                     .padding(top = LocalChromeTopInset.current + FeaturedTopGap),
                                 genreColumns = genreColumns,
@@ -541,21 +579,6 @@ fun LeaderboardScreen(
             }
         }
     }
-}
-
-/** 快速命中磁盘时从旧榜直接过渡到新榜。慢请求进入等高占位，连切平台不重置等待时间。 */
-@Composable
-private fun visibleLeaderboard(page: LeaderboardPage): LeaderboardPage? {
-    val ready = page.takeUnless { it.loading }
-    var visible by remember { mutableStateOf(ready) }
-    val since = remember(visible) { SystemClock.uptimeMillis() }
-    LaunchedEffect(ready) {
-        if (ready === visible) return@LaunchedEffect
-        if (ready == null) delay(COVER_SKELETON_DELAY_MS)
-        else if (visible == null) finishSkeleton(since)
-        visible = ready
-    }
-    return visible
 }
 
 @Composable
@@ -776,19 +799,21 @@ internal fun BoardDetailContent(
         suspend fun fetch(number: Int) = loadPage(context, platform.id, board.bangid, number)
         try {
             runCatchingCancellable {
-                val result = if (target == 1) {
+                if (target == 1) {
                     loadBoardFirstPage(context, platform.id, board.bangid, force = current.force, onCached = { cached ->
                         if (page?.list.isNullOrEmpty()) page = cached
-                    }) { fetch(1) }
-                } else fetch(target)
-                val merged = previous?.append(result, target) ?: result
-                merged.loadUntilPlayable(previous?.list?.size ?: 0, ::fetch)
+                    }, fetch = ::fetch)
+                } else {
+                    val result = fetch(target)
+                    val merged = previous?.append(result, target) ?: result.forRequestedPage(target)
+                    merged.loadUntilPlayable(previous?.list?.size ?: 0, BOARD_UNKNOWN_SKIPS, ::fetch)
+                }
             }.onSuccess {
                 if (it.list.isNotEmpty() || page?.list.isNullOrEmpty()) page = it
             }.onFailure {
-                if (page?.list.isNullOrEmpty()) error = it.message ?: "榜单歌曲加载失败"
-                else if (previous != null) PlaybackController.postMessage(context, it.message ?: "加载更多失败")
-                else if (current.force) PlaybackController.postMessage(context, it.message ?: "榜单同步失败")
+                if (page?.list.isNullOrEmpty()) error = it.catalogMessage("榜单歌曲加载失败")
+                else if (previous != null) PlaybackController.postMessage(context, it.catalogMessage("加载更多失败"))
+                else if (current.force) PlaybackController.postMessage(context, it.catalogMessage("榜单同步失败"))
             }
         } finally {
             request = null
@@ -804,21 +829,12 @@ internal fun BoardDetailContent(
     }
 
     fun playBoard(tracks: List<OnlineSong>) {
-        recordContainerPlayback(
-            UserLibrary.PlayContainer(
-                kind = "board",
-                id = board.bangid,
-                name = board.name,
-                img = board.img ?: songs.firstOrNull()?.img,
-                source = platform.id,
-                queueId = queueId,
-            ),
-        )
         PlaybackController.playQueue(
             context,
             tracks.toUiTracks(),
             0,
             queueId,
+            container = board.playContainer(platform.id, songs.firstOrNull()?.img),
         )
     }
     val playAll = { playBoard(songs) }
@@ -922,21 +938,12 @@ internal fun BoardDetailContent(
                                     selection.toggle(song.uid)
                                     return@play
                                 }
-                                recordContainerPlayback(
-                                    UserLibrary.PlayContainer(
-                                        kind = "board",
-                                        id = board.bangid,
-                                        name = board.name,
-                                        img = board.img ?: snapshot.firstOrNull()?.img,
-                                        source = platform.id,
-                                        queueId = queueId,
-                                    ),
-                                )
                                 PlaybackController.playFromCollection(
                                     context,
                                     selected = UiTrack.fromOnline(song),
                                     startIndex = index,
                                     queueId = queueId,
+                                    container = board.playContainer(platform.id, snapshot.firstOrNull()?.img),
                                     sourceUids = sourceUids,
                                 ) { trackIndex -> UiTrack.fromOnline(snapshot[trackIndex]) }
                             },
@@ -1069,6 +1076,7 @@ internal fun SkeletonLeaderboard(
     featuredLayout: FeaturedBoardLayout,
     genreColumns: Int,
     modifier: Modifier = Modifier,
+    showDetails: Boolean = true,
 ) = WithSkeletonPulse {
     Column(
         modifier = modifier.fillMaxWidth().clearAndSetSemantics {},
@@ -1080,6 +1088,7 @@ internal fun SkeletonLeaderboard(
                     layout = featuredLayout,
                     modifier = cell,
                     header = {
+                        if (!showDetails) return@FeaturedBoardFrame
                         if (featuredLayout.isGrid) {
                             Row(
                                 modifier = Modifier.fillMaxSize(),
@@ -1101,10 +1110,11 @@ internal fun SkeletonLeaderboard(
                             ShimmerBox(Modifier.fillMaxWidth().aspectRatio(1f).align(Alignment.CenterStart), cornerRadius = 12.dp)
                         }
                     },
-                    previews = { BoardPreviewSkeleton(featuredLayout) },
+                    previews = { if (showDetails) BoardPreviewSkeleton(featuredLayout) },
                 )
             }
         }
+        if (!showDetails) return@Column
         GenreHeading(featuredLayout, loading = true)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp)) {
             repeat(genreColumns) {
@@ -1186,7 +1196,7 @@ private fun BoardPeekCard(
             } else {
                 CompactBoardHeader(
                     title = board.name,
-                    cover = previewCover ?: board.img?.takeIf { loaded || failed },
+                    cover = previewCover ?: board.img,
                     coverKind = if (previewCover == null) CoverKind.Board else previewCoverKind,
                     accent = accent,
                     onOpen = onOpen,

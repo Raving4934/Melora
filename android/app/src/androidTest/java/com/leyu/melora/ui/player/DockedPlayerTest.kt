@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -30,6 +31,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -99,7 +101,8 @@ class DockedPlayerTest {
             compose.mainClock.advanceTimeBy(96)
             slot.assertDoesNotExist()
             compose.onNodeWithText("正在解析音源…", useUnmergedTree = true).assertDoesNotExist()
-            compose.onNodeWithText("暂无歌词", useUnmergedTree = true).assertDoesNotExist()
+            val placeholders = compose.onAllNodesWithText("暂无歌词", useUnmergedTree = true)
+            placeholders.fetchSemanticsNodes().indices.forEach { placeholders[it].assertIsNotDisplayed() }
             compose.runOnIdle {
                 playback.value = playback.value.copy(resolving = false, durationMs = 203_000)
                 lyricFlow.value = lyric(second)

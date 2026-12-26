@@ -7,10 +7,6 @@ import com.leyu.melora.playback.UserLibrary
 
 private val libraryFeedbackHandler by lazy { Handler(Looper.getMainLooper()) }
 
-internal fun recordContainerPlayback(container: UserLibrary.PlayContainer) {
-    UserLibrary.enqueueWrite { UserLibrary.markContainerPlayed(container) }
-}
-
 /** 保存由用户库负责，操作结果在主线程显示，关闭菜单不会丢掉写入。 */
 internal fun <T> submitLibraryWrite(
     failureMessage: String = "无法保存，请重试",

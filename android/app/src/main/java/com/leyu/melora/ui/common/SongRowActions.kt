@@ -71,8 +71,11 @@ internal fun SongRowActions(
     onDeleteLocal: (() -> Unit)? = null,
     beforeMore: (@Composable () -> Unit)? = null,
     beforeQuickActions: (@Composable () -> Unit)? = null,
+    actionsEnabled: () -> Boolean = { true },
     song: () -> OnlineSong,
 ) {
+    val enabled = actionsEnabled()
+    val guardedMore = onMore?.let { action -> { if (actionsEnabled()) action() } }
     val compact: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             beforeQuickActions?.invoke()
@@ -84,8 +87,9 @@ internal fun SongRowActions(
             }
             beforeMore?.invoke()
             if (onMore != null || selectionMode) SongRowSelectionAction(
-                selectionMode, selected, onMore, onToggle,
+                selectionMode, selected, guardedMore, onToggle,
                 modifier = if (beforeMore == null) Modifier else Modifier.width(SongActionWidth),
+                enabled = enabled,
             )
         }
     }
@@ -99,7 +103,7 @@ internal fun SongRowActions(
         // 双列曲库和听书沿用各自的完整菜单，避免收起快捷按钮后丢失操作。
         val usePopup = isWideSongListWindow() && !compactWithDuration
         val favorite = isFavorite || item.uid in state.favorites.value
-        var open by remember(item.uid, local?.uri, selectionMode, usePopup) { mutableStateOf(false) }
+        var open by remember(item.uid, local?.uri, selectionMode, usePopup, enabled) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!selectionMode) {
                 beforeQuickActions?.invoke()
@@ -115,25 +119,35 @@ internal fun SongRowActions(
                         fontSize = 12.sp, color = TextSub, textAlign = TextAlign.End, maxLines = 1,
                     )
                 }
-                if (!compactWithDuration) SongQuickActions(item, favorite)
+                if (!compactWithDuration) SongQuickActions(item, favorite, actionsEnabled = actionsEnabled)
             }
             beforeMore?.invoke()
             Box {
+                val showMore = if (usePopup) ({ if (actionsEnabled()) open = true }) else guardedMore
                 SongRowSelectionAction(
-                    selectionMode, selected, if (usePopup) ({ open = true }) else onMore, onToggle,
+                    selectionMode, selected, showMore, onToggle,
                     modifier = Modifier.size(SongActionWidth, 42.dp),
                     horizontalMore = compactWithDuration && local != null,
+                    enabled = enabled,
                 )
-                if (usePopup && !selectionMode) {
+                if (usePopup && !selectionMode && enabled) {
                     val shape = RoundedCornerShape(16.dp)
                     val contentDensity = LocalDensity.current
+                    val eInk = MeloraAppearance.isEInk
+                    val light = !MeloraAppearance.isDark && !eInk
                     DropdownMenu(
                         expanded = open,
                         onDismissRequest = { open = false },
                         shape = shape,
-                        containerColor = CardWhite,
+                        containerColor = if (eInk) CardWhite else androidx.compose.ui.graphics.Color.Transparent,
                         tonalElevation = 0.dp,
-                        modifier = Modifier.border(MeloraAppearance.cardBorder, shape),
+                        modifier = Modifier
+                            .glassPanel(
+                                baseColor = if (light) com.leyu.melora.ui.theme.LightSheetFrost.base else CardWhite,
+                                shape = shape,
+                                frostTint = if (light) com.leyu.melora.ui.theme.LightSheetFrost.tint else androidx.compose.ui.graphics.Color.Unspecified,
+                            )
+                            .then(if (eInk) Modifier.border(MeloraAppearance.cardBorder, shape) else Modifier),
                     ) {
                         // Popup 使用独立窗口，菜单内容沿用列表在大屏上的显示比例。
                         CompositionLocalProvider(LocalDensity provides contentDensity) {
@@ -142,7 +156,10 @@ internal fun SongRowActions(
                                     item, local, favorite, popup = true,
                                     onRemoveFromPlaylist = onRemoveFromPlaylist, onDeleteLocal = onDeleteLocal,
                                     onAdd = { state.playlistTarget = item },
-                                    afterClose = { action -> open = false; action() },
+                                    afterClose = { action ->
+                                        open = false
+                                        if (actionsEnabled()) action()
+                                    },
                                 )
                             }
                         }
@@ -155,12 +172,23 @@ internal fun SongRowActions(
 
 /** 快捷操作的点击行为由行尾与手机抽屉共用。 */
 @Composable
-private fun SongQuickActions(song: OnlineSong, favorite: Boolean, afterClose: ((() -> Unit) -> Unit)? = null) {
+private fun SongQuickActions(
+    song: OnlineSong,
+    favorite: Boolean,
+    afterClose: ((() -> Unit) -> Unit)? = null,
+    actionsEnabled: () -> Boolean = { true },
+) {
     val context = LocalContext.current
     @Composable fun QuickAction(icon: ImageVector, label: String, active: Boolean = false, click: () -> Unit) {
         if (afterClose == null) {
-            IconButton(onClick = click, modifier = Modifier.size(SongActionWidth, 42.dp)) {
-                Icon(icon, label, tint = if (active) AccentRed else TextSub, modifier = Modifier.size(19.dp))
+            val enabled = actionsEnabled()
+            IconButton(
+                onClick = { if (actionsEnabled()) click() },
+                enabled = enabled,
+                modifier = Modifier.size(SongActionWidth, 42.dp),
+            ) {
+                val tint = if (!enabled) TextMuted else if (active) AccentRed else TextSub
+                Icon(icon, label, tint = tint, modifier = Modifier.size(19.dp))
             }
         } else {
             SheetAction(icon, label, active = active) { afterClose(click) }

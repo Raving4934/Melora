@@ -1053,6 +1053,18 @@ class LocalMediaTest {
         assertEquals(scanned.lyricDocumentIds, LocalMediaStore.updateMetadata(original, updated)?.lyricDocumentIds)
     }
 
+    @Test fun localSearchRespectsFieldBoundariesAndTheDisplayedSortOrder() {
+        val first = localSong("a", title = "First", artist = "Blue Whale", album = "Night")
+        val second = localSong("b", uri = "file:///hidden/path/bluE.MP3")
+        val library = listOf(second, first)
+        assertEquals(library, filterLocalSongs(library, "  BLUE  "))
+        assertEquals(listOf(first), filterLocalSongs(library, "nIGHT"))
+        assertEquals(listOf(second), filterLocalSongs(library, "blue.mp3"))
+        assertTrue(filterLocalSongs(library, "hidden").isEmpty())
+        assertTrue(filterLocalSongs(library, "FirstBlue").isEmpty())
+        assertTrue(filterLocalSongs(library, "   ") === library)
+    }
+
     private fun localSong(
         id: String = "ms_1",
         title: String = "夜曲",

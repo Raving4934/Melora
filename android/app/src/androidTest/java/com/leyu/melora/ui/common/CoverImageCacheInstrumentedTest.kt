@@ -276,6 +276,44 @@ class CoverImageCacheInstrumentedTest {
         }
     }
 
+    @Test fun switchingBetweenLocalAndNetworkArtworkKeepsCallbacksAndSize() {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            val file = File.createTempFile("row-cover", ".png", context.cacheDir)
+            val local = file.toURI().toString()
+            val url = mutableStateOf(local)
+            val loaded = AtomicInteger()
+            val failed = AtomicInteger()
+            try {
+                file.writeBytes(fixture.server.png)
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                compose.setContent {
+                    CoverImage(
+                        url.value, CoverKind.Song, Modifier.size(48.dp).testTag("cover"),
+                        onSuccess = { loaded.incrementAndGet() }, onError = { failed.incrementAndGet() },
+                    )
+                }
+                compose.waitUntil(5_000) { loaded.get() == 1 }
+                val cover = compose.onNodeWithTag("cover")
+                val size = cover.fetchSemanticsNode().size
+                assertEquals(0, fixture.server.requests.get())
+                compose.runOnIdle { url.value = "$local-missing" }
+                compose.waitUntil(5_000) { failed.get() == 1 }
+                assertEquals(size, cover.fetchSemanticsNode().size)
+                compose.runOnIdle { url.value = fixture.server.url(92) }
+                compose.waitUntil(5_000) { loaded.get() == 2 }
+                compose.runOnIdle { url.value = local }
+                compose.waitUntil(5_000) { loaded.get() == 3 }
+                assertEquals(size, cover.fetchSemanticsNode().size)
+                assertEquals(1, fixture.server.requests.get())
+                assertEquals(1, failed.get())
+            } finally {
+                SingletonImageLoader.setUnsafe(previous)
+                file.delete()
+            }
+        }
+    }
+
     @Test fun visibleBookRetainsItsOldImageUntilValidatedReplacementArrives() {
         Fixture(context).use { fixture ->
             val previous = SingletonImageLoader.get(context)

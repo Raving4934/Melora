@@ -1,6 +1,8 @@
 package com.leyu.melora.playback.sdk
 
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.ui.common.RecommendationSongs
+import com.leyu.melora.ui.common.withRecommendationArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -114,6 +116,8 @@ class CoverLoaderTest {
             })
             assertEquals(2, attempts)
             assertNull(CoverLoader.cachedUrl(song))
+            val container = RecommendationSongs.Daily.container().copy(img = "https://example.com/fallback.jpg")
+            assertEquals(container.img, container.withRecommendationArtwork(listOf(song)).img)
             assertNull(CoverLoader.recover(song, url) { error("失败冷却应阻止重复解析") })
             assertNull(CoverLoader.observe(song) { error("新订阅不能捡回坏图") }.first())
         } finally {
@@ -269,6 +273,43 @@ class CoverLoaderTest {
         assertEquals(3, cache.size)
         assertNull(cache.peek("song-0"))
         assertEquals("https://example.com/new", cache.peek("song-new"))
+    }
+
+    @Test
+    fun diskStoreRoundTripsExpiresAndBoundsEntries() {
+        var now = 1_000L
+        val store = CoverUrlDiskStore(maxEntries = 2, ttlMs = 10_000L, nowMs = { now })
+        store.put("a", "https://example.com/a.jpg")
+        now = 2_000L
+        store.put("b", "https://example.com/b.jpg")
+        now = 3_000L
+        store.put("c", "https://example.com/c.jpg")
+        val saved = store.snapshot()
+        assertEquals(2, saved.size)
+        assertNull(saved["a"])
+
+        val reloaded = CoverUrlDiskStore(maxEntries = 2, ttlMs = 10_000L, nowMs = { 12_500L })
+        val loaded = reloaded.loadFrom(saved + mapOf("bad" to "no-pipe", "ftp" to "100|ftp://x"))
+        // "b" written at 2000 expired at 12500 (age 10500 >= 10000); "c" written at 3000 still valid.
+        assertEquals(mapOf("c" to "https://example.com/c.jpg"), loaded)
+
+        reloaded.clear()
+        assertTrue(reloaded.snapshot().isEmpty())
+    }
+
+    @Test
+    fun failedCoverIsNotRestoredFromDiskAndLateFailureKeepsItsReplacement() {
+        val store = CoverUrlDiskStore(2, 10_000L) { 100L }
+        val old = "https://example.org/old"
+        val current = "https://example.org/current"
+        store.put("song", old)
+        assertTrue(store.removeIfMatching("song", old))
+        assertTrue(store.snapshot().isEmpty())
+        assertFalse(store.removeIfMatching("song", old))
+        store.put("song", current)
+        assertFalse(store.removeIfMatching("song", old))
+        val restarted = CoverUrlDiskStore(2, 10_000L) { 200L }
+        assertEquals(mapOf("song" to current), restarted.loadFrom(store.snapshot()))
     }
 
     @Test

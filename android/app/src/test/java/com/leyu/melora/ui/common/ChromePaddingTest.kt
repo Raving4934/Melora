@@ -40,19 +40,22 @@ class ChromePaddingTest {
     @Test fun selfRegistrationDoesNotInvalidateUnchangedMaterialButNestedHeadersDo() {
         val geometry = ChromeHeaderGeometry()
         val own = HazeState()
+        val owner = Any()
         val source = derivedStateOf { geometry.sourceFor(1, own) }
-        val bounds = derivedStateOf { geometry.minimumTop to geometry.materialBottom(96.dp) }
+        // 双行标签的实际高度直到布局时才确定，首帧只知道系统栏高度。
+        val bounds = derivedStateOf { geometry.minimumTop to geometry.materialBottom(owner, 24.dp) }
         val observer = SnapshotStateObserver { it() }
         var invalidations = 0
         observer.start()
         try {
             observer.observeReads(Any(), { invalidations++ }) {
                 assertSame(own, source.value)
-                assertEquals(0.dp to 96.dp, bounds.value)
+                assertEquals(0.dp to 24.dp, bounds.value)
             }
-            geometry.update(Any(), 0.dp, 96.dp, 1, own)
+            geometry.update(owner, 0.dp, 96.dp, 1, own)
             Snapshot.sendApplyNotifications()
             assertEquals(0, invalidations)
+            assertEquals(96.dp, geometry.materialBottom(Any(), 24.dp))
             val child = HazeState()
             geometry.update(Any(), 96.dp, 144.dp, 2, child)
             Snapshot.sendApplyNotifications()
@@ -64,14 +67,14 @@ class ChromePaddingTest {
 
     @Test fun firstFrameMaterialAlreadyCoversTheKnownHeader() {
         val geometry = ChromeHeaderGeometry()
-        assertEquals(96.dp, geometry.materialBottom(96.dp))
         val owner = Any()
+        assertEquals(96.dp, geometry.materialBottom(owner, 96.dp))
         geometry.update(owner, 0.dp, 96.dp, 1, null)
-        assertEquals(96.dp, geometry.materialBottom(96.dp))
+        assertEquals(96.dp, geometry.materialBottom(owner, 96.dp))
         geometry.update(Any(), 96.dp, 144.dp, 2, null)
-        assertEquals(144.dp, geometry.materialBottom(96.dp))
+        assertEquals(144.dp, geometry.materialBottom(owner, 96.dp))
         // 输入区加高后不必等上一帧登记结果才能扩大遮罩。
-        assertEquals(180.dp, geometry.materialBottom(180.dp))
+        assertEquals(180.dp, geometry.materialBottom(owner, 180.dp))
     }
 
 

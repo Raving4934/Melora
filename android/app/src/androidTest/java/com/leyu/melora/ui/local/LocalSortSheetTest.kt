@@ -6,13 +6,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -34,6 +34,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class LocalSortSheetTest {
@@ -50,9 +51,15 @@ class LocalSortSheetTest {
         val up = compose.onNodeWithText("升序")
         val down = compose.onNodeWithText("降序")
         compose.awaitStable(down)
-        down.assertTouchHeightIsEqualTo(48.dp).performTouchInput { click(Offset(center.x, 2f)) }
+        val minHeight = with(compose.density) { 48.dp.roundToPx() }
+        fun SemanticsNodeInteraction.assertDirectionTouchHeight() = apply {
+            // 布局两侧取整可多出一个物理像素，最小触控范围仍为 48 dp。
+            val height = fetchSemanticsNode().touchBoundsInRoot.height.roundToInt()
+            assertTrue("触摸高度为 ${height}px，预期 ${minHeight}–${minHeight + 1}px", height in minHeight..(minHeight + 1))
+        }
+        down.assertDirectionTouchHeight().performTouchInput { click(Offset(center.x, 2f)) }
         down.assertIsSelected()
-        up.assertTouchHeightIsEqualTo(48.dp).performTouchInput { click(Offset(center.x, height - 2f)) }
+        up.assertDirectionTouchHeight().performTouchInput { click(Offset(center.x, height - 2f)) }
         up.assertIsSelected()
     }
 

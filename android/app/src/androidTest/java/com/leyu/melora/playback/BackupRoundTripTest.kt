@@ -1027,24 +1027,39 @@ class BackupRoundTripTest {
     }
 
     @Test
-    fun playbackCheckpointReturnsWhileRecoveryCommitWaitsAndSavesAfterward() = runBlocking<Unit> {
-        val chapter = chapter("recovery-checkpoint", interval = "10:00")
-        val track = UiTrack.fromOnline(chapter)
+    fun bookCheckpointReturnsWhileRecoveryCommitWaitsAndSavesAfterward() =
+        playbackCheckpointDuringRecovery(book = true)
+
+    @Test
+    fun longMusicCheckpointDoesNotOverwriteTheRestoredRecord() =
+        playbackCheckpointDuringRecovery(book = false)
+
+    private fun playbackCheckpointDuringRecovery(book: Boolean) = runBlocking<Unit> {
+        val song = OnlineSong(JSONObject()
+            .put("source", "kw").put("songmid", "restoring-progress")
+            .put("name", "恢复检查点夹具").put("interval", "10:00").apply {
+                if (book) put("albumId", "backup-book").put("isBookChapter", true)
+            })
+        val track = UiTrack.fromOnline(song)
+        val key = song.uid
         val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
-        assertTrue(prefs.edit().putLong(chapter.uid, 8_000L).commit())
+        assertTrue(prefs.edit().putLong(key, 8_000L).commit())
         BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.PROGRESS))
-        assertTrue(prefs.edit().putLong(chapter.uid, 11_000L).commit())
+        assertTrue(prefs.edit().putLong(key, 11_000L).commit())
+        val item = MediaItem.Builder().setMediaId(track.audioUid).build()
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
             when (method.name) {
                 "addListener", "removeListener" -> null
-                "getCurrentMediaItem" -> MediaItem.Builder().setMediaId(track.audioUid).build()
+                "getCurrentMediaItem" -> item
                 "getCurrentPosition" -> 20_000L
                 "getDuration" -> 600_000L
                 "getPlaybackState" -> Player.STATE_READY
                 else -> error(method.name)
             }
         } as Player
-        val progress = withContext(Dispatchers.Main) { PlaybackProgress(player, prefs, { track }, { true }) }
+        val progress = withContext(Dispatchers.Main) {
+            PlaybackProgress(player, prefs, { uid -> track.takeIf { it.audioUid == uid } }, { true })
+        }
         val committing = CountDownLatch(1)
         val releaseCommit = CountDownLatch(1)
         context.commitAction = { name ->
@@ -1055,18 +1070,21 @@ class BackupRoundTripTest {
         }
         val recovery = async(Dispatchers.IO) { BackupManager.recoverInterruptedRestore(context) }
         try {
-            assertTrue(committing.await(5, TimeUnit.SECONDS))
-            val checkpoint = async(Dispatchers.Main) { progress.checkpoint() }
-            assertTrue(withTimeoutOrNull(3_000L) { checkpoint.await(); true } == true)
-            assertEquals(11_000L, prefs.getLong(chapter.uid, 0L))
+            try {
+                assertTrue(committing.await(5, TimeUnit.SECONDS))
+                val checkpoint = async(Dispatchers.Main) { progress.checkpoint() }
+                assertTrue(withTimeoutOrNull(3_000L) { checkpoint.await(); true } == true)
+                assertEquals(11_000L, prefs.getLong(key, 0L))
+            } finally {
+                releaseCommit.countDown()
+            }
+            recovery.await()
+            assertEquals(8_000L, prefs.getLong(key, 0L))
         } finally {
-            releaseCommit.countDown()
+            context.commitAction = null
+            withContext(Dispatchers.Main) { progress.close() }
         }
-        recovery.await()
-        context.commitAction = null
-        assertEquals(8_000L, prefs.getLong(chapter.uid, 0L))
-        withContext(Dispatchers.Main) { progress.close() }
-        assertEquals(20_000L, prefs.getLong(chapter.uid, 0L))
+        assertEquals(if (book) 20_000L else 8_000L, prefs.getLong(key, 0L))
     }
 
     @Test

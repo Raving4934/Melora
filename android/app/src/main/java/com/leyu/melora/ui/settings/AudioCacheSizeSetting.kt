@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,7 @@ import com.leyu.melora.playback.formatCacheBytes
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraAlertDialog
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -137,18 +139,25 @@ private fun CacheLimitDialog(maxCacheMb: Int, onDismiss: () -> Unit, onSave: (In
         audioCacheMbFromGb(draft.text.toString())?.let(onSave)
     }
 
+    val palette = currentMeloraSheetPalette()
+    val eInk = palette.isEInk
     MeloraAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设置缓存上限", color = SettingsTextMain, fontWeight = FontWeight.SemiBold) },
+        title = { Text("设置缓存上限", color = palette.textMain, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(
                 modifier = Modifier.widthIn(max = 288.dp).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 val fieldFill = when {
+                    eInk -> palette.card
                     invalid -> MeloraAppearance.tintRed
                     focused -> MeloraAppearance.tintBlue
-                    else -> MeloraAppearance.softFill
+                    else -> palette.softFill
+                }
+                val fieldBorder = when {
+                    eInk -> MeloraAppearance.cardBorder
+                    else -> null
                 }
                 BasicTextField(
                     state = draft,
@@ -157,8 +166,8 @@ private fun CacheLimitDialog(maxCacheMb: Int, onDismiss: () -> Unit, onSave: (In
                             contentDescription = "最大缓存大小"
                             if (invalid) error(errorMessage)
                         },
-                    textStyle = TextStyle(color = SettingsTextMain, fontSize = 17.sp, fontWeight = FontWeight.Medium),
-                    cursorBrush = SolidColor(SettingsBrandBlue),
+                    textStyle = TextStyle(color = palette.textMain, fontSize = 17.sp, fontWeight = FontWeight.Medium),
+                    cursorBrush = SolidColor(palette.brand),
                     lineLimits = TextFieldLineLimits.SingleLine,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                     onKeyboardAction = { saveDraft() },
@@ -166,19 +175,20 @@ private fun CacheLimitDialog(maxCacheMb: Int, onDismiss: () -> Unit, onSave: (In
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 50.dp)
                                 .background(fieldFill, RoundedCornerShape(12.dp))
+                                .then(if (fieldBorder != null) Modifier.border(fieldBorder, RoundedCornerShape(12.dp)) else Modifier)
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Box(Modifier.weight(1f)) { innerField() }
-                            Text("G", color = SettingsTextSub, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("G", color = palette.textSub, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         }
                     },
                 )
                 Text(
                     if (invalid) errorMessage else "0 G 表示不限制缓存大小。",
                     fontSize = 12.sp,
-                    color = if (invalid) MaterialTheme.colorScheme.error else SettingsTextSub,
+                    color = if (invalid) MaterialTheme.colorScheme.error else palette.textSub,
                 )
             }
         },
@@ -186,15 +196,15 @@ private fun CacheLimitDialog(maxCacheMb: Int, onDismiss: () -> Unit, onSave: (In
             TextButton(
                 onClick = ::saveDraft,
                 enabled = candidate != null,
-                colors = ButtonDefaults.textButtonColors(contentColor = SettingsBrandBlue),
+                colors = ButtonDefaults.textButtonColors(contentColor = palette.brand),
             ) { Text("保存", fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = SettingsTextSub)) {
+            TextButton(onClick = onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = palette.textSub)) {
                 Text("取消")
             }
         },
         containerColor = SettingsCardBg,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
     )
 }

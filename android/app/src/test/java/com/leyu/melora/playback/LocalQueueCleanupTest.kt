@@ -67,10 +67,15 @@ class LocalQueueCleanupTest {
         val key = PlaybackController.KEY_QUEUE_NEXT
         val prefs = saved(listOf(local("before"), local("a"), local("b"), local("c")), 1)
         prefs.values[key] = 2
+        val queue = JSONArray(prefs.values["queue"] as String)
+        queue.getJSONObject(2).put("addedByHand", true)
+        prefs.values["queue"] = queue.toString()
         fun remove(id: String) = pruneSavedLocalQueue(prefs.prefs, DeletedLocalFiles(setOf(id), emptySet()))
         assertTrue(remove("before"))
         assertEquals(0, prefs.values["index"])
         assertEquals(1, prefs.values[key])
+        val remaining = JSONArray(prefs.values["queue"] as String)
+        assertTrue(remaining.getJSONObject(1).optBoolean("addedByHand"))
         assertTrue(remove("b"))
         assertFalse(prefs.values.containsKey(key))
         prefs.values[key] = 1

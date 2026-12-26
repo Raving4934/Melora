@@ -19,6 +19,7 @@ import androidx.media3.session.MediaSession
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.util.concurrent.Futures
+import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -27,6 +28,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -62,21 +64,128 @@ class PlaybackQueueAppendInstrumentedTest {
     private fun readSavedPosition() = savedQueuePosition(prefs.all, checkpointPrefs.all) ?: -1L
     private fun track(id: String) = UiTrack(id, "同名歌曲", "测试歌手", "测试专辑")
 
+    @Test fun librarySongTapsKeepManualOrderAndUseTheSelectedSourceIndex() =
+        withCollectionPlayback { player, controller, fileTrack ->
+            val audio = fileTrack("library").uid
+            val queueId = "user_playlist.test"
+            val songs = List(3) { index ->
+                OnlineSong(JSONObject().put("source", "local").put("songmid", "library-$index")
+                    .put("name", "测试曲目").put("localUri", audio))
+            }
+            val source = LibraryPlaybackSource(songs)
+            val ids = songs.map(OnlineSong::audioUid)
+            val reordered = listOf(ids[2], ids[0], ids[1])
+            try {
+                main {
+                    TrackRegistry.registerAll(songs.map(UiTrack::fromOnline))
+                    controller.setMediaItems(reordered.map { MediaItem.Builder().setMediaId(it).setUri(audio).build() })
+                    controller.prepare()
+                    field("currentQueueId").set(PlaybackController, queueId)
+                    field("collectionSource").set(PlaybackController, CollectionQueueSource(ids))
+                }
+                await { player.playbackState == Player.STATE_READY && uids(player) == reordered }
+                for (index in listOf(1, 0)) {
+                    main { PlaybackController.playLibrarySong(testContext, source, index, queueId) }
+                    await { player.currentMediaItem?.mediaId == ids[index] && uids(player) == reordered }
+                }
+            } finally {
+                main { TrackRegistry.forget(ids) }
+            }
+        }
+
+    @Test fun newerPlaybackAndClearCancelInFlightLibraryOrder() =
+        withCollectionPlayback { player, _, fileTrack ->
+            val replacement = fileTrack("newer")
+            for (clear in listOf(false, true)) {
+                val entered = CountDownLatch(1)
+                val resume = CountDownLatch(1)
+                val source = LibraryPlaybackSource(object : AbstractList<OnlineSong>() {
+                    override val size = 2
+                    override fun get(index: Int): OnlineSong {
+                        if (index == 0) {
+                            entered.countDown()
+                            resume.await(5, TimeUnit.SECONDS)
+                        }
+                        return OnlineSong(JSONObject().put("source", "local").put("songmid", "old-$index"))
+                    }
+                })
+                val job = main {
+                    PlaybackController.playLibrarySong(testContext, source, 1, "library.favorites")
+                    field("playbackPreflight").get(PlaybackController) as Job
+                }
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    main {
+                        if (clear) PlaybackController.clearQueue()
+                        else PlaybackController.playQueue(testContext, listOf(replacement))
+                    }
+                    assertTrue(job.isCancelled)
+                } finally {
+                    resume.countDown()
+                }
+                val expected = if (clear) emptyList() else listOf(replacement.uid)
+                await { job.isCompleted && uids(player) == expected }
+            }
+        }
+
     @Test fun localLibraryTapReplacesFilteredAndSelectedQueues() =
         withCollectionPlayback { player, _, fileTrack ->
             val tracks = listOf("a", "b", "c").map(fileTrack)
             val selected = tracks[1]
             val sourceUids = tracks.map(UiTrack::uid)
-            for (subqueueId in listOf("local.search", "local.selection")) {
-                main { PlaybackController.playQueue(testContext, listOf(selected), queueId = subqueueId) }
-                await { uids(player) == listOf(selected.uid) }
+            val subqueues = mapOf(
+                "local.search" to listOf(selected),
+                "local.selection" to listOf(selected),
+                "local.songs.shuffle" to tracks.asReversed(),
+            )
+            for ((subqueueId, subqueue) in subqueues) {
+                main { PlaybackController.playQueue(testContext, subqueue, queueId = subqueueId) }
+                await { uids(player) == subqueue.map(UiTrack::uid) }
                 main {
                     PlaybackController.playFromCollection(
-                        testContext, selected, 1, "local.songs", sourceUids = sourceUids, trackAt = tracks::get,
+                        testContext, selected, 1, LocalSongsContent().queueId, sourceUids = sourceUids, trackAt = tracks::get,
                     )
                 }
                 await { uids(player) == sourceUids && player.currentMediaItemIndex == 1 }
             }
+        }
+
+    @Test fun switchingLocalSortUsesThatOrderWithoutClearingTheQueueFirst() =
+        withCollectionPlayback { player, _, fileTrack ->
+            val ascending = listOf("a", "b", "c").map(fileTrack)
+            val descending = ascending.asReversed()
+            val selected = ascending[1]
+            val next = fileTrack("manual-next")
+            val ascendingQueueId = LocalSongsContent().queueId
+            val descendingQueueId = LocalSongsContent(ascending = false).queueId
+
+            fun select(tracks: List<UiTrack>, queueId: String, index: Int = 1) = main {
+                PlaybackController.playFromCollection(
+                    testContext, tracks[index], index, queueId,
+                    sourceUids = tracks.map(UiTrack::uid), trackAt = tracks::get,
+                )
+            }
+
+            select(ascending, ascendingQueueId)
+            await { uids(player) == ascending.map(UiTrack::uid) && player.currentMediaItemIndex == 1 }
+            main { PlaybackController.removeFromQueue(0) }
+            await { uids(player) == ascending.drop(1).map(UiTrack::uid) }
+            main { PlaybackController.addToQueueNext(testContext, next) }
+            val edited = listOf(selected.uid, next.uid, ascending.last().uid)
+            await { uids(player) == edited }
+            select(ascending, ascendingQueueId, index = 2)
+            await { uids(player) == edited && player.currentMediaItemIndex == 2 }
+
+            val expected = descending.map(UiTrack::uid)
+            select(descending, descendingQueueId)
+            await {
+                uids(player) == expected && player.currentMediaItemIndex == 1 &&
+                    player.nextMediaItemIndex == 2
+            }
+            main { PlaybackController.clearQueue() }
+            await { player.mediaItemCount == 0 }
+            select(descending, descendingQueueId)
+            await { uids(player) == expected && player.currentMediaItemIndex == 1 && player.nextMediaItemIndex == 2 }
         }
 
     @Test fun selectingTheEndOfFirstPagePlaysIntoTheLoadedSecondPage() =
@@ -289,7 +398,7 @@ class PlaybackQueueAppendInstrumentedTest {
             val tracks = listOf(fileTrack("b")) + List(9_999) { index -> fileTrack("local-$index") }
             val selected = tracks.first()
             val sourceUids = tracks.map(UiTrack::uid)
-            val queueId = "local.songs"
+            val queueId = LocalSongsContent().queueId
             main {
                 PlaybackController.playFromCollection(
                     testContext, selected, 0, queueId, sourceUids = sourceUids, trackAt = tracks::get,
@@ -1324,6 +1433,10 @@ class PlaybackQueueAppendInstrumentedTest {
         try {
             // 同UID出现两次，必须按原始下标恢复，不能在过滤后再按UID选第一项。
             writeQueueSnapshot(listOf(track("repeat"), track(""), track("middle"), track("repeat")), 3, 17_000L)
+            val original = JSONArray(prefs.getString("queue", "[]"))
+            original.getJSONObject(2).put("addedByHand", true)
+            prefs.edit().putString("queue", original.toString()).putString("queueId", "collection")
+                .putInt(PlaybackController.KEY_QUEUE_NEXT, 2).apply()
             restoreQueue(controller, autoPlay = false)
             await { controller.mediaItemCount == 3 }
             main {
@@ -1333,7 +1446,11 @@ class PlaybackQueueAppendInstrumentedTest {
                 assertFalse(controller.playWhenReady)
             }
             assertEquals("有效快照须重新落盘，后续检查点不能再指向旧下标", 2, prefs.getInt("index", -1))
-            assertEquals(3, JSONArray(prefs.getString("queue", "[]")).length())
+            val repaired = JSONArray(prefs.getString("queue", "[]"))
+            assertEquals(1, prefs.getInt(PlaybackController.KEY_QUEUE_NEXT, -1))
+            assertEquals(listOf(false, true, false), (0 until repaired.length()).map {
+                repaired.getJSONObject(it).optBoolean("addedByHand")
+            })
             main { controller.clearMediaItems() }
             restoreQueue(controller, autoPlay = false)
             await { controller.mediaItemCount == 3 }

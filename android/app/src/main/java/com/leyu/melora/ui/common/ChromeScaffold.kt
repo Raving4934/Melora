@@ -105,13 +105,24 @@ internal class ChromeHeaderGeometry {
     val hasSecondaryRow: Boolean get() = regions.values.any { it.hasSecondaryRow }
     val minimumTop: Dp get() = regions.values.minOfOrNull { it.top } ?: 0.dp
     val maximumBottom: Dp get() = regions.values.maxOfOrNull { it.bottom } ?: 0.dp
-    // 已知栏高作为首帧范围；登记尚未完成时不能先创建1px遮罩，下一帧再重建模糊层。
-    fun materialBottom(knownBottom: Dp): Dp = maxOf(maximumBottom, knownBottom)
+    // 自身范围在画笔中由实际画布高度兜底。只合并其他栏，避免未知高度的本栏首次登记后重建同一遮罩。
+    fun materialBottom(owner: Any, knownBottom: Dp): Dp =
+        regions.entries.fold(knownBottom) { bottom, (key, region) ->
+            if (key === owner) bottom else maxOf(bottom, region.bottom)
+        }
 
     /** 首帧即使用自身正文；只有更深层正文可接管，绝不采样包含当前顶栏的祖先区域。 */
-    fun sourceFor(depth: Int, ownSource: HazeState): HazeState = regions.values
-        .filter { it.depth > depth && it.source != null }
-        .maxByOrNull { it.depth }?.source ?: ownSource
+    fun sourceFor(depth: Int, ownSource: HazeState): HazeState {
+        var deepest = depth
+        var source = ownSource
+        for (region in regions.values) {
+            if (region.depth > deepest && region.source != null) {
+                deepest = region.depth
+                source = region.source
+            }
+        }
+        return source
+    }
 
     fun update(owner: Any, top: Dp, bottom: Dp, depth: Int, source: HazeState?, hasSecondaryRow: Boolean = false) {
         regions[owner] = Region(top, bottom, depth, source, hasSecondaryRow)
@@ -308,7 +319,7 @@ internal fun ChromeScaffold(
                             .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                     ) {
                         if (!delegatesHeader) ChromeMaterial(
-                            activeSource, enabled, headerTop, geometry, headerColor, hasSecondaryRow,
+                            activeSource, enabled, headerTop, geometry, owner, headerColor, hasSecondaryRow,
                             knownBottom = headerTop + (if (root) systemTop else 0.dp) + (expectedTopBarHeight ?: 0.dp),
                         )
                         // 材质与交互内容分层：仅背景向下渐隐，文字/按钮仍按原区域裁切。
@@ -374,6 +385,7 @@ private fun BoxScope.ChromeMaterial(
     enabled: Boolean,
     topOffset: Dp,
     geometry: ChromeHeaderGeometry,
+    owner: Any,
     canvas: Color = MeloraAppearance.canvas,
     hasSecondaryRow: Boolean = false,
     knownBottom: Dp,
@@ -383,8 +395,8 @@ private fun BoxScope.ChromeMaterial(
         Box(Modifier.matchParentSize().background(canvas))
         return
     }
-    val bounds by remember(geometry, topOffset, knownBottom) {
-        derivedStateOf { (geometry.minimumTop - topOffset) to (geometry.materialBottom(knownBottom) - topOffset) }
+    val bounds by remember(geometry, owner, topOffset, knownBottom) {
+        derivedStateOf { (geometry.minimumTop - topOffset) to (geometry.materialBottom(owner, knownBottom) - topOffset) }
     }
     val start = with(density) { bounds.first.toPx() }
     val end = with(density) { bounds.second.toPx() }.coerceAtLeast(start + 1f)
@@ -394,13 +406,7 @@ private fun BoxScope.ChromeMaterial(
     val fadeHeight = with(density) { if (protectActions) 28.dp.roundToPx() else 0 }
     // 两端斜率归零，避免操作栏下沿与正文交界出现线性渐变的横带。
     // 仅双行材质使用平滑曲线；单行保留原来的线性遮色与60%渐隐。
-    val smoothRamp = remember {
-        List(17) { index ->
-            val t = index / 16f
-            t * t * (3f - 2f * t)
-        }
-    }
-    val ramp = remember(protectActions) { if (protectActions) smoothRamp else listOf(0f, 1f) }
+    val ramp = if (protectActions) smoothRamp else linearRamp
     // 双行材质在最后一栏内部平滑收边，不能越过正文起点遮住静止首行。
     // 用实际画布高度兜住首次测量（未知栏高尚未登记），不依赖下一帧回写尺寸。
     val fade = remember(start, end, fadeHeight, protectActions, ramp) {
@@ -467,10 +473,15 @@ private fun BoxScope.ChromeMaterial(
             .hazeBlur(
                 input = HazeInput.Sources(state, retention = HazeSourceRetention.ClearWhenUnavailable),
                 style = blurStyle,
-                // 对应原全分辨率采样，避免降采样改变渐变末端的边缘与细节。
                 performanceMode = HazePerformanceMode.Quality,
             ).drawBehind { drawRect(materialVeil) },
     )
+}
+
+private val linearRamp = listOf(0f, 1f)
+private val smoothRamp = List(17) { index ->
+    val t = index / 16f
+    t * t * (3f - 2f * t)
 }
 
 /** 保留 Hero 下方原控制条的位置，吸顶后才加入同一渐变材质范围。 */
@@ -500,7 +511,7 @@ internal fun ChromeFloatingBar(
     Box(
         modifier = modifier.height(height),
     ) {
-        ChromeMaterial(activeSource, enabled && pinned, topOffset, geometry, hasSecondaryRow = pinned, knownBottom = topOffset + layoutHeight)
+        ChromeMaterial(activeSource, enabled && pinned, topOffset, geometry, owner, hasSecondaryRow = pinned, knownBottom = topOffset + layoutHeight)
         Box(Modifier.matchParentSize().clipToBounds()) {
             CompositionLocalProvider(LocalChromeBlurEnabled provides (enabled && pinned)) { content() }
         }

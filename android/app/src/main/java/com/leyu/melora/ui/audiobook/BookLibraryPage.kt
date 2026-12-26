@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -69,7 +70,7 @@ internal fun BookLibraryPage(
                 check(sorts.isNotEmpty()) { "听书排序读取失败，请重试" }
                 LibraryMetadata(categories, category, sorts)
             }.onSuccess { metadata = it }
-                .onFailure { error = it.message ?: "听书分类读取失败，请重试" }
+                .onFailure { error = it.catalogMessage("听书分类读取失败，请重试") }
         } finally {
             loading = false
         }

@@ -1,6 +1,5 @@
 package com.leyu.melora.ui.audiobook
 
-import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,17 +58,13 @@ internal class BookShelves(
         loading = true
         KwBookAvailability.prune()
         refreshing = refresh
-        val skeletonSince = if (books.isEmpty() && !failed) SystemClock.uptimeMillis() else null
         try {
             val next = runCatchingCancellable {
                 request(refresh) { cached ->
-                    if (books.isEmpty()) {
-                        skeletonSince?.let { finishSkeleton(it) }
-                        books = cached.byTitle()
-                    }
+                    // 命中磁盘快照直接展示，不等待骨架屏最小停留时间。
+                    if (books.isEmpty()) books = cached.byTitle()
                 }.byTitle()
             }.getOrNull().orEmpty()
-            if (books.isEmpty()) skeletonSince?.let { finishSkeleton(it) }
             currentCoroutineContext().ensureActive()
             // 上游偶尔漏栏，保留该栏已有书目，不能用其他榜单或栏目代替。
             if (next.isNotEmpty()) books = books + next
