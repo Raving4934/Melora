@@ -62,7 +62,7 @@ class PcmOutputInstrumentedTest {
             val timeline = SinglePeriodTimeline(1_000_000L, true, false, false, null, item)
             val format = Format.Builder().setSampleRate(rate).setChannelCount(2).build()
             return PlaybackInput(AudioSink.AudioSinkConfig.Builder(format).setTimeline(timeline)
-                .setMediaPeriodId(MediaPeriodId(timeline.getUidOfPeriod(0), period)).build())
+                .setMediaPeriodId(MediaPeriodId(timeline.getUidOfPeriod(0), period)).build(), flacBits = 0)
         }
         try {
             val current = item()

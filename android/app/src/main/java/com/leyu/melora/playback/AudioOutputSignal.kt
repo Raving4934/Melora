@@ -11,10 +11,8 @@ import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioOutputProvider
-import androidx.media3.exoplayer.audio.AudioSink
 import com.leyu.melora.R
 import com.leyu.melora.playback.usb.DsdBlockReason
 import com.leyu.melora.playback.usb.DsdCarrier
@@ -74,20 +72,6 @@ internal fun MediaItem.signalKey(
 ): PlaybackSignalKey? {
     if (resolution == null && localConfiguration?.uri?.scheme == "melora") return null
     return PlaybackSignalKey(playbackSlotKey(), resolution?.cacheResource?.key ?: resolution?.localUri ?: resolution?.resourceId)
-}
-
-/** 在 Media3 配置输入时固定文件身份，后续排空、换设备及 DSD 交接都沿用该输入。 */
-@androidx.annotation.OptIn(UnstableApi::class)
-internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
-    val format = config.format
-    val outputChannelMapping = config.outputChannelMapping
-    val key = config.mediaPeriodId?.let { period ->
-        val timeline = config.timeline
-        val index = timeline.getIndexOfPeriod(period.periodUid)
-        if (index == C.INDEX_UNSET) return@let null
-        val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
-        timeline.getWindow(window, Timeline.Window()).mediaItem.signalKey()
-    }
 }
 
 private fun khz(rate: Int) = (rate / 1000f).toString().removeSuffix(".0")
@@ -414,12 +398,10 @@ internal class PcmOutputRoute(
     private var usesWiredBuffer = false
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
     private var appliedEffects: AudioEffects.Preset? = bypassedEffects
-    private var decodedFormat: Format? = null
-    private var key: PlaybackSignalKey? = null
+    private var input: PlaybackInput? = null
     private var canBypass = false
-    private var sourceEncoding = C.ENCODING_INVALID
-    private var dsdBitRate = 0
-    private var dsdDecision: DsdModeDecision? = null
+    var dsdDecision: DsdModeDecision? = null
+        private set
     val direct get() = selection?.bitPerfect == true
     var volume = 1f
         set(value) {
@@ -437,8 +419,7 @@ internal class PcmOutputRoute(
         }
     }
 
-    fun updateDsdState(bitRate: Int, decision: DsdModeDecision?) {
-        dsdBitRate = bitRate
+    fun updateDsdState(decision: DsdModeDecision?) {
         dsdDecision = decision
         refresh()
     }
@@ -452,28 +433,23 @@ internal class PcmOutputRoute(
         config: PlaybackInput,
         speed: Float,
         canBypass: Boolean,
-        sourceEncoding: Int,
-        dsdBitRate: Int = 0,
         dsdDecision: DsdModeDecision?,
         usbGeneration: Long,
     ) {
         this.speed = speed
         this.canBypass = canBypass
-        this.sourceEncoding = sourceEncoding
-        this.dsdBitRate = dsdBitRate
+        input = config
         this.dsdDecision = dsdDecision
         androidRoute.configure()
         usbExclusiveGeneration = usbGeneration
-        decodedFormat = config.format
-        key = config.key
         appliedEffects = if (direct || dsdDecision is DsdCarrier) bypassedEffects else null
         refresh()
     }
 
     fun <T : Any> openAndroid(config: AudioOutputProvider.OutputConfig, create: () -> T): T {
-        val decoded = checkNotNull(decodedFormat)
-        val exact = decoded.sampleRate == config.sampleRate && decoded.channelCount == Integer.bitCount(config.channelMask)
-        return mixer.open(config, exact, canBypass && sourceEncoding == config.encoding, create).also {
+        val source = checkNotNull(input)
+        val exact = source.format.sampleRate == config.sampleRate && source.format.channelCount == Integer.bitCount(config.channelMask)
+        return mixer.open(config, exact, canBypass && source.sourceEncoding == config.encoding, create).also {
             if (direct) appliedEffects = bypassedEffects
         }
     }
@@ -511,7 +487,7 @@ internal class PcmOutputRoute(
     }
 
     private fun refreshAndroid(value: AudioTrack) {
-        val decoded = decodedFormat ?: return
+        val source = input ?: return
         val liveDevices = value.activeRoutes()
         val device = liveDevices.singleOrNull()
         val liveUsb = device?.takeIf { it.isUsbOutput() }
@@ -523,15 +499,15 @@ internal class PcmOutputRoute(
         val activeUsb = selection?.takeIf { it.deviceId == liveUsb?.id && mixer.isActive(value, it) }
         publish(
             value.outputSignal(
-                context, decoded, key, displayDevices, activeUsb,
-                appliedEffects, speed, volume, dsdBitRate,
+                context, source.format, source.key, displayDevices, activeUsb,
+                appliedEffects, speed, volume, source.dsdBitRate,
                 routed = liveDevices.isNotEmpty(),
             ),
         )
     }
 
     private fun refreshUsbExclusive(output: UsbDirectAudioOutput) {
-        val decoded = decodedFormat ?: return
+        val source = input ?: return
         val bridge = output.bridge
         val state = UsbExclusiveAudio.state.value
         if (!state.enabled || state.generation != usbExclusiveGeneration || bridge.isClosed || output.failed) return
@@ -539,7 +515,7 @@ internal class PcmOutputRoute(
         val alt = bridge.alt
         val mode = bridge.dsdMode
         val channels = context.channelLayoutLabel(alt.channels)
-        val bitRate = dsdBitRate
+        val bitRate = source.dsdBitRate
         val label = if (bitRate > 0) dsdRateLabel(bitRate) else null
         val volume = state.volume
         val hw = volume.hardware
@@ -568,7 +544,7 @@ internal class PcmOutputRoute(
                     context.getString(R.string.audio_usb_software_gain, String.format(Locale.ROOT, "%.1f", it))
                 }
                 status = context.getString(R.string.audio_pcm_usb_exclusive, bridge.uacVersion)
-                processing = context.pcmProcessing(decoded, label, rate, alt.channels, appliedEffects, speed, gain)
+                processing = context.pcmProcessing(source.format, label, rate, alt.channels, appliedEffects, speed, gain)
                     .ifEmpty { context.getString(R.string.audio_pcm_bypass) }
                 val bits = if (alt.bitResolution == alt.subslotSize * 8) alt.bitResolution.toString()
                     else "${alt.bitResolution}/${alt.subslotSize * 8}"
@@ -580,12 +556,12 @@ internal class PcmOutputRoute(
         } else volumeNotice
         val playing = output.isPlaying
         val signal = OutputSignal(
-            decoded = context.decodedDescription(decoded, bitRate),
+            decoded = context.decodedDescription(source.format, bitRate),
             processing = processing,
             output = format,
             device = "USB · ${bridge.deviceName}",
             status = status,
-            key = key,
+            key = source.key,
             routed = playing,
             notice = notice,
             routeType = AudioDeviceInfo.TYPE_USB_DEVICE,

@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import com.google.common.primitives.ImmutableIntArray
+import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.UsbDirectAudioOutputTest.FakeBridge
 import java.io.ByteArrayOutputStream
@@ -378,6 +379,51 @@ class PcmPipelineTest {
             assertFalse(bridge.flushed)
             assertFalse(sink.hasPendingData())
         }
+    }
+
+    @Test fun inputKeepsDecodedFlacPrecisionAndMapsMonoOnlyForStereoOutput() {
+        val decoded = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setSampleRate(96_000)
+            .setPcmEncoding(C.ENCODING_PCM_FLOAT).setChannelCount(2).build()
+        val config = AudioSink.AudioSinkConfig.Builder(decoded).build()
+        val lossless = PlaybackInput(config, flacBits = 24)
+        val rounded = PlaybackInput(config, flacBits = 32)
+        assertTrue(lossless.exact)
+        assertEquals(C.ENCODING_PCM_24BIT, lossless.preferredPcm(wide = true).pcmEncoding)
+        assertSame(decoded, lossless.preferredPcm(wide = false))
+        assertFalse(rounded.exact)
+        assertSame(decoded, rounded.preferredPcm(wide = true))
+        val right = ImmutableIntArray.of(1)
+        val remapped = PlaybackInput(AudioSink.AudioSinkConfig.Builder(decoded).setOutputChannelMapping(right).build(), 24)
+        assertFalse(remapped.exact)
+        assertEquals(1, remapped.preferredPcm(wide = true).channelCount)
+        assertEquals(right, remapped.mappingFor(1))
+        assertEquals(ImmutableIntArray.of(1, 1), remapped.mappingFor(2))
+        assertNull(lossless.mappingFor(2))
+    }
+
+    @Test fun directDsdHandoffSplitsUnplayedBytesAtTheOriginalInputBoundaries() {
+        val format = Format.Builder().setSampleMimeType(MELORA_DSD_MIME_TYPE).setSampleRate(352_800).setChannelCount(2).build()
+        fun input() = PlaybackInput(AudioSink.AudioSinkConfig.Builder(format).build(), flacBits = 0)
+        val a = input()
+        val b = input()
+        val timeline = OutputTimeline(format.sampleRate, 2) { fail("提前发送了位置跳变") }
+        timeline.mark(20_000, 1f, false, a)
+        timeline.written = 14_112
+        assertEquals(30_000L, timeline.mediaTime(10_000))
+        timeline.mark(5_000_000, 1f, false, b)
+        timeline.written += 7_056
+        timeline.mark(9_000_000, 1f, true, b)
+        timeline.written += 8
+        val bytes = ByteArray(14_120) { it.toByte() }
+        val tail = ArrayDeque<DsdTail>()
+        timeline.prependDsd(bytes, tail)
+        assertEquals(listOf(a, b, b), tail.map { it.request })
+        assertEquals(listOf(30_000L, 5_000_000L, 9_000_000L), tail.map { it.timeUs })
+        assertEquals(listOf(false, false, true), tail.map { it.jump })
+        assertEquals(listOf(7_056, 7_056, 8), tail.map { it.bytes.remaining() })
+        val restored = ByteBuffer.allocate(bytes.size)
+        tail.forEach { restored.put(it.bytes) }
+        assertArrayEquals(bytes, restored.array())
     }
 
     private class RecordingSink(preset: AudioEffects.Preset) : AutoCloseable {

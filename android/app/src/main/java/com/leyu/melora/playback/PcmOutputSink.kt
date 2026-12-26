@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Timeline
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -30,6 +31,51 @@ import com.leyu.melora.playback.usb.selectDsdOutputMode
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
+/** 在 Media3 配置输入时固定文件身份，后续排空、换设备及 DSD 交接都沿用该输入。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PlaybackInput(config: AudioSink.AudioSinkConfig, flacBits: Int) {
+    val format = config.format
+    private val mapping = config.outputChannelMapping
+    val dsdBitRate = if (format.sampleMimeType == MELORA_DSD_MIME_TYPE) format.sampleRate * 8 else 0
+    // Float32 能精确承载 24 位 FLAC，不能恢复解码时已丢失的 32 位整数精度。
+    val sourceEncoding = when {
+        dsdBitRate > 0 -> C.ENCODING_PCM_32BIT
+        format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24 -> C.ENCODING_PCM_24BIT
+        else -> format.pcmEncoding
+    }
+    val exact = dsdBitRate == 0 && mapping == null &&
+        !(format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits > 24)
+    val pcm = if (dsdBitRate == 0) format else format.buildUpon()
+        .setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(sourceEncoding)
+        .setSampleRate(if (format.sampleRate % 44_100 == 0) 88_200 else 96_000).build()
+    private val channels = mapping?.length() ?: pcm.channelCount
+    val key = config.mediaPeriodId?.let { period ->
+        val timeline = config.timeline
+        val index = timeline.getIndexOfPeriod(period.periodUid)
+        if (index == C.INDEX_UNSET) return@let null
+        val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
+        timeline.getWindow(window, Timeline.Window()).mediaItem.signalKey()
+    }
+
+    fun preferredPcm(wide: Boolean): Format {
+        val encoding = when (sourceEncoding) {
+            C.ENCODING_PCM_16BIT -> sourceEncoding
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT -> if (wide) sourceEncoding else C.ENCODING_PCM_FLOAT
+            else -> C.ENCODING_PCM_FLOAT
+        }
+        if (mapping == null && encoding == pcm.pcmEncoding) return pcm
+        return pcm.buildUpon().setChannelCount(channels)
+            .setChannelMask(if (mapping == null) pcm.channelMask else Format.NO_VALUE)
+            .setPcmEncoding(encoding).build()
+    }
+
+    fun mappingFor(outputChannels: Int): ImmutableIntArray? {
+        if (channels != 1 || outputChannels != 2) return mapping
+        val mono = mapping?.get(0) ?: 0
+        return ImmutableIntArray.of(mono, mono)
+    }
+}
+
 /** 原始 PCM、DSD 直通与浮点处理共用同一个硬件输出、排空协议与播放头。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmOutputSink(
@@ -47,7 +93,6 @@ internal class PcmOutputSink(
     private var stream: Stream? = null
     private var releasing: Stream? = null
     private var pipeline: AudioPipeline? = null
-    private var activeDsdDecision: DsdModeDecision? = null
     private val pendingDsd = ArrayDeque<DsdTail>()
     private var failedDsd: DsdCarrier? = null
     private var playing = false
@@ -72,7 +117,7 @@ internal class PcmOutputSink(
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offsetUs = outputStreamOffsetUs }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
-        config = PlaybackInput(audioSinkConfig)
+        config = PlaybackInput(audioSinkConfig, flacBits)
         newTrack = true
         failedDsd = null
     }
@@ -82,9 +127,9 @@ internal class PcmOutputSink(
         val current = stream ?: return
         val bridge = current.usb?.bridge ?: return
         if (!bridge.isClosed && (!bridge.dsdMode.isDirect ||
-                evaluateDsdDecision(current.format, parameters, UsbExclusiveAudio.state.value) === activeDsdDecision)
+                evaluateDsdDecision(current.format, parameters, UsbExclusiveAudio.state.value) === route.dsdDecision)
         ) return
-        current.takeDsdTail()?.let(pendingDsd::addFirst)
+        if (bridge.dsdMode.isDirect) current.usb.takePendingDsd()?.let { current.timeline.prependDsd(it, pendingDsd) }
         releaseStream()
         resetPipeline()
     }
@@ -95,7 +140,9 @@ internal class PcmOutputSink(
             val tail = pendingDsd.first()
             if (!write(tail.bytes, tail.timeUs)) return false
             pendingDsd.removeFirst()
-            newTrack = tail.request !== (pendingDsd.firstOrNull()?.request ?: config)
+            val next = pendingDsd.firstOrNull()
+            newTrack = tail.request !== (next?.request ?: config)
+            if (next?.jump == true) discontinuity = true
         }
         return true
     }
@@ -152,116 +199,42 @@ internal class PcmOutputSink(
     }
 
     private fun prepare(request: PlaybackInput, presentationTimeUs: Long): Boolean {
-        val format = request.format
-        val isDsd = format.sampleMimeType == MELORA_DSD_MIME_TYPE
-        val speed = parameters
-        val clean = speed == PlaybackParameters.DEFAULT && !effects.requestedPreset.enabled && route.volume == 1f
         val usb = UsbExclusiveAudio.state.value
-        val session = usb.activeSession
         if (usb.switching) return false
+        val session = usb.activeSession
         if (session?.isClosing == true) {
             UsbExclusiveAudio.onStreamFailure(session)
             return false
         }
-        val dsdDecision = if (isDsd) evaluateDsdDecision(format, speed, usb) else null
-        val prevDecision = activeDsdDecision
-        val targetDirectDsd = dsdDecision as? DsdCarrier
-        val dsdModeChanged = (prevDecision as? DsdCarrier) !== targetDirectDsd
-        if (dsdDecision != null && !newTrack && !draining && !dsdModeChanged && prevDecision != dsdDecision) {
-            activeDsdDecision = dsdDecision
-            route.updateDsdState(format.sampleRate * 8, dsdDecision)
-        }
-        // 非阻塞短写必须先用原配置续写，排空一旦开始即使新请求撤回也要完成。
-        // Float32 可精确承载 24 位 FLAC，但无法恢复解码器已丢失的 32 位整数精度。
-        val sourceEncoding = when {
-            isDsd -> C.ENCODING_PCM_32BIT
-            format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24 -> C.ENCODING_PCM_24BIT
-            else -> format.pcmEncoding
-        }
-        val exact = !isDsd && request.outputChannelMapping == null &&
-            !(format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits > 24)
-        val changeOutput = reopen || dsdModeChanged ||
-            (isDsd != (prevDecision != null)) ||
-            route.needsReopen(clean && exact, sourceEncoding)
+        val speed = parameters
+        val bypass = request.exact && speed == PlaybackParameters.DEFAULT && !effects.requestedPreset.enabled && route.volume == 1f
+        val decision = if (request.dsdBitRate > 0) evaluateDsdDecision(request.format, speed, usb) else null
+        val carrier = decision as? DsdCarrier
+        val previous = route.dsdDecision
+        val changeOutput = reopen || carrier !== (previous as? DsdCarrier) || (decision == null) != (previous == null) ||
+            route.needsReopen(bypass, request.sourceEncoding)
         val continuous = !newTrack && !discontinuity
-        if (continuous && !draining && !changeOutput && applied == speed) return true
-        // 下一块输入才确定切速。此前撤回请求时不能把自然曲尾当作变速尾包。
+        if (continuous && !draining && !changeOutput && applied == speed) {
+            if (previous != decision) route.updateDsdState(decision)
+            return true
+        }
+        // 非阻塞短写必须用原配置续写。开始排空后即使撤回请求也要完成。
         if (continuous) processors.onSpeedChangeRequested(speed)
         draining = true
         if (!drain(newTrack)) return false
         if (!continuous) processors.onDiscontinuity()
-        val effectiveFormat = if (isDsd) {
-            format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW)
-                .setPcmEncoding(sourceEncoding)
-                .setSampleRate(if (format.sampleRate % 44_100 == 0) 88_200 else 96_000)
-                .build()
-        } else format
-        val encoding = when (sourceEncoding) {
-            C.ENCODING_PCM_16BIT -> sourceEncoding
-            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT ->
-                if (Build.VERSION.SDK_INT >= 31 || session != null) sourceEncoding else C.ENCODING_PCM_FLOAT
-            else -> C.ENCODING_PCM_FLOAT
-        }
-        val channels = request.outputChannelMapping?.length() ?: effectiveFormat.channelCount
-        val outputFormat = effectiveFormat.buildUpon().setChannelCount(channels)
-            .setChannelMask(if (request.outputChannelMapping == null) effectiveFormat.channelMask else Format.NO_VALUE)
-            .setPcmEncoding(encoding).build()
-        val previous = stream
-        val targetFormat = if (targetDirectDsd != null) format else outputFormat
-        if (previous != null && (changeOutput || previous.stopped || !previous.matches(targetFormat, targetDirectDsd))) {
-            previous.stop()
-            if (previous.pending) return false
-            releaseStream()
-        }
-        // 海信旧音轨异步释放完成前建轨会退回系统混音，由下一轮渲染继续。
-        if (releasing != null) return false
-        // 排空期间若设备已经更换，下一次按新会话重新协商。
-        if (usb.generation != UsbExclusiveAudio.state.value.generation) return false
-        // stop() 会同步发布旧曲目的输出信息。只在旧流排空后切换曲目标识。
-        val dsdBitRate = if (isDsd) format.sampleRate * 8 else 0
-        route.configure(request, speed.speed, clean && exact, sourceEncoding, dsdBitRate, dsdDecision, usb.generation)
+        val pcm = request.preferredPcm(Build.VERSION.SDK_INT >= 31 || session != null)
+        val target = if (carrier == null) pcm else request.format
+        if (!readyForOutput(target, carrier, changeOutput, usb.generation)) return false
+
+        // stop() 会同步发布旧曲的输出信息。旧流排空后再切换曲目标识和处理链。
+        route.configure(request, speed.speed, bypass, decision, usb.generation)
         pipeline?.close()
         pipeline = null
-        val directStream = if (targetDirectDsd != null && session != null) {
-            stream ?: openUsb(session, format, targetDirectDsd)?.also(::startStream)
-        } else null
-        if (directStream != null && targetDirectDsd != null) {
-            activeDsdDecision = targetDirectDsd
-            directStream.dsdRequest = request
-            directStream.mark(presentationTimeUs, speed.speed)
-        } else {
-            val fallbackDecision = if (targetDirectDsd != null) {
-                failedDsd = targetDirectDsd
-                DsdBlockReason.OPEN_FAILED
-            } else dsdDecision
-            if (fallbackDecision != dsdDecision) {
-                route.updateDsdState(dsdBitRate, fallbackDecision)
-            }
-            val current = stream ?: if (session != null) {
-                openUsb(session, outputFormat) ?: run {
-                    UsbExclusiveAudio.onStreamFailure(session)
-                    return false
-                }
-            } else openAndroid(outputFormat, effectiveFormat)
-            if (stream == null) startStream(current)
-            val start = newTrack && (offsetUs == C.TIME_UNSET || presentationTimeUs <= offsetUs)
-            if (route.direct && effects.isActive) effects.reset()
-            val requestedMap = request.outputChannelMapping
-            val channelMapping = when {
-                requestedMap == null && effectiveFormat.channelCount == 1 && current.format.channelCount == 2 ->
-                    ImmutableIntArray.of(0, 0)
-                requestedMap?.length() == 1 && current.format.channelCount == 2 ->
-                    ImmutableIntArray.of(requestedMap[0], requestedMap[0])
-                else -> requestedMap
-            }
-            val pcmPipe = PcmPipeline(effectiveFormat, channelMapping, current.format.pcmEncoding, start,
-                effectsEnabled = !route.direct, speed = speed, chain = processors, outputRate = current.format.sampleRate)
-            pipeline = if (isDsd) {
-                DsdToPcmPipeline(format.sampleRate, format.channelCount, effectiveFormat.sampleRate, pcmPipe)
-            } else pcmPipe
-            activeDsdDecision = fallbackDecision
-            current.mark(presentationTimeUs, speed.speed)
-        }
+        val current = stream ?: openOutput(session, request, pcm, carrier) ?: return false
+        val directDsd = route.dsdDecision is DsdCarrier
+        if (!directDsd) pipeline = buildPipeline(request, current.format, speed, presentationTimeUs)
+        current.timeline.mark(presentationTimeUs, speed.speed, discontinuity && !newTrack, request.takeIf { directDsd })
         applied = speed
         newTrack = false
         discontinuity = false
@@ -270,10 +243,43 @@ internal class PcmOutputSink(
         return true
     }
 
-    private fun startStream(current: Stream) {
+    private fun readyForOutput(format: Format, carrier: DsdCarrier?, reopen: Boolean, generation: Long): Boolean {
+        val previous = stream
+        if (previous != null && (reopen || previous.stopped || !previous.matches(format, carrier))) {
+            previous.stop()
+            if (previous.pending) return false
+            releaseStream()
+        }
+        // 海信需等待旧轨释放。排空期间更换了设备则在下一轮重新协商。
+        return releasing == null && generation == UsbExclusiveAudio.state.value.generation
+    }
+
+    private fun openOutput(session: UsbAudioDeviceSession?, input: PlaybackInput, pcm: Format, carrier: DsdCarrier?): Stream? {
+        val current = if (session == null) openAndroid(pcm, input.pcm) else {
+            val direct = carrier?.let { openUsb(session, input.format, it) }
+            if (carrier != null && direct == null) {
+                failedDsd = carrier
+                route.updateDsdState(DsdBlockReason.OPEN_FAILED)
+            }
+            direct ?: openUsb(session, pcm) ?: run {
+                UsbExclusiveAudio.onStreamFailure(session)
+                return null
+            }
+        }
         stream = current
         current.output.setVolume(route.volume)
         if (playing) current.output.play()
+        return current
+    }
+
+    private fun buildPipeline(request: PlaybackInput, output: Format, speed: PlaybackParameters, timeUs: Long): AudioPipeline {
+        if (route.direct && effects.isActive) effects.reset()
+        val start = newTrack && (offsetUs == C.TIME_UNSET || timeUs <= offsetUs)
+        val pcm = PcmPipeline(request.pcm, request.mappingFor(output.channelCount), output.pcmEncoding, start,
+            effectsEnabled = !route.direct, speed = speed, chain = processors, outputRate = output.sampleRate)
+        val format = request.format
+        return if (request.dsdBitRate == 0) pcm
+        else DsdToPcmPipeline(format.sampleRate, format.channelCount, request.pcm.sampleRate, pcm)
     }
 
     private fun openUsb(session: UsbAudioDeviceSession, preferred: Format, dsd: DsdCarrier? = null): Stream? {
@@ -382,7 +388,7 @@ internal class PcmOutputSink(
     override fun getAudioAttributes() = attributes
     override fun setVolume(volume: Float) {
         val previous = route.volume
-        if (activeDsdDecision != null && (previous == 1f) != (volume == 1f)) reopen = true
+        if (route.dsdDecision != null && (previous == 1f) != (volume == 1f)) reopen = true
         stream?.output?.setVolume(volume)
         route.volume = volume
     }
@@ -416,10 +422,7 @@ internal class PcmOutputSink(
         val current = stream
         val reusable = current?.usb?.let { !it.failed && !it.bridge.isClosed } ?: route.hasUsbPreference
         if (reusable && !playing && current?.stopped == false) current.flush()
-        else {
-            releaseStream()
-            activeDsdDecision = null
-        }
+        else releaseStream()
         writing = false
         draining = false
         newTrack = true
@@ -460,9 +463,6 @@ internal class PcmOutputSink(
     override fun disableTunneling() = Unit
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) = Unit
 
-    private data class DsdTail(val request: PlaybackInput, val timeUs: Long, val bytes: ByteBuffer)
-    private data class Point(val startUs: Long, val mediaUs: Long, val speed: Float, val jump: Boolean)
-
     private inner class Stream(
         rawOutput: AudioOutput,
         private val requested: Format,
@@ -502,38 +502,16 @@ internal class PcmOutputSink(
 
         private val frameSize = if (dsdDecision != null) format.channelCount
         else Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
-        private val points = ArrayDeque<Point>()
-        private var playingPoint: Point? = null
-        private var written = 0L
-        var dsdRequest: PlaybackInput? = null
+        val timeline = OutputTimeline(format.sampleRate, frameSize) { listener?.onPositionDiscontinuity() }
         var stopped = false
             private set
         var timeUs = 0L
-        private val durationUs get() = Util.sampleCountToDurationUs(written / frameSize, format.sampleRate)
         val pending get(): Boolean {
             if (usb?.bridge?.isClosed == true) return false
             val head = output.positionUs
-            return usb?.failed == true || head < durationUs
+            return usb?.failed == true || head < timeline.durationUs
         }
-        val positionUs: Long get() = mediaTime(minOf(output.positionUs, durationUs))
-
-        fun takeDsdTail(): DsdTail? {
-            val request = dsdRequest ?: return null
-            val bytes = usb?.takePendingDsd() ?: return null
-            val played = (written - bytes.size) / frameSize
-            return DsdTail(request, mediaTime(Util.sampleCountToDurationUs(played, format.sampleRate)), ByteBuffer.wrap(bytes))
-        }
-
-        private fun mediaTime(head: Long): Long {
-            // Media3 仅允许下一次位置读数回退。提前在写入时通知会被旧缓冲的读数消费。
-            while (points.isNotEmpty() && points.first().startUs <= head) {
-                val next = points.removeFirst()
-                playingPoint = next
-                if (next.jump) listener?.onPositionDiscontinuity()
-            }
-            val point = playingPoint ?: return AudioSink.CURRENT_POSITION_NOT_SET
-            return point.mediaUs + ((head - point.startUs) * point.speed.toDouble()).toLong()
-        }
+        val positionUs: Long get() = timeline.mediaTime(output.positionUs)
 
         // 同规格的下一段沿用本次协商结果。时钟和帧长仍以实际输出为准。
         fun matches(target: Format, targetDsdDecision: DsdCarrier?) =
@@ -544,16 +522,10 @@ internal class PcmOutputSink(
                 requested.channelCount == target.channelCount &&
                 requested.channelMask == target.channelMask
 
-        fun mark(timeUs: Long, speed: Float) {
-            points.addLast(Point(durationUs, timeUs, speed, discontinuity && !newTrack))
-        }
-
         // 跳转丢弃旧 PCM 和倍速时间锚点。下一帧仍由 prepare 校验格式和路由。
         fun flush() {
             output.flush()
-            written = 0
-            points.clear()
-            playingPoint = null
+            timeline.clear()
         }
 
         fun stop() {
@@ -570,9 +542,65 @@ internal class PcmOutputSink(
                 throw AudioSink.WriteException(failure.errorCode, format, failure.isRecoverable)
             }
             lastWriteMs = clock.elapsedRealtime()
-            written += bytes.position() - start
+            timeline.written += bytes.position() - start
             return handled
         }
+    }
+}
+
+internal class DsdTail(val request: PlaybackInput, val timeUs: Long, val bytes: ByteBuffer, val jump: Boolean)
+
+/** 按实际写入字节定位每段输入。跨曲复用同一输出时，未播放数据也必须按这些边界交接。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class OutputTimeline(private val rate: Int, private val frameSize: Int, private val onJump: () -> Unit) {
+    private class Point(
+        val start: Long, val startUs: Long, val mediaUs: Long, val speed: Float,
+        val jump: Boolean, val dsd: PlaybackInput?,
+    )
+    private val points = ArrayDeque<Point>()
+    private var playing: Point? = null
+    var written = 0L
+    private fun duration(bytes: Long) = Util.sampleCountToDurationUs(bytes / frameSize, rate)
+    val durationUs get() = duration(written)
+
+    fun mark(timeUs: Long, speed: Float, jump: Boolean, dsd: PlaybackInput? = null) {
+        points.addLast(Point(written, durationUs, timeUs, speed, jump, dsd))
+    }
+
+    fun mediaTime(positionUs: Long): Long {
+        val head = minOf(positionUs, durationUs)
+        // Media3 仅允许下一次读数回退，在播放头实际抵达边界时才通知。
+        while (points.isNotEmpty() && points.first().startUs <= head) {
+            val next = points.removeFirst()
+            playing = next
+            if (next.jump) onJump()
+        }
+        val point = playing ?: return AudioSink.CURRENT_POSITION_NOT_SET
+        return point.mediaUs + ((head - point.startUs) * point.speed.toDouble()).toLong()
+    }
+
+    fun prependDsd(bytes: ByteArray, pending: ArrayDeque<DsdTail>) {
+        val first = written - bytes.size
+        var end = bytes.size
+        // 原生环形缓冲一次取回，倒序切片插回未写完的数据之前，不复制音频。
+        fun prepend(point: Point, start: Int) {
+            if (start == end) return
+            val timeUs = point.mediaUs + duration((first - point.start).coerceAtLeast(0))
+            val slice = ByteBuffer.wrap(bytes, start, end - start).slice()
+            pending.addFirst(DsdTail(checkNotNull(point.dsd), timeUs, slice, point.jump))
+            end = start
+        }
+        while (points.isNotEmpty() && points.last().start > first) {
+            val point = points.removeLast()
+            prepend(point, (point.start - first).toInt())
+        }
+        if (end > 0) prepend(points.lastOrNull() ?: checkNotNull(playing), 0)
+    }
+
+    fun clear() {
+        written = 0
+        points.clear()
+        playing = null
     }
 }
 
