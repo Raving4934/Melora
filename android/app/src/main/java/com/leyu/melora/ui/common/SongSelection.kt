@@ -3,7 +3,6 @@ package com.leyu.melora.ui.common
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -54,21 +53,22 @@ internal fun SongRowSelectionAction(
     modifier: Modifier = Modifier,
     horizontalMore: Boolean = false,
 ) {
-    val progress = animateFloatAsState(if (selectionMode) 1f else 0f, tween(180), label = "songRowSelection")
-    val showSelection by remember(progress) { derivedStateOf { progress.value > 0.01f } }
+    val progress = selectionTransition(selectionMode, durationMillis = 180)
     val glyphs: @Composable () -> Unit = {
-        if (onMore != null) {
+        if (onMore != null && (!selectionMode || progress != null)) {
             Icon(
                 if (horizontalMore) MeloraIcons.More else MeloraIcons.MoreVertical,
                 contentDescription = null,
                 tint = TextMuted,
-                modifier = Modifier.size(20.dp).graphicsLayer { alpha = 1f - progress.value },
+                modifier = Modifier.size(20.dp)
+                    .then(if (progress == null) Modifier else Modifier.graphicsLayer { alpha = 1f - progress.value }),
             )
         }
-        if (showSelection) {
+        if (selectionMode || progress != null) {
             val colors = MaterialTheme.colorScheme
             Box(
-                Modifier.size(22.dp).graphicsLayer { alpha = progress.value }
+                Modifier.size(22.dp)
+                    .then(if (progress == null) Modifier else Modifier.graphicsLayer { alpha = progress.value })
                     .clip(CircleShape)
                     .background(if (selected) colors.primary else Color.Transparent)
                     .border(1.5.dp, if (selected) colors.primary else TextMuted.copy(alpha = 0.55f), CircleShape),

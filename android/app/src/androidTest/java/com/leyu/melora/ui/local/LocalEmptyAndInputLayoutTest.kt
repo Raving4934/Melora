@@ -79,6 +79,7 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.swipeUp
@@ -407,6 +408,46 @@ class LocalEmptyAndInputLayoutTest {
         assertEquals(bounds, header.getUnclippedBoundsInRoot())
         compose.runOnIdle { showSource.value = false }
         awaitWhite()
+    }
+
+    @OptIn(dev.chrisbanes.haze.ExperimentalHazeApi::class)
+    @SdkSuppress(minSdkVersion = 33)
+    @Test fun paddedListSamplesUnderTheHeaderAndReturnsToAStableBlankTop() {
+        compose.runOnIdle { MeloraSettings.componentBlurMode.value = ComponentBlurMode.Header }
+        compose.setContent {
+            MeloraTheme {
+                val list = rememberLazyListState()
+                ChromeScaffold(
+                    modifier = Modifier.requiredSize(240.dp, 300.dp),
+                    containerColor = Color.White, headerColor = Color.White,
+                    topBar = { Box(Modifier.fillMaxWidth().height(100.dp).testTag("header")) },
+                ) {
+                    LazyColumn(
+                        state = list, modifier = Modifier.fillMaxSize().testTag("padded-list"),
+                        contentPadding = chromeContentPadding(PaddingValues(top = 6.dp)),
+                    ) {
+                        items(20) { Box(Modifier.fillMaxWidth().height(72.dp).background(Color.Red)) }
+                    }
+                }
+            }
+        }
+        val header = compose.onNodeWithTag("header")
+        val list = compose.onNodeWithTag("padded-list")
+        val bounds = header.getUnclippedBoundsInRoot()
+        fun checkHeader(scrolled: Boolean) {
+            val tinted = scrolled && componentBlurSupported && HazeBlurDefaults.isBlurEnabledByDefault()
+            compose.waitUntil(5_000) {
+                val pixels = header.captureToImage().toPixelMap()
+                val color = pixels[pixels.width / 2, pixels.height * 3 / 5]
+                if (tinted) color.red > color.blue + 0.15f else color.blue > 0.95f
+            }
+            assertEquals(bounds, header.getUnclippedBoundsInRoot())
+        }
+        checkHeader(false)
+        list.performScrollToIndex(4)
+        checkHeader(true)
+        list.performScrollToIndex(0)
+        checkHeader(false)
     }
 
     @OptIn(dev.chrisbanes.haze.ExperimentalHazeApi::class)
