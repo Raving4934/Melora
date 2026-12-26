@@ -97,8 +97,8 @@ internal class UsbPcmMixer(context: Context) {
 
     fun needsReopen(clean: Boolean, encoding: Int) = Build.VERSION.SDK_INT >= 34 && platform?.needsReopen(clean, encoding) == true
 
-    fun watchDevices(handler: Handler) {
-        if (Build.VERSION.SDK_INT >= 34) platform?.watchDevices(handler)
+    fun watchOutput(handler: Handler, onMixerChanged: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 34) platform?.watchOutput(handler, onMixerChanged)
     }
 
     fun release() {
@@ -128,11 +128,12 @@ internal class UsbPcmMixer(context: Context) {
         val selection get() = active?.selection
 
         private var deviceCallback: AudioDeviceCallback? = null
+        private var mixerListener: AudioManager.OnPreferredMixerAttributesChangedListener? = null
         private var directDevice: UsbDirectOutput.Endpoint? = null
         private var directEncoding = AudioFormat.ENCODING_INVALID
         private var requestedDirect = false
 
-        fun watchDevices(handler: Handler) {
+        fun watchOutput(handler: Handler, onMixerChanged: () -> Unit) {
             if (deviceCallback != null) return
             val callback = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -151,22 +152,47 @@ internal class UsbPcmMixer(context: Context) {
             } catch (error: RuntimeException) {
                 deviceCallback = null
                 Log.w(TAG, "监听 USB 音频设备失败", error)
+                return
+            }
+            val listener = object : AudioManager.OnPreferredMixerAttributesChangedListener {
+                override fun onPreferredMixerAttributesChanged(
+                    attributes: AudioAttributes,
+                    device: AudioDeviceInfo,
+                    mixerAttributes: AudioMixerAttributes?,
+                ) {
+                    val current = active ?: return
+                    if (mixerListener === this && current.attributes.usage == attributes.usage &&
+                        current.endpoint == device.usbEndpoint()
+                    ) onMixerChanged()
+                }
+            }
+            try {
+                manager.addOnPreferredMixerAttributesChangedListener({ handler.post(it) }, listener)
+                mixerListener = listener
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "监听 USB 混音配置失败", error)
             }
         }
 
         fun release() {
             clear()
             val callback = deviceCallback ?: return
+            val listener = mixerListener
             deviceCallback = null
+            mixerListener = null
             try {
-                manager.unregisterAudioDeviceCallback(callback)
+                listener?.let(manager::removeOnPreferredMixerAttributesChangedListener)
             } finally {
-                UsbDirectOutput.reset()
+                try {
+                    manager.unregisterAudioDeviceCallback(callback)
+                } finally {
+                    UsbDirectOutput.reset()
+                }
             }
         }
 
         private fun allowed(endpoint: UsbDirectOutput.Endpoint) =
-            deviceCallback != null && UsbDirectOutput.allowed(endpoint)
+            mixerListener != null && UsbDirectOutput.allowed(endpoint)
 
         fun needsReopen(clean: Boolean, encoding: Int): Boolean {
             val endpoint = directDevice ?: return false

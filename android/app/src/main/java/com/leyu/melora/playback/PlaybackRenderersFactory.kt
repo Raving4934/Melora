@@ -195,7 +195,7 @@ internal class PlaybackRenderersFactory(
 
         val outputs = object : ForwardingAudioOutputProvider(tracks) {
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
-                route.watchAndroidDevices(playbackHandler)
+                route.watchAndroidOutput(playbackHandler)
                 val output = route.openAndroid(config) { tracks.getAudioOutput(config) }
                 return observe(output, AudioTrackHandle(output.audioTrack), usesWiredBuffer)
             }

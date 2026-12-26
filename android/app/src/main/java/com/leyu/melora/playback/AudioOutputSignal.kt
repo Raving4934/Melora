@@ -457,7 +457,7 @@ internal class PcmOutputRoute(
         }
     }
 
-    fun watchAndroidDevices(handler: Handler) = mixer.watchDevices(handler)
+    fun watchAndroidOutput(handler: Handler) = mixer.watchOutput(handler, ::refresh)
 
     fun clearPreference() = mixer.clear()
 
