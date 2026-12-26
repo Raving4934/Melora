@@ -26,13 +26,13 @@ internal object NativeUsbAudio {
         previousQ8: Int,
     ): Boolean
 
-    external fun nativeClearMute(
+    external fun nativeClearMutedChannels(
         fd: Int,
         uacVersion: Int,
         acIface: Int,
         featureId: Int,
-        channel: Int,
-    ): Boolean
+        mutedChannels: Int,
+    ): Int
 
     external fun nativeRebindKernelDriver(fd: Int, iface: Int): Int
 
@@ -106,15 +106,15 @@ internal object NativeUsbAudio {
 
     fun queryVolume(fd: Int, uacVersion: Int, acIface: Int, featureId: Int): UsbHardwareVolume {
         val raw = nativeQueryVolume(fd, uacVersion, acIface, featureId)
-        if (raw.size < 7 || raw[0] == 0) return UsbHardwareVolume.UNSUPPORTED
+        if (raw.size < 7) return UsbHardwareVolume.UNSUPPORTED
         return UsbHardwareVolume(
-            supported = true,
+            supported = raw[0] != 0,
             channel = raw[1],
             currentDbQ8 = raw[2],
             minDbQ8 = raw[3],
             maxDbQ8 = raw[4],
             stepDbQ8 = raw[5],
-            muteChannel = raw[6],
+            mutedChannels = raw[6],
         )
     }
 

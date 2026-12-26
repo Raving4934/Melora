@@ -62,7 +62,8 @@ static struct {
     uint64_t silence_frames_checked;
     unsigned int feature_writes;
     int16_t physical_volume[3];
-    bool master_muted;
+    unsigned int muted_channels;
+    bool no_hardware_gain;
     int failing_feature_channel;
     bool no_volume_subranges;
     bool equal_volume_limits;
@@ -79,6 +80,10 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
     const int selector = ctl->wValue >> 8;
     const int channel = ctl->wValue & 0xff;
     assert(channel <= 2 && (selector == FU_VOLUME || selector == FU_MUTE));
+    if (selector == FU_VOLUME && usb.no_hardware_gain) {
+        errno = EPIPE;
+        return -1;
+    }
     uint8_t *buf = ctl->data;
     if (ctl->bRequestType == REQ_TYPE_CLASS_IF_OUT) {
         assert(ctl->bRequest == UAC2_CUR);
@@ -90,12 +95,14 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
             return -1;
         }
         if (selector == FU_VOLUME) usb.physical_volume[channel] = read_i16_le(buf);
+        else if (buf[0]) usb.muted_channels |= 1u << channel;
+        else usb.muted_channels &= ~(1u << channel);
         return ctl->wLength;
     }
     assert(ctl->bRequestType == REQ_TYPE_CLASS_IF_IN);
     if (selector == FU_MUTE) {
         assert(ctl->wLength == 1);
-        *buf = usb.master_muted;
+        *buf = (uint8_t)((usb.muted_channels >> channel) & 1u);
         return 1;
     }
     const int16_t min = -74 * 256;
@@ -511,7 +518,7 @@ static void hardware_volume_requires_both_channels(void) {
     }
     usb.failing_feature_channel = -1;
     usb.feature_writes = 0;
-    assert(USB_NATIVE(nativeClearMute)(NULL, NULL, 999, 2, 0, 2, 0));
+    assert(USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, 2, 0, 2, 1) == 0);
     assert(usb.feature_writes == 1);
     usb.feature_writes = 0;
     assert(USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096, -8192));
@@ -523,11 +530,11 @@ static void hardware_volume_requires_both_channels(void) {
 static void hardware_volume_range(void) {
     usb.volume_step = 128;
     assert(USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2) == (jintArray)volume_stats);
-    assert(volume_stats[0] == 1 && volume_stats[1] == 0 && volume_stats[6] == -1);
-    usb.master_muted = true;
+    assert(volume_stats[0] == 1 && volume_stats[1] == 0 && volume_stats[6] == 0);
+    usb.muted_channels = 1;
     USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
-    assert(volume_stats[6] == 0);
-    usb.master_muted = false;
+    assert(volume_stats[6] == 1);
+    usb.muted_channels = 0;
     assert(volume_stats[2] == -4096 && volume_stats[3] == -74 * 256 && volume_stats[4] == 0 && volume_stats[5] == 128);
     usb.no_volume_subranges = true;
     USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
@@ -763,6 +770,22 @@ static void fixed_uac1_endpoint(void) {
     puts("UAC1 fixed PCM: played advertised 48 kHz with zero clock requests; controllable endpoint set and verified");
 }
 
+static void mute_only_feature_unit(void) {
+    memset(&usb, 0, sizeof(usb));
+    usb.no_hardware_gain = true;
+    usb.muted_channels = 1u | 4u;
+    usb.failing_feature_channel = 2;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
+    assert(!volume_stats[0] && volume_stats[6] == 5);
+    const jint remaining = USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, 2, 0, 2, volume_stats[6]);
+    assert(remaining == 4 && usb.muted_channels == 4 && usb.feature_writes == 5);
+    usb.failing_feature_channel = -1;
+    usb.feature_writes = 0;
+    assert(USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, 2, 0, 2, remaining) == 0);
+    assert(usb.muted_channels == 0 && usb.feature_writes == 4);
+    puts("USB mute-only: found muted master and right channel; retry touched only the remaining channel");
+}
+
 int main(void) {
     separate_terminal_clocks();
     direct_clock_rechecked_on_restart();
@@ -796,6 +819,7 @@ int main(void) {
     transport_failure("Unreaped URBs", REAP_LOST, EIO, false);
     hardware_volume_requires_both_channels();
     hardware_volume_range();
+    mute_only_feature_unit();
     buffered_pcm_gain_changes(2);
     buffered_pcm_gain_changes(3);
     buffered_pcm_gain_changes(4);

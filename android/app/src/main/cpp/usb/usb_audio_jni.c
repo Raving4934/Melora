@@ -719,7 +719,7 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
     (void)thiz;
     jint vals[7] = {0};
     if (feature_id >= 0) {
-        const uint16_t index = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xffu));
+        const uint16_t index = entity_index(ac_iface, feature_id);
         const uint8_t get_cur = uac_version == 2 ? UAC2_CUR : UAC1_GET_CUR;
         // Some devices accept master requests even when their descriptors omit the bit.
         for (int ch = 0; ch <= 1; ch++) {
@@ -728,21 +728,21 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
             int16_t range[3];
             if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, value, index, current, sizeof(current), 500) != sizeof(current) ||
                 !query_volume_range(fd, uac_version, index, value, range)) continue;
-            uint8_t mute = 0;
-            int mute_channel = 0;
-            int mrc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, FU_MUTE << 8, index, &mute, 1, 500);
-            if (mrc != 1 && ch != 0) {
-                mute_channel = ch;
-                mrc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, (uint16_t)((FU_MUTE << 8) | ch), index, &mute, 1, 500);
-            }
             vals[0] = 1;
             vals[1] = ch;
             vals[2] = read_i16_le(current);
             vals[3] = range[0];
             vals[4] = range[1];
             vals[5] = range[2] > 0 ? range[2] : 128;
-            vals[6] = mrc == 1 && mute != 0 ? mute_channel : -1;
             break;
+        }
+        // A Feature Unit may expose mute separately, even on a single channel.
+        for (int ch = 0; ch <= 2; ch++) {
+            uint8_t mute = 0;
+            const uint16_t value = (uint16_t)((FU_MUTE << 8) | ch);
+            if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, value, index, &mute, 1, 500) == 1 && mute) {
+                vals[6] |= (jint)(1u << ch);
+            }
         }
     }
     jintArray arr = (*env)->NewIntArray(env, 7);
@@ -750,37 +750,42 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
     return arr;
 }
 
-static bool set_feature(int fd, int uac_version, int ac_iface, int feature_id,
-    int selector, int channel, uint8_t *data, uint8_t *previous, uint16_t length) {
-    if (feature_id < 0 || channel < 0 || channel > 1) return false;
-    const uint16_t index = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xffu));
-    const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
-    const uint16_t value = (uint16_t)((selector << 8) | channel);
-    if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, data, length, 500) != length) return false;
-    if (!channel || usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value + 1, index, data, length, 500) == length) return true;
-    // Right channel refused the change. Restore the left channel before using software gain.
-    usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, previous, length, 500);
-    return false;
-}
-
 JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSetVolume(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id,
     jint channel, jint vol_q8, jint previous_q8) {
     (void)env;
     (void)thiz;
-    if (vol_q8 < INT16_MIN || vol_q8 > INT16_MAX) return JNI_FALSE;
-    uint8_t value[2], previous[2];
-    write_u16_le(value, (uint16_t)vol_q8);
-    write_u16_le(previous, (uint16_t)previous_q8);
-    return set_feature(fd, uac_version, ac_iface, feature_id, FU_VOLUME, channel, value, previous, sizeof(value));
+    if (feature_id < 0 || channel < 0 || channel > 1 || vol_q8 < INT16_MIN || vol_q8 > INT16_MAX) return JNI_FALSE;
+    const uint16_t index = entity_index(ac_iface, feature_id);
+    const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
+    const uint16_t value = (uint16_t)((FU_VOLUME << 8) | channel);
+    uint8_t gain[2];
+    write_u16_le(gain, (uint16_t)vol_q8);
+    if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, gain, sizeof(gain), 500) != sizeof(gain)) return JNI_FALSE;
+    if (!channel || usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value + 1, index, gain, sizeof(gain), 500) == sizeof(gain)) {
+        return JNI_TRUE;
+    }
+    // Right channel refused the change. Restore confirmed left-channel gain.
+    write_u16_le(gain, (uint16_t)previous_q8);
+    usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, gain, sizeof(gain), 500);
+    return JNI_FALSE;
 }
 
-JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeClearMute(
-    JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id, jint channel) {
+JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeClearMutedChannels(
+    JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id, jint muted_channels) {
     (void)env;
     (void)thiz;
-    uint8_t value = 0, previous = 1;
-    return set_feature(fd, uac_version, ac_iface, feature_id, FU_MUTE, channel, &value, &previous, 1);
+    if (feature_id < 0) return muted_channels;
+    const uint16_t index = entity_index(ac_iface, feature_id);
+    const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
+    for (int ch = 0; ch <= 2; ch++) {
+        const jint mask = (jint)(1u << ch);
+        if (!(muted_channels & mask)) continue;
+        const uint16_t value = (uint16_t)((FU_MUTE << 8) | ch);
+        uint8_t unmute = 0;
+        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, &unmute, 1, 500) == 1) muted_channels &= ~mask;
+    }
+    return muted_channels;
 }
 
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeRebindKernelDriver(
