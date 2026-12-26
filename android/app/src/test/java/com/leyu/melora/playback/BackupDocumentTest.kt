@@ -172,6 +172,28 @@ class BackupDocumentTest {
     }
 
     @Test
+    fun playbackQualitiesNormalizeWithoutLosingSupportedLegacyTiers() {
+        val wifi = MeloraSettings.playQualityWifi.value
+        val mobile = MeloraSettings.playQualityMobile.value
+        try {
+            MeloraSettings.updatePlayQualityMobile("128k")
+            val preferences = JSONObject().put("playQuality", " FLAC ").put("playQualityMobile", "invalid-tier")
+            BackupSettings.apply(BackupSettings.prepare(preferences, emptySet(), emptySet()).first)
+            assertEquals("flac", MeloraSettings.playQualityWifi.value)
+            assertEquals("128k", MeloraSettings.playQualityMobile.value)
+
+            val legacy = JSONObject().put("playQualityMobile", " 192K ").put("playQualityWifi", " APE ")
+            BackupSettings.apply(BackupSettings.prepare(legacy, emptySet(), emptySet()).first)
+            val exported = BackupSettings.collect()
+            assertEquals("ape", exported.getString("playQualityWifi"))
+            assertEquals("192k", exported.getString("playQualityMobile"))
+        } finally {
+            MeloraSettings.updatePlayQualityWifi(wifi)
+            MeloraSettings.updatePlayQualityMobile(mobile)
+        }
+    }
+
+    @Test
     fun invalidSettingsRejectTheWholeDocumentWithoutPublishingEarlierFields() {
         val before = MeloraSettings.showExitButton.value
         for ((key, value) in listOf("downloadConcurrentTasks" to -1, "lastTab" to 30, "lyricAlpha" to 200, "localFolders" to JSONArray().put(42))) {

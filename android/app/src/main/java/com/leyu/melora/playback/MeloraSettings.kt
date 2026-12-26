@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.leyu.melora.playback.local.LocalSortField
+import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.startup.StartupPage
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
@@ -24,6 +25,8 @@ internal object LocalFillFields {
  */
 object MeloraSettings {
     internal const val PREFS = "melora-settings"
+    private const val DEFAULT_WIFI_QUALITY = "320k"
+    private const val DEFAULT_MOBILE_QUALITY = "128k"
     internal val DOWNLOAD_TASKS = 1..4
     internal val DESKTOP_LYRIC_FONT_SIZE = 12f..36f
     internal val DESKTOP_LYRIC_LINES = 1f..8f
@@ -137,8 +140,8 @@ object MeloraSettings {
     private val tuningLock = Any()
     private var pendingTuning: TuningEdit? = null
     val showNotificationCover = MutableStateFlow(true)
-    val playQualityWifi = MutableStateFlow("320k")
-    val playQualityMobile = MutableStateFlow("128k")
+    val playQualityWifi = MutableStateFlow(DEFAULT_WIFI_QUALITY)
+    val playQualityMobile = MutableStateFlow(DEFAULT_MOBILE_QUALITY)
     val maxCacheMb = MutableStateFlow(1024)
 
     // --- 桌面歌词 ---
@@ -247,9 +250,17 @@ object MeloraSettings {
         } ?: SoundTuning()
         publishCommittedTuning(restoredTuning)
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
-        // 旧版单一音质键迁移为 WiFi 音质
-        playQualityWifi.value = string(KEY_QUALITY_WIFI, string(KEY_QUALITY, "320k")) ?: "320k"
-        playQualityMobile.value = string(KEY_QUALITY_MOBILE, "128k") ?: "128k"
+        // 旧版单一音质键迁移到 WiFi，保留引擎能识别的历史档位。
+        fun quality(key: String, default: String, legacy: String? = null): String {
+            val stored = string(key) ?: legacy
+            val normalized = SourceResolver.normalizedQuality(stored.orEmpty(), default)
+            if (migrate && (key in values || legacy != null) && values[key] != normalized) {
+                prefs.edit { putString(key, normalized) }
+            }
+            return normalized
+        }
+        playQualityWifi.value = quality(KEY_QUALITY_WIFI, DEFAULT_WIFI_QUALITY, string(KEY_QUALITY))
+        playQualityMobile.value = quality(KEY_QUALITY_MOBILE, DEFAULT_MOBILE_QUALITY)
         maxCacheMb.value = int(KEY_MAX_CACHE_MB, 1024).takeIf { it >= 0 } ?: 1024
         showDesktopLyrics.value = boolean(KEY_DESKTOP_LYRICS, false)
         lockLyrics.value = boolean(KEY_LYRICS_LOCK, false)
@@ -403,8 +414,16 @@ object MeloraSettings {
     }
 
     fun updateNotificationCover(value: Boolean) = update { showNotificationCover.value = value; persist { putBoolean(KEY_NOTIFICATION_COVER, value) } }
-    fun updatePlayQualityWifi(value: String) = update { playQualityWifi.value = value; persist { putString(KEY_QUALITY_WIFI, value) } }
-    fun updatePlayQualityMobile(value: String) = update { playQualityMobile.value = value; persist { putString(KEY_QUALITY_MOBILE, value) } }
+    fun updatePlayQualityWifi(value: String) = updatePlayQuality(value, playQualityWifi, KEY_QUALITY_WIFI)
+
+    fun updatePlayQualityMobile(value: String) = updatePlayQuality(value, playQualityMobile, KEY_QUALITY_MOBILE)
+
+    private fun updatePlayQuality(value: String, state: MutableStateFlow<String>, key: String) = update {
+        val normalized = SourceResolver.normalizedQuality(value, state.value)
+        if (normalized == state.value) return@update
+        state.value = normalized
+        persist { putString(key, normalized) }
+    }
     fun updateMaxCacheMb(value: Int) = update {
         require(value >= 0)
         maxCacheMb.value = value

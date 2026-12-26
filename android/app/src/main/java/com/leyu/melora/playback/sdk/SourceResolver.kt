@@ -458,8 +458,10 @@ object SourceResolver {
         return qualities.toList()
     }
 
-    internal fun normalizedQuality(preferred: String): String =
-        preferred.trim().lowercase(Locale.ROOT).takeIf(QUALITY_ORDER::contains) ?: "320k"
+    internal fun normalizedQuality(preferred: String, fallback: String = "320k"): String {
+        fun supported(value: String) = value.trim().lowercase(Locale.ROOT).takeIf(QUALITY_ORDER::contains)
+        return supported(preferred) ?: supported(fallback) ?: "320k"
+    }
 
     private suspend fun resolveOnScripts(
         context: Context,

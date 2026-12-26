@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.QualityBadgeMode
+import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sdk.qualityBadgeForCapabilities
 import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.BadgePill
@@ -103,11 +104,17 @@ internal fun AudioQualitySetting(
     onSelect: (String) -> Unit,
     edgePadding: PaddingValues,
 ) {
+    val options = remember(value) {
+        val standard = AudioQualityOptions.keys.toList()
+        // 备份或历史设置中的引擎档位仍可选中，常用档位列表维持原有顺序。
+        if (value !in AudioQualityOptions && SourceResolver.normalizedQuality(value) == value) standard + value
+        else standard
+    }
     SettingsChoiceMenu(
         title = title,
         subtitle = subtitle,
         value = value,
-        options = AudioQualityOptions.keys.toList(),
+        options = options,
         label = { AudioQualityOptions[it] ?: it },
         onSelect = onSelect,
         edgePadding = edgePadding,

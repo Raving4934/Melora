@@ -3,6 +3,7 @@ package com.leyu.melora.playback
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import com.leyu.melora.playback.local.LocalSortField
+import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.startup.StartupPage
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
@@ -27,6 +28,9 @@ internal object BackupSettings {
         name: String, key: String, state: MutableStateFlow<T>,
         decode: (Any) -> T, encode: (T) -> Any = { it },
     ) = Field(name, key, { state.value }, decode, encode) { state.value = it }
+
+    private fun playbackQualityField(name: String, key: String, state: MutableStateFlow<String>) =
+        field(name, key, state, { SourceResolver.normalizedQuality(backupString(it), state.value) })
 
     private val fields = listOf(
         field("autoPlayOnStart", MeloraSettings.KEY_AUTO_PLAY, MeloraSettings.autoPlayOnStart, ::backupBoolean),
@@ -71,8 +75,8 @@ internal object BackupSettings {
             { LyricsUiConfig.fromJson(it as? JSONObject ?: error("全屏歌词设置无效")) }, LyricsUiConfig::toJson),
         field("notificationCover", MeloraSettings.KEY_NOTIFICATION_COVER, MeloraSettings.showNotificationCover, ::backupBoolean),
         field("autoSwitchSource", MeloraSettings.KEY_AUTO_SWITCH_SOURCE, MeloraSettings.autoSwitchSource, ::backupBoolean),
-        field("playQualityWifi", MeloraSettings.KEY_QUALITY_WIFI, MeloraSettings.playQualityWifi, ::backupString),
-        field("playQualityMobile", MeloraSettings.KEY_QUALITY_MOBILE, MeloraSettings.playQualityMobile, ::backupString),
+        playbackQualityField("playQualityWifi", MeloraSettings.KEY_QUALITY_WIFI, MeloraSettings.playQualityWifi),
+        playbackQualityField("playQualityMobile", MeloraSettings.KEY_QUALITY_MOBILE, MeloraSettings.playQualityMobile),
         field("downloadQuality", MeloraSettings.KEY_DOWNLOAD_QUALITY, MeloraSettings.downloadQuality, ::backupString),
         field("downloadSkipSameName", MeloraSettings.KEY_DL_SKIP_SAME, MeloraSettings.downloadSkipSameName, ::backupBoolean),
         field("downloadAutoSwitchSource", MeloraSettings.KEY_DL_AUTO_SWITCH, MeloraSettings.downloadAutoSwitchSource, ::backupBoolean),
