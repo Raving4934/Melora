@@ -19,6 +19,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.PlaybackSignalKey
+import com.leyu.melora.playback.PlaybackSlotKey
+import com.leyu.melora.playback.playbackSlotKey
 import com.leyu.melora.playback.signalKey
 import java.io.Closeable
 import java.util.concurrent.Executors
@@ -53,6 +55,7 @@ internal object UsbExclusiveAudio {
         val canChange get() = phase == Phase.SYSTEM || enabled
     }
 
+    private val main by lazy { Handler(Looper.getMainLooper()) }
     private val lock = Any()
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "MeloraUsbExclusive").apply { isDaemon = true }
@@ -132,7 +135,7 @@ internal object UsbExclusiveAudio {
         }
         ContextCompat.registerReceiver(appContext, volumeReceiver, volumeFilter, ContextCompat.RECEIVER_EXPORTED)
 
-        val volumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val volumeObserver = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) {
                 onSystemMusicVolumeChanged(appContext)
             }
@@ -184,12 +187,6 @@ internal object UsbExclusiveAudio {
         if (pendingPreflight?.snapshot === current) return
         val request = Preflight(current)
         pendingPreflight = request
-        val stateAtRequest = player.playbackState
-        val resumeIndex = if (player.playWhenReady &&
-            (stateAtRequest == Player.STATE_READY || stateAtRequest == Player.STATE_BUFFERING)
-        ) player.currentMediaItemIndex else null
-        val mediaId = player.currentMediaItem?.mediaId
-        val main = Handler(Looper.getMainLooper())
         ioExecutor.execute {
             if (pendingPreflight !== request) return@execute
             unclaimedConnection?.close()
@@ -202,34 +199,36 @@ internal object UsbExclusiveAudio {
                     if (prepared != null) ioExecutor.execute { releasePrepared(prepared) }
                     return@ready
                 }
-                if (prepared == null) {
-                    disable()
-                    return@ready
-                }
-                val generation = current.generation + 1
-                mutableState.value = current.copy(phase = Phase.CLAIMING, generation = generation)
-                val rendering = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
-                transferAfterStop(player.takeIf { rendering }) {
-                    if (unclaimedConnection === prepared) unclaimedConnection = null
-                    val session = prepared.use {
-                        if (state.value.generation != generation) return@transferAfterStop
-                        activateSession(context, it, generation)
-                    }
-                    main.post finished@{
-                        if (state.value.generation != generation) return@finished
-                        if (session == null) {
-                            disable(interrupted = true)
-                        } else if (rendering && player.playWhenReady && resumeIndex == player.currentMediaItemIndex &&
-                            player.playbackState == Player.STATE_IDLE && player.playerError == null &&
-                            mediaId == player.currentMediaItem?.mediaId && !session.isClosing
-                        ) {
-                            player.prepare()
-                        }
-                    }
-                }
+                if (prepared == null) disable() else claimPrepared(context, player, prepared)
             }
         }
     }
+
+    private fun claimPrepared(context: Context, player: ExoPlayer, prepared: UsbAudioDeviceManager.PreparedDevice) {
+        val current = state.value
+        val generation = current.generation + 1
+        mutableState.value = current.copy(phase = Phase.CLAIMING, generation = generation)
+        // 预检期间可能自然切歌或用户开始播放。只恢复接管时实际停下的那个播放槽。
+        val rendering = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
+        val index = player.currentMediaItemIndex
+        val resume = if (rendering && player.playWhenReady) player.currentMediaItem?.playbackSlotKey() else null
+        transferAfterStop(player.takeIf { rendering }) {
+            if (unclaimedConnection === prepared) unclaimedConnection = null
+            val session = prepared.use {
+                if (state.value.generation != generation) return@transferAfterStop
+                activateSession(context, it, generation)
+            }
+            main.post {
+                if (state.value.generation != generation) return@post
+                if (session == null) disable(interrupted = true)
+                else if (!session.isClosing && resume != null && canResume(player, index, resume)) player.prepare()
+            }
+        }
+    }
+
+    internal fun canResume(player: ExoPlayer, index: Int, slot: PlaybackSlotKey) =
+        player.playWhenReady && player.playbackState == Player.STATE_IDLE && player.playerError == null &&
+            player.currentMediaItemIndex == index && player.currentMediaItem?.playbackSlotKey() == slot
 
     private fun releasePrepared(prepared: UsbAudioDeviceManager.PreparedDevice) {
         if (unclaimedConnection === prepared) unclaimedConnection = null
@@ -398,7 +397,7 @@ internal object UsbExclusiveAudio {
             pendingFailure = session
             session.beginClose()
         }
-        Handler(Looper.getMainLooper()).post {
+        main.post {
             if (state.value.activeSession === session) disable(interrupted = true)
         }
     }

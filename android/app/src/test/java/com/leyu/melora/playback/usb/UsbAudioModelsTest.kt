@@ -1,5 +1,10 @@
 package com.leyu.melora.playback.usb
 
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.leyu.melora.playback.PlaybackSlotKey
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,6 +30,32 @@ class UsbAudioModelsTest {
         assertEquals(listOf("CLAIMING", "RELEASING"), states.filter { it.switching }.map { it.phase.name })
         assertEquals(listOf("SYSTEM", "EXCLUSIVE"), states.filter { it.canChange }.map { it.phase.name })
         assertEquals(UsbExclusiveAudio.Phase.EXCLUSIVE, states.single { it.enabled }.phase)
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun exclusiveClaimCanOnlyResumeItsStoppedSlotWithPlaybackStillRequested() {
+        val item = MediaItem.Builder().setMediaId("same").build()
+        var state = Player.STATE_IDLE
+        var requested = true
+        val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getPlaybackState" -> state
+                "getPlayWhenReady" -> requested
+                "getPlayerError" -> null
+                "getCurrentMediaItemIndex" -> 2
+                "getCurrentMediaItem" -> item
+                else -> error(method.name)
+            }
+        } as ExoPlayer
+        val slot = PlaybackSlotKey("same", "")
+        assertTrue(UsbExclusiveAudio.canResume(player, 2, slot))
+        assertFalse(UsbExclusiveAudio.canResume(player, 1, slot))
+        assertFalse(UsbExclusiveAudio.canResume(player, 2, slot.copy(uri = "melora://song/same?play=1")))
+        state = Player.STATE_BUFFERING
+        assertFalse(UsbExclusiveAudio.canResume(player, 2, slot))
+        state = Player.STATE_IDLE
+        requested = false
+        assertFalse(UsbExclusiveAudio.canResume(player, 2, slot))
     }
 
     @Test fun routeRebaseDoesNotRaiseUsbVolumeOrSwallowMute() {
