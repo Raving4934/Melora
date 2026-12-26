@@ -144,7 +144,9 @@ class BasicSettingsInstrumentedTest {
                 val list = compose.onNode(hasScrollAction())
                 val distance = restore.fetchSemanticsNode().boundsInRoot.center.y -
                     list.fetchSemanticsNode().boundsInRoot.center.y
-                list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, distance) }
+                if (distance != 0f) {
+                    list.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> check(scrollBy(0f, distance)) }
+                }
                 compose.awaitStable(restore)
                 restore.performTouchInput { click() }
             }

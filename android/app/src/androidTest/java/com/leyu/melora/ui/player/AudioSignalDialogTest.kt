@@ -8,11 +8,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -87,16 +89,9 @@ class AudioSignalDialogTest {
 
     @Test
     @SdkSuppress(minSdkVersion = 33)
-    @Suppress("DEPRECATION")
     fun reportsKnownAndVendorCodecsWithoutGuessing() {
-        val labels = mapOf(
-            BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC to "SBC",
-            BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC to "AAC",
-            BluetoothCodecConfig.SOURCE_CODEC_TYPE_APTX to "aptX",
-            BluetoothCodecConfig.SOURCE_CODEC_TYPE_APTX_HD to "aptX HD",
-            BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC to "LDAC",
-            BluetoothCodecConfig.SOURCE_CODEC_TYPE_LC3 to "LC3",
-        )
+        // Android 回报的旧版 A2DP 编码编号。
+        val labels = mapOf(0 to "SBC", LEGACY_AAC to "AAC", 2 to "aptX", 3 to "aptX HD", LEGACY_LDAC to "LDAC", 5 to "LC3")
         for ((id, name) in labels) assertTrue(BluetoothPlaybackCodecs.label(id, null) == name)
         assertTrue(BluetoothPlaybackCodecs.label(999, " LHDC ") == "LHDC")
         assertTrue(BluetoothPlaybackCodecs.label(999, "UNKNOWN") == null)
@@ -109,7 +104,7 @@ class AudioSignalDialogTest {
         val stereo = context.getString(R.string.audio_pcm_stereo)
         val full = BluetoothPlaybackCodecs.formatConfig(
             context = context,
-            codecType = BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC,
+            codecType = LEGACY_LDAC,
             vendorName = null,
             bitsPerSample = BluetoothCodecConfig.BITS_PER_SAMPLE_24,
             sampleRate = BluetoothCodecConfig.SAMPLE_RATE_96000,
@@ -118,7 +113,7 @@ class AudioSignalDialogTest {
         assertTrue("unexpected=$full", full == "LDAC · 24 bit · 96 kHz · $stereo")
         val minimal = BluetoothPlaybackCodecs.formatConfig(
             context = context,
-            codecType = BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC,
+            codecType = LEGACY_AAC,
             vendorName = null,
             bitsPerSample = BluetoothCodecConfig.BITS_PER_SAMPLE_NONE,
             sampleRate = BluetoothCodecConfig.SAMPLE_RATE_NONE,
@@ -335,7 +330,7 @@ class AudioSignalDialogTest {
     }
 
     @Test
-    fun displaysUsbExclusiveLabelAndToggleInShortWindow() {
+    fun keepsUsbVolumeAccessibleAndInSyncInShortWindow() {
         val signals = MutableStateFlow<OutputSignal?>(
             output.copy(
                 output = "24 bit · 96 kHz · Stereo",
@@ -383,12 +378,20 @@ class AudioSignalDialogTest {
                 compose.onNodeWithText(context.getString(R.string.audio_pcm_usb_exclusive, 2))
                     .performScrollTo()
                     .assertIsDisplayed()
-                compose.onNodeWithText(context.getString(R.string.usb_exclusive_volume_label))
-                    .performScrollTo()
+                val volumeLabel = context.getString(R.string.usb_exclusive_volume_label)
+                val mutedText = context.getString(R.string.usb_exclusive_volume_muted)
+                compose.onNodeWithText(volumeLabel).performScrollTo().assertIsDisplayed()
+                val slider = compose.onNodeWithContentDescription(volumeLabel)
+                slider.performScrollTo()
                     .assertIsDisplayed()
-                compose.onNodeWithContentDescription(context.getString(R.string.usb_exclusive_volume_label))
-                    .performScrollTo()
-                    .assertIsDisplayed()
+                    .assertRangeInfoEquals(ProgressBarRangeInfo(0.5f, 0f..1f))
+                    .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+                compose.runOnIdle { usbState.value = usbState.value.copy(userMuted = true) }
+                slider.assertRangeInfoEquals(ProgressBarRangeInfo(0f, 0f..1f))
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, mutedText))
+                compose.runOnIdle { usbState.value = usbState.value.copy(userMuted = false, userVolumeFraction = 0.75f) }
+                slider.assertRangeInfoEquals(ProgressBarRangeInfo(0.75f, 0f..1f))
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "75%"))
                 val toggle = compose.onNodeWithText(context.getString(R.string.usb_exclusive_disable))
                 val layouts = mutableListOf<TextLayoutResult>()
                 toggle.performScrollTo()
@@ -474,5 +477,10 @@ class AudioSignalDialogTest {
         } finally {
             compose.runOnIdle { shown.value = false }
         }
+    }
+
+    private companion object {
+        const val LEGACY_AAC = 1
+        const val LEGACY_LDAC = 4
     }
 }

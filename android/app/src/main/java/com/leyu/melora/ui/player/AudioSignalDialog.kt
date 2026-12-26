@@ -22,9 +22,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -211,6 +213,7 @@ private fun AudioSignalChain(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UsbExclusiveLine(
     signal: OutputSignal?,
@@ -225,6 +228,8 @@ private fun UsbExclusiveLine(
             val volumeLabel = stringResource(R.string.usb_exclusive_volume_label)
             val mutedText = stringResource(R.string.usb_exclusive_volume_muted)
             val sliderValue = if (usbSnapshot.userMuted) 0f else usbSnapshot.userVolumeFraction.coerceIn(0f, 1f)
+            val slider = remember { SliderState(value = sliderValue) }
+            SideEffect { slider.value = sliderValue }
             val valueText = when {
                 usbSnapshot.userMuted || sliderValue <= 0f -> mutedText
                 usbSnapshot.hardwareVolume.supported ->
@@ -252,7 +257,7 @@ private fun UsbExclusiveLine(
                 )
             }
             Slider(
-                value = sliderValue,
+                state = slider,
                 onValueChange = { next -> UsbExclusiveAudio.setUserVolume(next, next <= 0f) },
                 modifier = Modifier.fillMaxWidth().semantics {
                     contentDescription = volumeLabel
