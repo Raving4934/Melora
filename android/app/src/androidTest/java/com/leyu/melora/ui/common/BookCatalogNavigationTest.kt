@@ -1124,7 +1124,11 @@ class BookCatalogNavigationTest {
         }
     }
 
-    @Test fun openingBookWithSavedProgressLoadsTheResumePageDirectly() {
+    @Test fun openingBookWithSavedProgressLoadsTheResumePageDirectly() = checkResumePage(shrunk = false)
+
+    @Test fun emptySavedPageBeyondNewEndFallsBackToFirstPage() = checkResumePage(shrunk = true)
+
+    private fun checkResumePage(shrunk: Boolean) {
         val previousRemember = MeloraSettings.rememberProgress.value
         val prefs = testContext.getSharedPreferences(BookListeningProgress.PREFS, android.content.Context.MODE_PRIVATE)
         val resumeChapter = page(12).items[49] // ordinal 1150, page 12
@@ -1141,13 +1145,23 @@ class BookCatalogNavigationTest {
                         SongListStateProvider {
                             PlaylistDetailContent(
                                 album, {}, modifier = Modifier.testTag("catalog-fixture"),
-                                loadBookPage = { _, number -> requests += number; page(number) },
+                                loadBookPage = { _, number ->
+                                    requests += number
+                                    if (shrunk && number == 12) KwBookApi.BookChapters(
+                                        emptyList(), false, KwBookApi.BookMetadata(total = 900), number,
+                                    ) else page(number)
+                                },
                             )
                         }
                     }
                 }
             }
             compose.waitUntil(5_000) { requests.contains(12) }
+            if (shrunk) {
+                awaitChapter(1)
+                assertEquals(listOf(12, 1), requests.toList())
+                return
+            }
             awaitChapter(1101)
             compose.onNodeWithTag("collection-song-list").performScrollToNode(hasText("目录第1150集"))
             awaitChapter(1150)
