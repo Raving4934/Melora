@@ -126,6 +126,32 @@ class DynamicCacheEvictorInstrumentedTest {
         assertEquals(0L, cache.cacheSpace)
     }
 
+    @Test fun clearingCacheDuringDownloadKeepsTheUnreadFragment() {
+        val key = "download"
+        write(key, 0)
+        write(key, CHUNK)
+        write("unrelated")
+        val input = CacheDataSource.Factory().setCache(cache).createDataSource()
+        val buffer = ByteArray(1)
+        evictor.retain(key)
+        try {
+            input.open(
+                DataSpec.Builder().setUri("cache://melora/audio").setKey(key)
+                    .setPosition(CHUNK - 1).setLength(2).build(),
+            )
+            assertEquals(1, input.read(buffer, 0, buffer.size))
+            evictor.clearAll(cache)
+            assertEquals(setOf(key), cache.keys)
+            assertEquals(2 * CHUNK, evictor.trackedBytes())
+            assertEquals(1, input.read(buffer, 0, buffer.size))
+        } finally {
+            input.close()
+            evictor.release(key)
+        }
+        evictor.clearAll(cache)
+        assertEquals(0L, cache.cacheSpace)
+    }
+
     private companion object {
         const val MB = 1024L * 1024
         const val CHUNK = 40 * MB

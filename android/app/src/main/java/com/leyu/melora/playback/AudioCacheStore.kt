@@ -261,7 +261,7 @@ object AudioCacheStore {
         return tracker.trackedBytes()
     }
 
-    /** 等待后台补齐完全退出后安全清空共享缓存。 */
+    /** 等待后台补齐完全退出后，清理播放与下载未占用的缓存资源。 */
     suspend fun clearAll(context: Context) {
         val appContext = context.applicationContext
         val sharedCache = obtainCache(appContext)
