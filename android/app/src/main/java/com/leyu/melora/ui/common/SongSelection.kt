@@ -52,6 +52,7 @@ internal fun SongRowSelectionAction(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalMore: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val progress = selectionTransition(selectionMode, durationMillis = 180)
     val glyphs: @Composable () -> Unit = {
@@ -83,6 +84,7 @@ internal fun SongRowSelectionAction(
         if (selectionMode || onMore != null) {
             IconButton(
                 onClick = { if (selectionMode) onToggle() else onMore?.invoke() },
+                enabled = enabled,
                 modifier = Modifier.fillMaxSize().semantics {
                     contentDescription = if (selectionMode) "选择歌曲" else "更多"
                 },
@@ -106,8 +108,9 @@ internal class SongSelectionState {
     }
     fun allSelected(songs: List<OnlineSong>): Boolean = songs.isNotEmpty() && songs.all { it.uid in selectedUids }
 
-    fun toggleAll(songs: List<OnlineSong>) {
-        val available = songs.mapTo(linkedSetOf()) { it.uid }
+    fun toggleAll(songs: List<OnlineSong>) = toggleAll(songs.mapTo(linkedSetOf()) { it.uid })
+
+    fun toggleAll(available: Set<String>) {
         selectedUids = if (selectedUids.containsAll(available)) emptySet() else available
     }
     fun selectedSongs(songs: List<OnlineSong>): List<OnlineSong> =
