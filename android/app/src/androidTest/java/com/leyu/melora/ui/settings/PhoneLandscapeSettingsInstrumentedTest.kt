@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -33,7 +32,6 @@ import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.ChromeScaffold
-import com.leyu.melora.ui.common.LocalChromeSystemTopInset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -135,13 +133,11 @@ class PhoneLandscapeSettingsInstrumentedTest {
     private fun showSettings(fontScale: Float = 1f) {
         compose.setContent {
             SettingsTestViewport(viewport.value, fontScale) {
-                CompositionLocalProvider(LocalChromeSystemTopInset provides 24.dp) {
-                    ChromeScaffold(
-                        expectedTopBarHeight = 0.dp,
-                        bottomBar = { Box(Modifier.fillMaxWidth().height(82.dp).testTag(playerBar)) },
-                    ) {
-                        SettingsMasterScreen(onOpenDrawer = {})
-                    }
+                ChromeScaffold(
+                    expectedTopBarHeight = 0.dp,
+                    bottomBar = { Box(Modifier.fillMaxWidth().height(82.dp).testTag(playerBar)) },
+                ) {
+                    SettingsMasterScreen(onOpenDrawer = {})
                 }
             }
         }

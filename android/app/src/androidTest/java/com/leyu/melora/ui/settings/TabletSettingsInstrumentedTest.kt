@@ -41,6 +41,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.common.LocalChromeSystemTopInset
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -210,7 +211,11 @@ internal fun SettingsTestViewport(
                 }
             }
         }
-        CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides window) {
+        CompositionLocalProvider(
+            LocalDensity provides density,
+            LocalWindowInfo provides window,
+            LocalChromeSystemTopInset provides 24.dp,
+        ) {
             MeloraTheme {
                 Box(Modifier.requiredSize(size).consumeWindowInsets(WindowInsets.safeDrawing)) { content() }
             }
