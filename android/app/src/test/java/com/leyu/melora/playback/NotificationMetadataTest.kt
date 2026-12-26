@@ -102,6 +102,33 @@ class NotificationMetadataTest {
     }
 
     @Test
+    fun onlyConsecutiveMetadataChangesShareAPlayerTransaction() {
+        val queue = Queue("a", "b", "gap", "a", "untouched")
+        queue.currentIndex = 3
+        queue.positionMs = 2_500
+        queue.mode = PlayMode.Shuffle
+        val gap = queue.items[2]
+        val untouched = queue.items[4]
+        for (id in listOf("a", "b")) {
+            val track = checkNotNull(TrackRegistry.get(id))
+            TrackRegistry.register(track.copy(album = "Updated album"))
+        }
+
+        syncNotificationMetadata(queue.player, null, false, false)
+
+        assertEquals(listOf(0..1, 3..3), queue.editRanges)
+        assertEquals(listOf("a", "b", "gap", "a", "untouched"), queue.items.map { it.mediaId })
+        assertSame(gap, queue.items[2])
+        assertSame(untouched, queue.items[4])
+        assertEquals(3, queue.currentIndex)
+        assertEquals(2_500L, queue.positionMs)
+        assertEquals(PlayMode.Shuffle, queue.mode)
+
+        syncNotificationMetadata(queue.player, null, false, false)
+        assertEquals(listOf(0..1, 3..3), queue.editRanges)
+    }
+
+    @Test
     fun repeatedModeChangesDoNotRebuildTheQueueOrRewriteTheSameLine() {
         val queue = Queue("a", "b")
         queue.currentIndex = 1
@@ -350,6 +377,7 @@ class NotificationMetadataTest {
         var mode = PlayMode.List
         var reads = 0
         val edits = mutableListOf<Int>()
+        val editRanges = mutableListOf<IntRange>()
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
             when (method.name) {
                 "getMediaItemCount" -> items.size
@@ -360,10 +388,16 @@ class NotificationMetadataTest {
                     reads++
                     items[args!![0] as Int]
                 }
-                "replaceMediaItem" -> {
-                    val index = args!![0] as Int
-                    items[index] = args[1] as MediaItem
-                    edits += index
+                "replaceMediaItems" -> {
+                    val from = args!![0] as Int
+                    val to = args[1] as Int
+                    val updated = args[2] as List<*>
+                    assertEquals(to - from, updated.size)
+                    for (index in from until to) {
+                        items[index] = updated[index - from] as MediaItem
+                        edits += index
+                    }
+                    editRanges += from until to
                     null
                 }
                 else -> error("Notification update must not call ${method.name}")

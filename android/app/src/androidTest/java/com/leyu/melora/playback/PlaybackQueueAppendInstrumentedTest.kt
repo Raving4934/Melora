@@ -335,11 +335,14 @@ class PlaybackQueueAppendInstrumentedTest {
             }
         }
         fun replaceTitle(title: String) {
-            val item = requireNotNull(player.currentMediaItem)
-            val metadata = item.mediaMetadata.buildUpon().setTitle(title).build()
-            PlaybackController.replacePresentationMetadata(
-                player, player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build(),
-            )
+            val currentIndex = player.currentMediaItemIndex
+            val items = (currentIndex..currentIndex + 1).map { index ->
+                val item = player.getMediaItemAt(index)
+                val displayTitle = if (index == currentIndex) title else "相邻：$title"
+                val metadata = item.mediaMetadata.buildUpon().setTitle(displayTitle).build()
+                item.buildUpon().setMediaMetadata(metadata).build()
+            }
+            PlaybackController.replacePresentationMetadata(player, currentIndex, items)
         }
         fun refresh(title: String) {
             val previousSample = PlaybackController.state.value.positionSampleRealtimeMs
@@ -347,6 +350,7 @@ class PlaybackQueueAppendInstrumentedTest {
             main { replaceTitle(title) }
             await {
                 controller.currentMediaItem?.mediaMetadata?.title == title &&
+                    controller.getMediaItemAt(controller.currentMediaItemIndex + 1).mediaMetadata.title == "相邻：$title" &&
                     PlaybackController.state.value.positionSampleRealtimeMs > previousSample
             }
         }
@@ -376,6 +380,7 @@ class PlaybackQueueAppendInstrumentedTest {
                     assertSame(previous.queueOrder, projected.queueOrder)
                     assertEquals(previous.current, projected.current)
                     assertEquals(generation, PlaybackController.recoveryGeneration)
+                    assertEquals(12_000L, controller.currentPosition)
                 }
             }
             main {

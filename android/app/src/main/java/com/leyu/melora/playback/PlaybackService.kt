@@ -531,6 +531,7 @@ internal fun syncNotificationMetadata(
     val indices = 0 until player.mediaItemCount
     if (currentOnly && currentIndex !in indices) return null
     var nextBoundary: Long? = null
+    val changes = mutableListOf<Pair<Int, MutableList<MediaItem>>>()
     for (index in if (currentOnly) currentIndex..currentIndex else indices) {
         val item = player.getMediaItemAt(index)
         val track = TrackRegistry.get(item.mediaId) ?: continue
@@ -557,8 +558,9 @@ internal fun syncNotificationMetadata(
             metadata.albumTitle?.toString() == track.album &&
             metadata.artworkUri?.toString() == artwork
         ) continue
-        PlaybackController.replacePresentationMetadata(
-            player, index,
+        val batch = changes.lastOrNull()?.takeIf { (start, items) -> index == start + items.size }?.second
+            ?: mutableListOf<MediaItem>().also { changes.add(index to it) }
+        batch.add(
             item.buildUpon().setMediaMetadata(
                 metadata.buildUpon()
                     .setTitle(title)
@@ -570,6 +572,7 @@ internal fun syncNotificationMetadata(
             ).build(),
         )
     }
+    for ((fromIndex, items) in changes) PlaybackController.replacePresentationMetadata(player, fromIndex, items)
     return nextBoundary
 }
 

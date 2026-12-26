@@ -104,9 +104,21 @@ object PlaybackController {
         var written: PresentationChange? = null
     }
 
-    private class PresentationChange(val index: Int, val item: MediaItem, val previous: PlaybackWindow, val size: Int) {
-        fun windowIn(timeline: Timeline): Timeline.Window? =
-            if (timeline.windowCount == size) timeline.getWindow(index, Timeline.Window()) else null
+    private class PresentationChange(
+        val fromIndex: Int,
+        val items: List<MediaItem>,
+        val previous: List<PlaybackWindow>,
+        val size: Int,
+    ) {
+        fun matches(timeline: Timeline, verifyWindows: Boolean): Boolean {
+            if (timeline.windowCount != size) return false
+            val window = Timeline.Window()
+            return items.indices.all { offset ->
+                timeline.getWindow(fromIndex + offset, window)
+                window.mediaItem === items[offset] &&
+                    (!verifyWindows || previous[offset].isSameItem(PlaybackWindow(window.uid, window.mediaItem)))
+            }
+        }
     }
 
     private var presentationTimeline: PresentationTimeline? = null
@@ -290,7 +302,7 @@ object PlaybackController {
                     presentationQueue = presentationTimeline?.run {
                         val change = written
                         written = null
-                        queueIdentity.takeIf { change != null && change.windowIn(timeline)?.mediaItem === change.item }
+                        queueIdentity.takeIf { change?.matches(timeline, verifyWindows = false) == true }
                     }
                     if (presentationQueue == null) projectedQueue = null
                 }
@@ -433,11 +445,7 @@ object PlaybackController {
             ?: PresentationTimeline(player).also { presentationTimeline = it }
         val change = presentation.writing
         presentation.writing = null
-        presentation.written = change?.takeIf { update ->
-            val window = update.windowIn(timeline)
-            window != null && window.mediaItem === update.item &&
-                update.previous.isSameItem(PlaybackWindow(window.uid, update.item))
-        }
+        presentation.written = change?.takeIf { it.matches(timeline, verifyWindows = true) }
         val queueChanged = presentation.written == null
         if (queueChanged) presentation.queueIdentity = Any()
         return queueChanged
@@ -447,18 +455,23 @@ object PlaybackController {
         if (presentationTimeline?.owner?.get() === player) presentationTimeline = null
     }
 
-    /** 标记同一真实播放窗口中的展示更新；兼容错过或合并事件时的完整队列投影。 */
-    internal fun replacePresentationMetadata(player: Player, index: Int, item: MediaItem) {
+    /** 标记真实播放窗口中的展示更新，收到队列更换或部分应用时重新投影。 */
+    internal fun replacePresentationMetadata(player: Player, fromIndex: Int, items: List<MediaItem>) {
+        val toIndex = fromIndex + items.size
         val presentation = presentationTimeline?.takeIf { it.owner.get() === player }
         if (presentation != null) {
             val timeline = player.currentTimeline
-            if (index in 0 until timeline.windowCount) {
-                val window = timeline.getWindow(index, Timeline.Window())
-                presentation.writing = PresentationChange(index, item, PlaybackWindow(window.uid, window.mediaItem), timeline.windowCount)
+            if (toIndex <= timeline.windowCount) {
+                val window = Timeline.Window()
+                val previous = (fromIndex until toIndex).map { index ->
+                    timeline.getWindow(index, window)
+                    PlaybackWindow(window.uid, window.mediaItem)
+                }
+                presentation.writing = PresentationChange(fromIndex, items, previous, timeline.windowCount)
             }
         }
         try {
-            player.replaceMediaItem(index, item)
+            player.replaceMediaItems(fromIndex, toIndex, items)
         } finally {
             presentation?.writing = null
         }
