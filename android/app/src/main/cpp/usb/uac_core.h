@@ -124,19 +124,6 @@ typedef struct {
 int uac_parse_descriptors(const uint8_t *desc, size_t len, UacDeviceInfo *out);
 const UacFeatureUnit *uac_find_feature(const UacDeviceInfo *info, uint8_t id);
 
-/* Exact isochronous packet-size check (no spurious +1 for rates divisible by pps). */
-bool uac_alt_supports_rate(const UacAltSetting *alt, uint32_t sample_rate, bool is_high_speed);
-
-/* Selects best PCM alt setting: exact depth -> lossless widening -> highest <= preferred. */
-int uac_select_pcm_alt(
-    const UacDeviceInfo *info,
-    const uint32_t *clock_rates,
-    size_t num_rates,
-    uint32_t sample_rate,
-    uint8_t preferred_bits,
-    uint8_t channels,
-    bool is_high_speed);
-
 /* Exact packet frame pacer for Sync/Adaptive (Bresenham) and Async (Q16.16 feedback). */
 typedef struct {
     uint32_t sample_rate;
