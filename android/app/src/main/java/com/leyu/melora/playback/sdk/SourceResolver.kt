@@ -90,7 +90,12 @@ object SourceResolver {
         val purpose: Purpose,
         val rejected: Set<String>,
         val rejectedUrls: Set<String>,
-    )
+        val requiredResourceId: String?,
+    ) {
+        fun accepts(result: Resolved): Boolean =
+            (requiredResourceId == null || result.resourceId == requiredResourceId) &&
+                result.resourceId !in rejected && result.url !in rejectedUrls && !isRejected(result.resourceId)
+    }
 
     private data class CachedUrl(val resolved: Resolved, val expireAt: Long)
 
@@ -161,6 +166,10 @@ object SourceResolver {
         urlCache.entries.removeAll { it.value.resolved.resourceId == resourceId }
     }
 
+    internal fun invalidateUrl(url: String) {
+        synchronized(cacheLock) { urlCache.values.removeAll { it.resolved.url == url } }
+    }
+
     fun isRejected(resourceId: String?): Boolean = synchronized(cacheLock) {
         val until = failedResources[resourceId] ?: return@synchronized false
         if (until > System.currentTimeMillis()) true else {
@@ -225,8 +234,9 @@ object SourceResolver {
         purpose: Purpose = Purpose.PLAYBACK,
         excludedResources: Set<String> = emptySet(),
         excludedUrls: Set<String> = emptySet(),
+        requiredResourceId: String? = null,
     ): Resolved {
-        // 不同脚本或档位可能返回同一失效地址。仅本次下载跳过它，不影响播放器或后续重试。
+        // 传输失败的地址只在本次解析中排除。刷新当前播放文件时要求保持物理身份。
         val rejectedUrls = excludedUrls.toSet()
         while (true) {
             // 完整缓存/本地文件在播放器与下载器的上游已处理；这里只允许启用源解析新的网络资源。
@@ -237,13 +247,13 @@ object SourceResolver {
             val key = ResolveKey(song.uid, targetQuality, allowSwitch, purpose == Purpose.PLAYBACK, song.isBookChapter)
             // 慢源只在本次恢复中排除，不污染下载、缓存或全局失败名单。
             val rejected = rejectedResources() + excludedResources
+            val request = InFlightKey(key, isRefresh, purpose, rejected, rejectedUrls, requiredResourceId)
             val cached = if (isRefresh || purpose == Purpose.REBUFFER) null else peek(key)?.takeIf {
-                it.resourceId !in rejected && it.url !in rejectedUrls &&
-                    (purpose == Purpose.PLAYBACK || sameQualityTier(key.preferredQuality, it.effectiveQuality))
+                request.accepts(it) && (purpose == Purpose.PLAYBACK || sameQualityTier(key.preferredQuality, it.effectiveQuality))
             }
             val resolved = cached ?: try {
-                inFlight.run(InFlightKey(key, isRefresh, purpose, rejected, rejectedUrls), generation) {
-                    resolveAndCache(context.applicationContext, song, key, purpose, generation, rejected, rejectedUrls)
+                inFlight.run(request, generation) {
+                    resolveAndCache(context.applicationContext, song, request, generation)
                 }
             } catch (_: FlightFencedException) {
                 // 仅重建被 clearCache() 主动撤销的旧代次；普通调用方取消不进入此分支。
@@ -258,12 +268,11 @@ object SourceResolver {
     private suspend fun resolveAndCache(
         context: Context,
         song: OnlineSong,
-        key: ResolveKey,
-        purpose: Purpose,
+        request: InFlightKey,
         generation: Long,
-        excludedResources: Set<String>,
-        excludedUrls: Set<String>,
     ): Resolved {
+        val key = request.resolveKey
+        val purpose = request.purpose
         val startedAt = System.nanoTime()
         val resolved = supervisorScope {
             // 匹配任务跨音质档复用，按需启动；一个慢平台不再阻塞其它平台的有效候选。
@@ -294,15 +303,13 @@ object SourceResolver {
                 .thenBy { qualityRank(it.effectiveQuality) }
                 .thenBy { if (rankChapterCandidates) it.quality.removeSuffix("k").toIntOrNull() ?: 0 else 0 }
                 .thenBy { it.fromPrimary }
-            fun usable(result: Resolved) = result.resourceId !in excludedResources &&
-                result.url !in excludedUrls && !isRejected(result.resourceId)
             fun candidate(quality: String, minimum: MediaEvidence) = candidates.asSequence()
-                .filter { it.evidence >= minimum && usable(it) && meetsTier(quality, it, purpose) }
+                .filter { it.evidence >= minimum && request.accepts(it) && meetsTier(quality, it, purpose) }
                 .maxWithOrNull(priority)
             val tierEvidence = if (rankChapterCandidates || purpose == Purpose.REBUFFER) MediaEvidence.QUALITY else MediaEvidence.UNCHECKED
 
             suspend fun accept(result: Resolved, quality: String, scope: ScriptScope): CandidateVerdict<Resolved> {
-                if (!usable(result)) return CandidateVerdict.Skipped
+                if (!request.accepts(result)) return CandidateVerdict.Skipped
                 val probe = if (purpose == Purpose.REBUFFER || competingSources.await()) probes.computeIfAbsent(result.url) {
                     async(start = CoroutineStart.LAZY) {
                         // 下载器在真实传输时处理失效链接并限制重试次数。
@@ -404,7 +411,7 @@ object SourceResolver {
                 matches.values.forEach { it.cancel() }
             }
         }
-        // 恢复候选只有仍卡顿且用户仍想播放时才接管；不能提前污染正常解析缓存。
+        // 重缓冲只把候选交给当前槽的下一次播放。地址刷新可复用同一文件的新地址。
         if (purpose != Purpose.REBUFFER) cache(key, resolved, generation)
         if (BuildConfig.DEBUG) Log.d("SourceResolver", "解析完成 ${song.source}: ${key.preferredQuality} → ${resolved.effectiveQuality}, ${(System.nanoTime() - startedAt) / 1_000_000}ms")
         return resolved

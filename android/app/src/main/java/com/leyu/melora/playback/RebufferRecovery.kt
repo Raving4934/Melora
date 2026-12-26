@@ -1,9 +1,11 @@
 package com.leyu.melora.playback
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.datasource.HttpDataSource
 
 /** 只观察已经出声后的重缓冲；不测速、不参与首播，不把暂停/拖动进度算作慢源。 */
 internal class RebufferRecovery {
@@ -107,12 +109,14 @@ internal class RebufferRecovery {
 internal class PlaybackErrorRecovery {
     private val localFailures = mutableSetOf<String>()
     private val networkFailures = mutableSetOf<String>()
+    private val expiredUrls = mutableSetOf<String>()
     private var startedAtMs: Long? = null
     private var outputRestarted = false
 
     fun reset() {
         localFailures.clear()
         networkFailures.clear()
+        expiredUrls.clear()
         startedAtMs = null
         outputRestarted = false
     }
@@ -123,18 +127,34 @@ internal class PlaybackErrorRecovery {
         true
     }
 
+    fun onOutputProgress() { outputRestarted = false }
+
     fun allowLocalRetry(uri: String, nowMs: Long): Boolean =
         withinWindow(nowMs) && localFailures.size < 2 && localFailures.add(uri)
 
-    fun allowNetworkRetry(resourceId: String, nowMs: Long, autoSwitch: Boolean): Boolean =
-        withinWindow(nowMs) && networkFailures.size < (if (autoSwitch) 2 else 1) &&
-            networkFailures.add(resourceId)
+    fun networkRetry(resourceId: String, expiredUrl: String?, nowMs: Long, autoSwitch: Boolean): TrackRegistry.NextSource.Retry? {
+        if (!withinWindow(nowMs) || networkFailures.size + expiredUrls.size >= (if (autoSwitch) 2 else 1)) return null
+        val added = if (expiredUrl == null) networkFailures.add(resourceId) else expiredUrls.add(expiredUrl)
+        return if (added) TrackRegistry.NextSource.Retry(networkFailures.toSet(), expiredUrls.toSet()) else null
+    }
 
     private fun withinWindow(nowMs: Long): Boolean {
         val started = startedAtMs ?: nowMs.also { startedAtMs = it }
         return nowMs - started in 0L..30_000L
     }
 }
+
+internal fun PlaybackException.isOutputFailure() =
+    errorCode == ERROR_CODE_AUDIO_OUTPUT_STALLED ||
+        errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+        errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+
+internal fun PlaybackException.rejectsAudioFile() =
+    errorCode == ERROR_CODE_AUDIO_PREVIEW || errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+
+internal fun PlaybackException.expiredPlaybackUrl(): String? =
+    generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull(HttpDataSource.InvalidResponseCodeException::indicatesExpiredPlaybackUrl)?.dataSpec?.uri?.toString()
 
 /** 时间线窗口区分相同曲目的不同队列位置；展示元数据不参与播放身份。 */
 internal class PlaybackWindow(val uid: Any, val item: MediaItem) {

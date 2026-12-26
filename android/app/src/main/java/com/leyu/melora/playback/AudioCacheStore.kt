@@ -186,10 +186,11 @@ object AudioCacheStore {
         context: Context,
         song: OnlineSong,
         preferredQuality: String,
+        excludedResources: Set<String> = emptySet(),
     ): AudioCacheResource? {
         val appContext = context.applicationContext
         val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
-        cacheIndex(appContext).find(song, preferredQuality, online)?.let { return it }
+        cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)?.let { return it }
 
         if (online) return null
         val legacyKey = audioCacheKey(song.uid, preferredQuality)
@@ -206,6 +207,18 @@ object AudioCacheStore {
         return synchronized(metadataLock) {
             cacheIndex(context.applicationContext).register(uid, preferredQuality, resolved)
         }
+    }
+
+    /** 同一文件的签名更新只改地址，保留已读的分片、档位和物理 key。 */
+    internal fun updatePlaybackUrl(context: Context, resource: AudioCacheResource, url: String): AudioCacheResource {
+        synchronized(metadataLock) {
+            runCatching {
+                obtainCache(context.applicationContext).applyContentMetadataMutations(
+                    resource.key, ContentMetadataMutations().set(META_SOURCE_URL, url),
+                )
+            }.onFailure { Log.d(TAG, "缓存地址更新失败", it) }
+        }
+        return resource.copy(sourceUrl = url)
     }
 
     /** 普通歌曲形成有效播放记录后，在非计费网络后台补齐当前实际资源。 */

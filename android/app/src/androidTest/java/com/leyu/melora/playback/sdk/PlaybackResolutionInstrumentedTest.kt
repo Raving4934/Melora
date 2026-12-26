@@ -18,6 +18,7 @@ import com.leyu.melora.playback.PlaybackSlotKey
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
@@ -729,6 +730,67 @@ class PlaybackResolutionInstrumentedTest {
         }
     }
 
+    @Test fun stalePlaybackLinkRefreshesTheSameFileAndItsCompletedCacheStillPlaysOffline() = runBlocking<Unit> {
+        val chapter = chapterSong("stable-playback-link")
+        val script = store.import("stable-playback-link.js", """
+            // @name stable playback link
+            // @version 1
+            lx.send('inited', {sources: {kw: {
+                name: 'fixture', actions: ['musicUrl'], qualitys: ['flac24bit']
+            }}});
+            let count = 0;
+            lx.on('request', ({info}) => Promise.resolve({
+                url: '${media.url}' + (++count === 1 ? '/expired-playback-link.flac' : '/verified-fresh-playback-link.flac'),
+                type: info.type, resourceId: 'same-physical-fixture'
+            }));
+        """.trimIndent())
+        store.setEnabled(script.id, true)
+        LxScriptPool.reload(context)
+        TrackRegistry.register(UiTrack.fromOnline(chapter))
+        val uri = TrackRegistry.songUri(chapter.audioUid)
+        val factory = AudioCacheStore.playbackDataSourceFactory(context)
+
+        suspend fun drain(): Int = withContext(Dispatchers.IO) {
+            val data = factory.createDataSource()
+            try {
+                data.open(DataSpec(uri))
+                val buffer = ByteArray(32_768)
+                var total = 0
+                while (true) {
+                    val count = data.read(buffer, 0, buffer.size)
+                    if (count == C.RESULT_END_OF_INPUT) break
+                    total += count
+                }
+                total
+            } finally { data.close() }
+        }
+
+        try {
+            withPlaybackSettings(allowSwitch = false, quality = "flac24bit") {
+                val original = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = false)
+                assertEquals("${media.url}/expired-playback-link.flac", original.url)
+                val physical = AudioCacheStore.registerResolved(context, chapter.uid, "flac24bit", original)
+                val bytes = drain()
+                assertTrue(bytes > 0)
+                val current = checkNotNull(TrackRegistry.resolved(chapter.audioUid, uri))
+                assertEquals(original.resourceId, current.resourceId)
+                assertEquals(physical.key, current.cacheResource?.key)
+                assertEquals("${media.url}/verified-fresh-playback-link.flac", current.cacheResource?.sourceUrl)
+                assertFalse(SourceResolver.isRejected(original.resourceId))
+                assertEquals(listOf("GET /expired-playback-link.flac", "GET /verified-fresh-playback-link.flac"),
+                    media.requests.toList())
+
+                store.setEnabled(script.id, false)
+                LxScriptPool.reload(context)
+                assertEquals(bytes, drain())
+                assertTrue(TrackRegistry.resolved(chapter.audioUid, uri)?.fromCompleteCache == true)
+                assertEquals(2, media.requests.size)
+            }
+        } finally {
+            TrackRegistry.forget(listOf(chapter.audioUid))
+        }
+    }
+
     @Test fun slowSourceCandidateDoesNotPoisonActiveUrlCacheOrRejectCurrentResource() = runBlocking<Unit> {
         // 标记章节避免测试任何跨平台公网搜索；脚本返回回环服务上的合成音频。
         val chapter = OnlineSong(JSONObject(song.raw.toString()).put("isBookChapter", true))
@@ -748,11 +810,11 @@ class PlaybackResolutionInstrumentedTest {
         val nextSlot = PlaybackSlotKey(chapter.audioUid, TrackRegistry.songUri(chapter.audioUid).toString())
         try {
             val slot = checkNotNull(TrackRegistry.slot(firstSlot))
-            assertTrue(slot.selectAlternative(TrackRegistry.Alternative("flac24bit", candidate, generation)))
+            assertTrue(slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac24bit", candidate, generation)))
             assertEquals(first, SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = true))
-            assertNull(TrackRegistry.slot(nextSlot)?.consumeAlternative())
-            assertEquals(candidate, slot.consumeAlternative()?.source)
-            assertNull(slot.consumeAlternative())
+            assertNull(TrackRegistry.slot(nextSlot)?.consumeNextSource())
+            assertEquals(candidate, (slot.consumeNextSource() as? TrackRegistry.NextSource.Alternative)?.source)
+            assertNull(slot.consumeNextSource())
         } finally {
             TrackRegistry.forgetSlots(setOf(firstSlot, nextSlot))
         }

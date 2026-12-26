@@ -144,10 +144,10 @@ class PlaybackPauseInstrumentedTest {
                 val buffered = onMain {
                     val current = requireNotNull(controller.currentPlaybackWindow())
                     assertFalse(restartBufferedMediaItem(controller, current) {
-                        slot.selectAlternative(TrackRegistry.Alternative("flac", candidate, oldGeneration))
+                        slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", candidate, oldGeneration))
                     })
                     assertFalse(restartBufferedMediaItem(controller, current) {
-                        slot.selectAlternative(TrackRegistry.Alternative("flac", rejected, generation))
+                        slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", rejected, generation))
                     })
                     assertNull(SourceResolver.peek(song, "flac"))
                     assertEquals(1, stream.opens.get())
@@ -160,10 +160,10 @@ class PlaybackPauseInstrumentedTest {
                 await { controller.currentMediaItem?.mediaMetadata?.title == "当前歌词" }
                 onMain {
                     assertTrue(restartBufferedMediaItem(controller, buffered) {
-                        slot.selectAlternative(TrackRegistry.Alternative("flac", candidate, generation))
+                        slot.selectNextSource(TrackRegistry.NextSource.Alternative("flac", candidate, generation))
                     })
-                    assertEquals(candidate, slot.consumeAlternative()?.source)
-                    assertNull(slot.consumeAlternative())
+                    assertEquals(candidate, (slot.consumeNextSource() as? TrackRegistry.NextSource.Alternative)?.source)
+                    assertNull(slot.consumeNextSource())
                     assertNull(SourceResolver.peek(song, "flac"))
                     assertEquals(2, controller.mediaItemCount)
                     assertEquals(0, controller.currentMediaItemIndex)

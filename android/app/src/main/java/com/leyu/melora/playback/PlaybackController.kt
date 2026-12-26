@@ -656,7 +656,7 @@ object PlaybackController {
                             NetworkState.playQuality(context) != preference ||
                             slot.resolution?.resourceId != previousResource) return@launch
                         if (restartBufferedMediaItem(player, window) {
-                            slot.selectAlternative(TrackRegistry.Alternative(preference, alternative, resolverGeneration))
+                            slot.selectNextSource(TrackRegistry.NextSource.Alternative(preference, alternative, resolverGeneration))
                         }) {
                             completed = true
                             showMessage("当前音源较慢，已尝试同音质备用资源", Kind.Recovery)
@@ -789,7 +789,10 @@ object PlaybackController {
 
     /** READY只能证明准备完成；真正持续输出后才清除连续失败，避免静音章节耗尽整个队列。 */
     internal fun onAudioOutputProgress(slot: PlaybackSlotKey) {
-        if (controller?.currentMediaItem?.playbackSlotKey() == slot) consecutiveErrors = 0
+        if (controller?.currentMediaItem?.playbackSlotKey() == slot) {
+            consecutiveErrors = 0
+            errorRecovery.onOutputProgress()
+        }
     }
 
     private fun handlePlayerError(error: PlaybackException) {
@@ -826,6 +829,11 @@ object PlaybackController {
         }
         scope.launch {
             val failedTrack = TrackRegistry.get(item)
+            // 系统建轨、写轨失败应重建输出，不能因此隔离输入文件。
+            if (player.playWhenReady && error.isOutputFailure()) {
+                if (errorRecovery.allowOutputRestart()) return@launch prepare("音频输出中断，正在恢复播放…")
+                if (stall == null) return@launch stop("音频输出失败，点击播放重试")
+            }
             val fixedDownload = failedTrack?.downloadUri != null
             val uri = failedTrack?.let { resolution?.localUri ?: it.explicitLocalResourceUri() }
             val context = appContext
@@ -849,13 +857,10 @@ object PlaybackController {
                 showMessage("加载失败，点击播放重试", Kind.Failure)
                 return@launch
             }
-            if (error.errorCode == ERROR_CODE_AUDIO_OUTPUT_STALLED && errorRecovery.allowOutputRestart()) {
-                return@launch prepare("音频输出中断，正在恢复播放…")
-            }
             val track = failedTrack ?: _state.value.current?.takeIf { it.audioUid == expectedUid } ?: return@launch
             val resourceId = resolution?.resourceId
+            val slot = TrackRegistry.slot(track.audioUid, itemUri)
             if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || resourceId in TrackRegistry.LOCAL_RESOURCE_IDS) {
-                val slot = TrackRegistry.slot(track.audioUid, itemUri)
                 if (fixedDownload || !track.isOnline || track.source == LocalSong.SOURCE || uri == null || slot == null ||
                     !errorRecovery.allowLocalRetry(uri, SystemClock.elapsedRealtime())
                 ) return@launch stop("本地文件无法播放，请检查文件和下载目录权限")
@@ -863,13 +868,21 @@ object PlaybackController {
                 slot.publish(null)
                 return@launch prepare("本地文件无法播放，正在尝试其它可用资源…")
             }
-            val failedResource = resourceId?.also(SourceResolver::rejectResource)
-            if (failedResource != null && errorRecovery.allowNetworkRetry(
-                    failedResource, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
-                )) {
-                TrackRegistry.slot(track.audioUid, itemUri)?.publish(null)
-                return@launch prepare(if (error.errorCode == ERROR_CODE_AUDIO_PREVIEW) "当前音源只有试听片段，正在尝试其它可用资源…"
-                    else "播放链接失效，正在尝试其它可用资源…")
+            if (resourceId != null && slot != null) {
+                if (error.rejectsAudioFile()) SourceResolver.rejectResource(resourceId)
+                val expiredUrl = error.expiredPlaybackUrl()
+                if (expiredUrl != null) SourceResolver.invalidateUrl(expiredUrl)
+                val retry = errorRecovery.networkRetry(
+                    resourceId, expiredUrl, SystemClock.elapsedRealtime(), MeloraSettings.autoSwitchSource.value,
+                )
+                if (retry != null && slot.selectNextSource(retry)) {
+                    slot.publish(null)
+                    return@launch prepare(when {
+                        error.errorCode == ERROR_CODE_AUDIO_PREVIEW -> "当前音源只有试听片段，正在尝试其它可用资源…"
+                        expiredUrl != null -> "播放链接失效，正在尝试其它可用资源…"
+                        else -> "当前音源无法播放，正在尝试其它可用资源…"
+                    })
+                }
             }
             // 按已耗尽恢复机会的曲目计数，而不是把同曲第二次换源当成第三首失败。
             consecutiveErrors++

@@ -9,12 +9,15 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 /** 每个 open 独立归属原始曲目；预读下一项不会覆盖本次读取的来源与计数。 */
 internal class PlaybackDataDiagnostics(
     private val upstream: DataSource,
     private val report: (String) -> Unit = { Log.i("PlaybackData", it) },
+    private val resolve: (DataSpec) -> DataSpec = { it },
+    private val refresh: (DataSpec) -> Boolean = { false },
 ) : DataSource by upstream {
     private class Attempt(val id: Long, val spec: DataSpec) {
         val startedMs = SystemClock.elapsedRealtime()
@@ -34,14 +37,6 @@ internal class PlaybackDataDiagnostics(
     }
 
     private var attempt: Attempt? = null
-
-    /** 在打开前读取本次请求的解析快照。 */
-    fun resolved(spec: DataSpec) {
-        val current = attempt ?: return
-        current.resolution = spec.customData as? TrackRegistry.Resolution
-        current.key = spec.key
-        current.uriId = playbackDiagnosticId(spec.uri.toString())
-    }
 
     init {
         upstream.addTransferListener(object : TransferListener {
@@ -74,11 +69,29 @@ internal class PlaybackDataDiagnostics(
     // Kotlin 的接口委托不会转发 Java 默认方法，必须保留数据源交给提取器的流信息。
     override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 
-    override fun open(dataSpec: DataSpec): Long {
+    override fun open(dataSpec: DataSpec): Long = try {
+        openAttempt(dataSpec)
+    } catch (error: HttpDataSource.InvalidResponseCodeException) {
+        if (!error.indicatesExpiredPlaybackUrl()) throw error
+        try {
+            close()
+        } catch (closeError: IOException) {
+            error.addSuppressed(closeError)
+            throw error
+        }
+        if (!refresh(dataSpec)) throw error
+        openAttempt(dataSpec)
+    }
+
+    private fun openAttempt(dataSpec: DataSpec): Long {
         val current = Attempt(ids.incrementAndGet(), dataSpec)
         attempt = current
         return try {
-            upstream.open(dataSpec).also { length ->
+            val request = resolve(dataSpec)
+            current.resolution = request.customData as? TrackRegistry.Resolution
+            current.key = request.key
+            current.uriId = playbackDiagnosticId(request.uri.toString())
+            upstream.open(request).also { length ->
                 current.openedLength = length
                 captureResponse(current)
                 log("open", current)
@@ -162,3 +175,6 @@ internal fun playbackDiagnosticId(value: String?): String = value?.sha256Hex(byt
 private fun playbackDiagnosticToken(value: String?): String = value
     ?.takeIf { it.length in 1..96 && it.all { char -> char.isLetterOrDigit() || char in "_-." } }
     ?: playbackDiagnosticId(value)
+
+internal fun HttpDataSource.InvalidResponseCodeException.indicatesExpiredPlaybackUrl(): Boolean =
+    responseCode == 401 || responseCode == 403 || responseCode == 404 || responseCode == 410

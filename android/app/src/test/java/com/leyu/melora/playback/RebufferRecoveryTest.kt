@@ -3,6 +3,8 @@ package com.leyu.melora.playback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import com.leyu.melora.playback.RebufferRecovery.Action.*
 
@@ -11,10 +13,10 @@ class RebufferRecoveryTest {
         val errors = PlaybackErrorRecovery()
         assertTrue(errors.allowOutputRestart())
         assertFalse(errors.allowOutputRestart())
-        assertTrue(errors.allowNetworkRetry("A", 0, true))
-        assertFalse(errors.allowNetworkRetry("A", 100, true))
-        assertTrue(errors.allowNetworkRetry("B", 200, true))
-        assertFalse(errors.allowNetworkRetry("C", 300, true))
+        assertNotNull(errors.networkRetry("A", null, 0, true))
+        assertNull(errors.networkRetry("A", null, 100, true))
+        assertNotNull(errors.networkRetry("B", null, 200, true))
+        assertNull(errors.networkRetry("C", null, 300, true))
         errors.reset()
         assertTrue(errors.allowOutputRestart())
     }
@@ -132,21 +134,31 @@ class RebufferRecoveryTest {
 
     @Test fun hardFailureRetriesDifferentResourcesAndNeverLoopsOneUrl() {
         val errors = PlaybackErrorRecovery()
-        assertTrue(errors.allowNetworkRetry("A", 0, true))
-        assertFalse(errors.allowNetworkRetry("A", 100, true))
-        assertTrue(errors.allowNetworkRetry("B", 200, true))
-        assertFalse(errors.allowNetworkRetry("C", 300, true))
+        assertNotNull(errors.networkRetry("A", null, 0, true))
+        assertNull(errors.networkRetry("A", null, 100, true))
+        assertNotNull(errors.networkRetry("B", null, 200, true))
+        assertNull(errors.networkRetry("C", null, 300, true))
+    }
+
+    @Test fun expiredAddressCannotExcludeItsPhysicalFileFromCache() {
+        val errors = PlaybackErrorRecovery()
+        val oldUrl = "https://example.test/audio?attempt=1"
+        val retry = errors.networkRetry("stable-file", oldUrl, 0, true)
+        assertEquals(TrackRegistry.NextSource.Retry(emptySet(), setOf(oldUrl)), retry)
+        assertNull(errors.networkRetry("stable-file", oldUrl, 1, true))
+        assertEquals(TrackRegistry.NextSource.Retry(setOf("other-file"), setOf(oldUrl)),
+            errors.networkRetry("other-file", null, 2, true))
     }
 
     @Test fun hardFailureWindowAndDisabledSwitchStayBounded() {
         val errors = PlaybackErrorRecovery()
-        assertTrue(errors.allowNetworkRetry("A", 0, true))
-        assertFalse(errors.allowNetworkRetry("B", 30_001, true))
+        assertNotNull(errors.networkRetry("A", null, 0, true))
+        assertNull(errors.networkRetry("B", null, 30_001, true))
         errors.reset()
-        assertTrue(errors.allowNetworkRetry("A", 40_000, false))
-        assertFalse(errors.allowNetworkRetry("B", 40_001, false))
+        assertNotNull(errors.networkRetry("A", null, 40_000, false))
+        assertNull(errors.networkRetry("B", null, 40_001, false))
         errors.reset()
-        assertTrue(errors.allowNetworkRetry("B", 40_002, true))
+        assertNotNull(errors.networkRetry("B", null, 40_002, true))
     }
 
     @Test fun localBackupsCannotExhaustNetworkRetriesButShareTheTimeLimit() {
@@ -155,13 +167,13 @@ class RebufferRecoveryTest {
         assertFalse(errors.allowLocalRetry("file:///higher-quality.flac", 100))
         assertTrue(errors.allowLocalRetry("content://download/1", 200))
         assertFalse(errors.allowLocalRetry("content://download/2", 300))
-        assertTrue(errors.allowNetworkRetry("first-source", 400, true))
-        assertTrue(errors.allowNetworkRetry("second-source", 500, true))
-        assertFalse(errors.allowNetworkRetry("third-source", 600, true))
+        assertNotNull(errors.networkRetry("first-source", null, 400, true))
+        assertNotNull(errors.networkRetry("second-source", null, 500, true))
+        assertNull(errors.networkRetry("third-source", null, 600, true))
 
         errors.reset()
         assertTrue(errors.allowLocalRetry("content://download/1", 1000))
-        assertFalse(errors.allowNetworkRetry("first-source", 31_001, true))
+        assertNull(errors.networkRetry("first-source", null, 31_001, true))
     }
 
     @Test fun slowResourcesStayExcludedForThisTrackOnly() {

@@ -65,6 +65,7 @@ internal class ResolutionMediaServer : Closeable {
                     val status = when {
                         path.startsWith("/missing-chapter-") -> "404 Not Found"
                         path.startsWith("/expired-chapter-") -> "410 Gone"
+                        path == "/expired-playback-link.flac" -> "403 Forbidden"
                         path.startsWith("/temporary-error-") -> "503 Service Unavailable"
                         method == "HEAD" && path.startsWith("/get-only-") -> "405 Method Not Allowed"
                         range && path.startsWith("/range-forbidden-") -> "403 Forbidden"

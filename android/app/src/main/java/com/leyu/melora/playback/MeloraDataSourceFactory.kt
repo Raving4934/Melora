@@ -8,7 +8,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.ResolvingDataSource
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalPlaybackDataSource
@@ -61,13 +60,19 @@ object TrackRegistry {
         val slots = ConcurrentHashMap<String, Slot>()
     }
 
-    internal data class Alternative(val quality: String, val source: SourceResolver.Resolved, val generation: Long) {
-        fun isCurrent() = generation == SourceResolver.cacheGeneration && !SourceResolver.isRejected(source.resourceId)
+    internal sealed interface NextSource {
+        fun isCurrent(): Boolean = true
+
+        data class Alternative(val quality: String, val source: SourceResolver.Resolved, val generation: Long) : NextSource {
+            override fun isCurrent() = generation == SourceResolver.cacheGeneration && !SourceResolver.isRejected(source.resourceId)
+        }
+
+        data class Retry(val resources: Set<String>, val urls: Set<String>) : NextSource
     }
 
     internal class Slot(private val key: PlaybackSlotKey) {
         private val resolved = AtomicReference<Resolution?>()
-        private val alternative = AtomicReference<Alternative?>()
+        private val nextSource = AtomicReference<NextSource?>()
 
         val resolution: Resolution? get() = resolved.get()
         private val localFailures = AtomicReference(emptySet<String>())
@@ -79,13 +84,13 @@ object TrackRegistry {
             }
         }
 
-        fun selectAlternative(candidate: Alternative): Boolean {
+        fun selectNextSource(candidate: NextSource): Boolean {
             if (slot(key) !== this || !candidate.isCurrent()) return false
-            alternative.set(candidate)
+            nextSource.set(candidate)
             return true
         }
 
-        fun consumeAlternative(): Alternative? = alternative.getAndSet(null)?.takeIf(Alternative::isCurrent)
+        fun consumeNextSource(): NextSource? = nextSource.getAndSet(null)?.takeIf(NextSource::isCurrent)
 
         fun rejectLocalUri(uri: String) {
             val alias = LocalMediaStore.findByUri(uri)?.uri
@@ -194,16 +199,33 @@ internal fun MediaItem.downloadedAudioUri(): String? = localConfiguration?.uri?.
 
 /** Media3 每个 ProgressiveMediaPeriod 新建数据源，重开时沿用 seekMap 所属的文件。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class PlaybackResourceSelection(private val select: (Uri) -> TrackRegistry.Resolution) {
-    private var selected: Pair<Uri, TrackRegistry.Resolution>? = null
+internal class PlaybackResourceSelection(
+    private val select: (Uri) -> TrackRegistry.Resolution,
+    private val refreshUrl: (Uri, TrackRegistry.Resolution) -> TrackRegistry.Resolution?,
+) {
+    private class Selection(val uri: Uri, var resolution: TrackRegistry.Resolution) {
+        var refreshed = false
+    }
+
+    private var selected: Selection? = null
 
     fun resolve(spec: DataSpec): DataSpec {
         val uri = spec.uri
         if (uri.scheme != "melora") return spec
-        val resolution = selected?.takeIf { it.first == uri }?.second
-            ?: select(uri).also { selected = uri to it }
+        val resolution = (selected?.takeIf { it.uri == uri }
+            ?: Selection(uri, select(uri)).also { selected = it }).resolution
         return resolution.cacheResource?.let { AudioCacheStore.applyToDataSpec(it, spec, resolution) }
             ?: spec.buildUpon().setUri(checkNotNull(resolution.localUri).toUri()).setKey(null).setCustomData(resolution).build()
+    }
+
+    fun refresh(spec: DataSpec): Boolean {
+        val current = selected?.takeIf { it.uri == spec.uri && !it.refreshed } ?: return false
+        val currentKey = current.resolution.cacheResource?.key ?: return false
+        current.refreshed = true
+        val refreshed = refreshUrl(current.uri, current.resolution) ?: return false
+        if (refreshed.cacheResource?.key != currentKey) return false
+        current.resolution = refreshed
+        return true
     }
 }
 
@@ -217,17 +239,13 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
     private val baseFactory = base
 
     override fun createDataSource(): DataSource {
-        val selection = PlaybackResourceSelection(::selectResource)
-        lateinit var diagnostics: PlaybackDataDiagnostics
-        val resolving = ResolvingDataSource(
-            // 本地 file/content 读租约覆盖 open→close；http 仍直接走网络缓存链路。
-            LocalMediaIoCoordinator.wrap(
-                LocalPlaybackDataSource(appContext, DefaultDataSource(appContext, baseFactory.createDataSource())),
-                appContext,
-            ),
-        ) { dataSpec -> selection.resolve(dataSpec).also(diagnostics::resolved) }
-        diagnostics = PlaybackDataDiagnostics(resolving)
-        return diagnostics
+        val selection = PlaybackResourceSelection(::selectResource, ::refreshResource)
+        // 本地文件读租约覆盖 open 到 close，网络读取继续走同一缓存。
+        val upstream = LocalMediaIoCoordinator.wrap(
+            LocalPlaybackDataSource(appContext, DefaultDataSource(appContext, baseFactory.createDataSource())),
+            appContext,
+        )
+        return PlaybackDataDiagnostics(upstream, resolve = selection::resolve, refresh = selection::refresh)
     }
 
     private fun selectResource(uri: Uri): TrackRegistry.Resolution {
@@ -251,7 +269,9 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         }
 
         val song = OnlineSong.from(track.raw) ?: throw IOException("曲目信息缺失")
-        slot.consumeAlternative()?.let { return resolvedNetwork(song, it.quality, it.source) }
+        val next = slot.consumeNextSource()
+        if (next is TrackRegistry.NextSource.Alternative) return resolvedNetwork(song, next.quality, next.source)
+        val retry = next as? TrackRegistry.NextSource.Retry
         val excluded = slot.excludedLocalUris
         fun isExcluded(address: String?): Boolean =
             address != null && (address in excluded || LocalMediaStore.findByUri(address)?.uri in excluded)
@@ -280,7 +300,8 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         }
         val preferredQuality = NetworkState.playQuality(appContext)
 
-        AudioCacheStore.cachedPlaybackResource(appContext, song, preferredQuality)?.let { cached ->
+        val rejected = retry?.resources.orEmpty()
+        AudioCacheStore.cachedPlaybackResource(appContext, song, preferredQuality, rejected)?.let { cached ->
             return TrackRegistry.Resolution(
                 cached.actualQuality, audioResourceId(cached.key), preferredQuality,
                 cached.sourceIdentity.substringBefore('_'), fromCompleteCache = true, sourceQuality = cached.sourceQuality,
@@ -297,9 +318,38 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
                 song = song,
                 preferredQuality = preferredQuality,
                 allowSwitch = MeloraSettings.autoSwitchSource.value,
+                excludedResources = rejected,
+                excludedUrls = retry?.urls.orEmpty(),
             )
         }
         return resolvedNetwork(song, preferredQuality, resolved)
+    }
+
+    private fun refreshResource(uri: Uri, current: TrackRegistry.Resolution): TrackRegistry.Resolution? {
+        val uid = uri.lastPathSegment ?: return null
+        val slot = TrackRegistry.slot(uid, uri) ?: return null
+        val resource = current.cacheResource ?: return null
+        val url = resource.sourceUrl ?: return null
+        val id = current.resourceId?.takeIf { it.startsWith("lx:") } ?: return null
+        val song = OnlineSong.from(TrackRegistry.get(uid)?.raw) ?: return null
+        SourceResolver.invalidateUrl(url)
+        val source = runBlocking {
+            recoverableOrNull {
+                SourceResolver.resolve(
+                    appContext, song, current.requestedQuality ?: resource.sourceQuality ?: resource.actualQuality,
+                    allowSwitch = MeloraSettings.autoSwitchSource.value,
+                    excludedUrls = setOf(url),
+                    requiredResourceId = id,
+                )
+            }
+        } ?: return null
+        val refreshed = current.copy(
+            cacheResource = AudioCacheStore.updatePlaybackUrl(appContext, resource, source.url),
+            fromCompleteCache = false,
+            networkPlayback = current.networkPlayback ?: source.playbackConfirmation?.let { TrackRegistry.NetworkPlayback(it) },
+        )
+        if (slot.resolution === current) slot.publish(refreshed)
+        return refreshed
     }
 
     private fun resolvedNetwork(song: OnlineSong, preferredQuality: String, resolved: SourceResolver.Resolved): TrackRegistry.Resolution {

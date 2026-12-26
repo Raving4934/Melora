@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.IOException
@@ -24,11 +23,10 @@ class PlaybackDataDiagnosticsInstrumentedTest {
         val source = FixtureSource(onOpen = {
             next.publish(TrackRegistry.Resolution("192k", "lx:other:good", "320k", "kg"))
         })
-        lateinit var diagnostics: PlaybackDataDiagnostics
         val original = TrackRegistry.Resolution("320k", "lx:fixture:bad", "320k", "kw", fromCompleteCache = true)
-        diagnostics = PlaybackDataDiagnostics(ResolvingDataSource(source) { spec ->
-            spec.buildUpon().setCustomData(original).build().also(diagnostics::resolved)
-        }, messages::add)
+        val diagnostics = PlaybackDataDiagnostics(source, messages::add, resolve = { spec ->
+            spec.buildUpon().setCustomData(original).build()
+        })
         val spec = DataSpec.Builder().setUri(uri).setPosition(30).build()
         try {
             assertEquals(100L, diagnostics.open(spec))
