@@ -127,14 +127,19 @@ class LocalQueueCleanupTest {
     }
 
     @Test fun savedQueueWithInvalidSelectionDropsTheUnownedPositionWhenPruned() {
-        val saved = saved(listOf(local("a"), local("b")), 1)
-        saved.values["index"] = "bad"
+        for (invalid in listOf("bad", 0L, -1, 3, Int.MIN_VALUE, Int.MAX_VALUE)) {
+            val saved = saved(listOf(local("a"), local("b"), local("c")), 1)
+            saved.values["index"] = invalid
+            saved.values["checkpointId"] = "old"
+            saved.values["nextIndex"] = 2
 
-        assertTrue(pruneSavedLocalQueue(saved.prefs, DeletedLocalFiles(setOf("b"), emptySet())))
-
-        assertEquals(listOf("local_a"), saved.uids())
-        assertEquals(0, saved.values["index"])
-        assertFalse(saved.values.containsKey("positionMs"))
+            assertTrue(pruneSavedLocalQueue(saved.prefs, DeletedLocalFiles(setOf("b"), emptySet())))
+            assertEquals(listOf("local_a", "local_c"), saved.uids())
+            assertEquals(if (invalid is Int && invalid > 0) 1 else 0, saved.values["index"])
+            for (key in listOf("positionMs", "checkpointId", "nextIndex")) {
+                assertFalse("invalid index $invalid retained $key", saved.values.containsKey(key))
+            }
+        }
     }
 
     @Test fun explicitRestartSurvivesColdSelectionUntilItsTargetIsDeleted() {

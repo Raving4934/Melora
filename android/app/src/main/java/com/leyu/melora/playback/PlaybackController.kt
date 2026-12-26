@@ -1932,7 +1932,7 @@ object PlaybackController {
 
     private const val PREFS_QUEUE = "melora-queue"
     internal const val PREFS_QUEUE_POSITION = "melora-queue-position"
-    private const val KEY_QUEUE = "queue"
+    internal const val KEY_QUEUE = "queue"
     internal const val KEY_QUEUE_INDEX = "index"
     private const val KEY_REMOVED_SOURCE_UIDS = "removedSourceUids"
     private const val KEY_RECOMMENDATION_SOURCE_UIDS = "recommendationSourceUids"
@@ -1948,10 +1948,6 @@ object PlaybackController {
 
     private fun queuePositionPrefs(): android.content.SharedPreferences? =
         appContext?.getSharedPreferences(PREFS_QUEUE_POSITION, Context.MODE_PRIVATE)
-
-    private fun savedQueueArray(value: Any?): JSONArray? = (value as? String)?.let {
-        runCatching { JSONArray(it) }.getOrNull()
-    }
 
     private fun savedRecommendationSource(value: Any?): List<String>? {
         val array = savedQueueArray(value) ?: return null
@@ -2110,15 +2106,13 @@ object PlaybackController {
         val savedQueue = values[KEY_QUEUE] ?: return QueueRestoreResult.Empty
         val array = savedQueueArray(savedQueue) ?: return QueueRestoreResult.Unavailable
         if (array.length() == 0) return QueueRestoreResult.Empty
-        val entries = (0 until array.length()).mapNotNull { i ->
-            array.optJSONObject(i)?.let(::trackFromJson)?.let { i to it }
+        val kept = ArrayList<Int>(array.length())
+        val savedTracks = (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.let(::trackFromJson)?.also { kept.add(i) }
         }
-        if (entries.isEmpty()) return QueueRestoreResult.Unavailable
-        val storedIndex = values[KEY_QUEUE_INDEX]
-        val savedIndex = storedIndex as? Int ?: 0
-        val queueIndex = entries.indexOfFirst { it.first >= savedIndex }.takeIf { it >= 0 } ?: entries.lastIndex
-        val sameSelection = entries[queueIndex].first == savedIndex && (storedIndex == null || storedIndex is Int)
-        val savedTracks = entries.map { it.second }
+        if (savedTracks.isEmpty()) return QueueRestoreResult.Unavailable
+        val cursor = SavedQueueCursor(values, kept, afterLast = kept.lastIndex)
+        val queueIndex = cursor.index
         val savedQueueId = values["queueId"] as? String
         val savedBookId = values["bookId"] as? String
         val book = OnlineSong.from(savedTracks[queueIndex].raw)?.bookAlbumRef()?.takeIf { album ->
@@ -2126,7 +2120,7 @@ object PlaybackController {
                 savedTracks.all { OnlineSong.from(it.raw)?.bookAlbumRef() == album }
         }
         // 无效条目过滤后按原位置映射（不能按uid去重）；替代曲目不继承失效条目的断点。
-        val useSavedPosition = sameSelection && MeloraSettings.rememberProgress.value
+        val useSavedPosition = cursor.sameSelection && MeloraSettings.rememberProgress.value
         val queuePosition = savedQueuePosition(values, queuePositionPrefs()?.all.orEmpty()).takeIf { useSavedPosition } ?: C.TIME_UNSET
         // 先对齐整书断点，再装载媒体项。即便保持暂停，装载旧章也会触发服务重写章节指针。
         val point = if (book != null && useSavedPosition) appContext?.let { BookListeningProgress.readQueuePoint(it, book) } else null
@@ -2144,7 +2138,7 @@ object PlaybackController {
             collectionSource = restoredCollectionSource(queueId, tracks, values)
         }
         val items = tracks.map(::buildItem)
-        val next = if (book == null) values.remapNextTrack(index) { slot -> entries.indexOfFirst { it.first == slot } } else null
+        val next = if (book == null) cursor.next else null
         pinnedNext = next?.let { NextTrackPin(items[index], items[it], restoring = true) }
         player.setMediaItems(items, index, position)
         if (book != null) bookQueue?.start(book, player)
@@ -2164,7 +2158,7 @@ object PlaybackController {
             "${bookQueue?.album?.id}:$currentQueueId:$next:" + playbackQueueFingerprint(tracks, index), tracks[index].audioUid, index, checkpointId,
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
-        if (entries.size != array.length() || !sameSelection || target != null || position != queuePosition || values[KEY_QUEUE_NEXT] != next) {
+        if (kept.size != array.length() || !cursor.sameSelection || target != null || position != queuePosition || values[KEY_QUEUE_NEXT] != next) {
             saveQueue(force = true, player = player)
         }
         Log.d(TAG, "已恢复上次播放队列：${tracks.size} 首，当前第 ${index + 1} 首")

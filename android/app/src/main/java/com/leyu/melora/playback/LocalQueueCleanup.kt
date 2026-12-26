@@ -42,29 +42,39 @@ internal fun Player.removeQueueItems(indices: IntRange, matches: (Int) -> Boolea
     }
 }
 
+internal fun savedQueueArray(value: Any?): JSONArray? = (value as? String)?.let {
+    runCatching { JSONArray(it) }.getOrNull()
+}
+
+/** 只按原槽位映射断点和下一首。旧快照没有 index 时可沿用首曲进度，不能推断后来才有的插队关系。 */
+internal class SavedQueueCursor(values: Map<String, *>, kept: List<Int>, afterLast: Int) {
+    private val stored = values[PlaybackController.KEY_QUEUE_INDEX]
+    val index = kept.replacementIndex(stored as? Int ?: 0, afterLast)
+    val sameSelection = (stored ?: 0) == kept[index]
+    val next = (values[PlaybackController.KEY_QUEUE_NEXT] as? Int)
+        ?.takeIf { sameSelection && stored != null && it != stored }
+        ?.let(kept::indexOf)?.takeIf { it >= 0 }
+}
+
 /** 服务未连接时也清理落盘窗口；当前项未删除保持原项，删除则选择之后的第一首幸存项。 */
 internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLocalFiles): Boolean {
     val values = prefs.all
-    val json = values["queue"] as? String ?: return false
-    val array = runCatching { JSONArray(json) }.getOrNull() ?: return false
-    val storedIndex = values[PlaybackController.KEY_QUEUE_INDEX]
-    val oldIndex = (storedIndex as? Int ?: 0).coerceIn(0, (array.length() - 1).coerceAtLeast(0))
+    val array = savedQueueArray(values[PlaybackController.KEY_QUEUE]) ?: return false
     val kept = (0 until array.length()).filter { index ->
         val item = array.optJSONObject(index) ?: return@filter true
         item.optString("downloadUri") !in deleted.uris &&
             !deleted.matches(item.optString("source"), item.optString("uid"), item.optJSONObject("raw")?.optString("localUri"))
     }
     if (kept.size == array.length()) return false
-    val newIndex = kept.replacementIndex(oldIndex)
     prefs.edit {
         if (kept.isEmpty()) clear() else {
-            putString("queue", JSONArray().apply { kept.forEach { put(array.get(it)) } }.toString())
-            putInt(PlaybackController.KEY_QUEUE_INDEX, newIndex)
-            val sameSelection = kept[newIndex] == oldIndex && (storedIndex == null || storedIndex is Int)
-            val next = values.remapNextTrack(newIndex, kept::indexOf)
-            if (next != null) putInt(PlaybackController.KEY_QUEUE_NEXT, next)
+            // 删除尾曲回到队首；若尾曲仍在，越界索引最多定位到尾曲，不继承其进度。
+            val cursor = SavedQueueCursor(values, kept, afterLast = if (kept.last() == array.length() - 1) kept.lastIndex else 0)
+            putString(PlaybackController.KEY_QUEUE, JSONArray().apply { kept.forEach { put(array.get(it)) } }.toString())
+            putInt(PlaybackController.KEY_QUEUE_INDEX, cursor.index)
+            if (cursor.next != null) putInt(PlaybackController.KEY_QUEUE_NEXT, cursor.next)
             else remove(PlaybackController.KEY_QUEUE_NEXT)
-            if (!sameSelection) {
+            if (!cursor.sameSelection) {
                 remove(PlaybackController.KEY_QUEUE_POSITION)
                 remove(PlaybackController.KEY_QUEUE_CHECKPOINT)
             }
@@ -73,8 +83,8 @@ internal fun pruneSavedLocalQueue(prefs: SharedPreferences, deleted: DeletedLoca
     return true
 }
 
-private fun List<Int>.replacementIndex(selectedIndex: Int): Int =
-    indexOfFirst { it >= selectedIndex }.coerceAtLeast(0)
+private fun List<Int>.replacementIndex(selectedIndex: Int, afterLast: Int = 0): Int =
+    indexOfFirst { it >= selectedIndex }.takeIf { it >= 0 } ?: afterLast
 
 /** 未连接服务的播放意图保存为数据，删除可直接剪掉其中的条目，不能留不可检查的闭包。 */
 internal data class PendingPlaybackSelection(
