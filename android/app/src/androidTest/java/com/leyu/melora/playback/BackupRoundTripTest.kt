@@ -485,6 +485,35 @@ class BackupRoundTripTest {
         assertEquals(1.3f, MeloraSettings.musicPlaybackSpeed.value, 0f)
     }
 
+    @Test fun restoresLiveAudioSettingsOnlyAfterAllSectionsCommit() = runBlocking<Unit> {
+        val original = MeloraSettings.soundTuning.value to MeloraSettings.musicPlaybackSpeed.value
+        val tuning = SoundTuning("vocal", concert = true)
+        val settings = JSONObject().put("soundTuning", tuning.encode()).put("musicPlaybackSpeed", 1.5f)
+        val script = JSONObject().put("fileName", "audio-transaction.js").put("code", "// fixture").put("enabled", false)
+        val backup = JSONObject().put("version", 1).put("settings", settings)
+            .put("scripts", JSONArray().put(script)).toString().encodeUtf8()
+        var beforeScriptCommit: Pair<SoundTuning, Float>? = null
+        context.commitAction = { name ->
+            if (name == LxScriptStore.PREFS) {
+                beforeScriptCommit = MeloraSettings.soundTuning.value to MeloraSettings.musicPlaybackSpeed.value
+                context.commitAction = null
+                false
+            } else true
+        }
+
+        try {
+            assertTrue(runCatching { BackupManager.restore(context, backup) }.isFailure)
+            assertEquals(original, beforeScriptCommit)
+            assertEquals(original, MeloraSettings.soundTuning.value to MeloraSettings.musicPlaybackSpeed.value)
+        } finally {
+            context.commitAction = null
+        }
+
+        BackupManager.restore(context, backup)
+        assertEquals(tuning, MeloraSettings.soundTuning.value)
+        assertEquals(1.5f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+    }
+
     @Test fun invalidTuningDoesNotPartiallyRestoreSettings() = runBlocking<Unit> {
         val current = MeloraSettings.soundTuning.value
         val speed = MeloraSettings.musicPlaybackSpeed.value

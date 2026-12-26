@@ -144,13 +144,20 @@ object BackupManager {
         val notice = withContext(NonCancellable) {
             UserLibrary.enqueueWrite {
                 job.ensureActive()
+                var publishSettings: (() -> Unit)? = null
                 BackupRestoreTransaction.run(context, { job.ensureActive() }, stores, onCommitted = {
+                    publishSettings?.let { publish ->
+                        val scanBefore = LocalScanSettings()
+                        publish()
+                        scanChanged = scanBefore != LocalScanSettings()
+                    }
                     if (progress != null) BookListeningProgress.onBackupCommitted()
                 }) {
-                    val scanBefore = if (settingsSelected) LocalScanSettings() else null
                     val settings = backup.settings.takeIf { settingsSelected }
                         ?.let { BackupSettings.prepare(it, readable, writable) }
-                    settings?.first?.let(BackupSettings::apply)
+                    settings?.first?.let { prepared ->
+                        BackupSettings.apply(prepared) { publishSettings = it }
+                    }
                     job.ensureActive()
                     val restoredSyncHistory = if (libraryFields.isNotEmpty()) {
                         UserLibrary.restoreBackupSections(requireNotNull(backup.library), libraryFields)
@@ -158,7 +165,6 @@ object BackupManager {
                     progress?.let { BookListeningProgress.restoreBackup(context, it) }
                     job.ensureActive()
                     scripts?.let { changedScripts = LxScriptStore(context).restoreBackup(it) { job.ensureActive() } }
-                    scanChanged = scanBefore != null && scanBefore != LocalScanSettings()
                     val syncNotice = if (restoredSyncHistory && WebDavSync.enabled.value) {
                         "最近播放已写入本机。如果先前同步过清空操作，更早的记录可能在下次同步时被移除。"
                     } else ""

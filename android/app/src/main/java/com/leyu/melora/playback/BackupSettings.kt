@@ -161,11 +161,11 @@ internal object BackupSettings {
         }
     }
 
-    fun apply(prepared: JSONObject) {
+    fun apply(prepared: JSONObject, publishWhenCommitted: (() -> Unit) -> Unit = { it() }) {
         val values = mutableMapOf<String, Any>()
         val publish = fields.mapNotNull { field -> prepared.opt(field.name)?.let { field.stage(it, values) } }
         MeloraSettings.commitBackupValues(values)
-        publish.forEach { it() }
+        publishWhenCommitted { publish.forEach { it() } }
     }
 }
 
