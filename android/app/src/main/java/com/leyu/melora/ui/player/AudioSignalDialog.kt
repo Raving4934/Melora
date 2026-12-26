@@ -232,8 +232,8 @@ private fun UsbExclusiveLine(
             SideEffect { slider.value = sliderValue }
             val valueText = when {
                 usbSnapshot.userMuted || sliderValue <= 0f -> mutedText
-                usbSnapshot.hardwareVolume.supported ->
-                    "${String.format(Locale.ROOT, "%.1f", usbSnapshot.hardwareVolume.currentDbQ8 / 256.0)} dB"
+                usbSnapshot.volume.hardware.supported ->
+                    "${String.format(Locale.ROOT, "%.1f", usbSnapshot.volume.hardware.currentDbQ8 / 256.0)} dB"
                 else -> "${(sliderValue * 100).toInt()}%"
             }
             Row(

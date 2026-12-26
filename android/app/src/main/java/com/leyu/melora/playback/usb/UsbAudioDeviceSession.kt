@@ -19,7 +19,7 @@ internal class UsbAudioStream internal constructor(
         private set
     val frameBytes: Int get() = alt.channels * alt.subslotSize
 
-    fun abort() { isClosed = true }
+    fun abort() = synchronized(owner.gainLock) { isClosed = true }
 
     @Synchronized
     fun start(): Boolean = !isClosed && NativeUsbAudio.nativeStartStream(handle)
@@ -29,8 +29,7 @@ internal class UsbAudioStream internal constructor(
         if (!isClosed) NativeUsbAudio.nativePauseStream(handle)
     }
 
-    @Synchronized
-    fun setSoftwareGainQ15(gainQ15: Int) {
+    fun setSoftwareGainQ15(gainQ15: Int) = synchronized(owner.gainLock) {
         if (!isClosed) NativeUsbAudio.nativeSetSoftwareGain(handle, gainQ15)
     }
 
@@ -83,16 +82,16 @@ internal class UsbAudioDeviceSession internal constructor(
 ) : Closeable {
     private var closed = false
     @Volatile private var activeStream: UsbAudioStream? = null
-    private var userVolumeFraction: Float = 0.5f
-    private var userMuted: Boolean = false
-    private var playerGain: Float = 1f
-    private var volumeAppliedOnce: Boolean = false
+    // 这里只保护增益的原子写入与关流标记，不在持锁期间进行设备控制、停流或等待。
+    internal val gainLock = Any()
+    private var requested = UsbVolumeRequest(0f, true, 1f)
+    private var control = initialVolume
+    @Volatile var volume = UsbAppliedVolume()
+        private set
 
     @Volatile var isClosing = false
         private set
     val isHighSpeed: Boolean get() = if (busSpeed > 0) busSpeed >= 3 else descriptor.uacVersion == 2
-    var hardwareVolume: UsbHardwareVolume = initialVolume
-        private set
 
     fun beginClose() {
         isClosing = true
@@ -115,8 +114,7 @@ internal class UsbAudioDeviceSession internal constructor(
     private fun openStream(alt: UsbAudioAltSetting, sampleRate: Int, mode: DsdOutputMode): UsbAudioStream? {
         if (isClosing) return null
         activeStream?.close()
-        activeStream = null
-        if (isClosing) return null
+        if (isClosing || (mode.isDirect && !volume.allowsDirectDsd)) return null
         val ringBytes = if (mode.isDirect) {
             val byteRate = sampleRate * if (mode.isNative) 4 else 2
             (byteRate / 5) * 2
@@ -141,74 +139,59 @@ internal class UsbAudioDeviceSession internal constructor(
         )
         if (handle == 0L) return null
         val stream = UsbAudioStream(this, handle, alt, sampleRate, mode)
-        activeStream = stream
+        synchronized(gainLock) {
+            activeStream = stream
+            stream.setSoftwareGainQ15(if (requested.silent) 0 else volume.gainQ15)
+        }
         if (isClosing) {
             stream.close()
             return null
         }
-        stream.setSoftwareGainQ15(
-            if (mode.isDirect || hardwareVolume.supported) 32_768
-            else perceptualVolumeToGainQ15(userVolumeFraction, userMuted, playerGain),
-        )
         return stream
     }
 
+    fun requestVolume(request: UsbVolumeRequest) = synchronized(gainLock) {
+        requested = request
+        // 正在等待旧硬件命令时也能立即静音。过期命令不得恢复增益。
+        if (request.silent) activeStream?.setSoftwareGainQ15(0)
+    }
+
     @Synchronized
-    fun applyVolume(userFraction: Float, userMuted: Boolean, playerGain: Float): UsbHardwareVolume {
-        this.userVolumeFraction = userFraction.coerceIn(0f, 1f)
-        this.userMuted = userMuted
-        this.playerGain = playerGain.coerceIn(0f, 1f)
-        val vol = hardwareVolume
-        if (isClosing) return vol
-        if (vol.supported) {
-            val shouldMute = this.userMuted || this.userVolumeFraction <= 0f || this.playerGain <= 0f
-            val targetQ8 = vol.fractionToDbQ8(this.userVolumeFraction, this.playerGain)
-            var updated = vol
-            if (!volumeAppliedOnce || targetQ8 != vol.currentDbQ8) {
-                val ok = NativeUsbAudio.nativeSetVolume(
-                    fd = connection.fileDescriptor,
-                    uacVersion = descriptor.uacVersion,
-                    acIface = descriptor.acIface,
-                    featureId = descriptor.featureId,
-                    channel = vol.channel,
-                    volQ8 = targetQ8,
-                    stereo = vol.channel == 1,
-                )
-                if (ok) updated = updated.copy(currentDbQ8 = targetQ8)
-            }
-            if (!volumeAppliedOnce || shouldMute != vol.muted) {
-                val muteOk = NativeUsbAudio.nativeSetMute(
-                    fd = connection.fileDescriptor,
-                    uacVersion = descriptor.uacVersion,
-                    acIface = descriptor.acIface,
-                    featureId = descriptor.featureId,
-                    channel = 0,
-                    muted = shouldMute,
-                    stereo = false,
-                ) || (vol.channel != 0 && NativeUsbAudio.nativeSetMute(
-                    fd = connection.fileDescriptor,
-                    uacVersion = descriptor.uacVersion,
-                    acIface = descriptor.acIface,
-                    featureId = descriptor.featureId,
-                    channel = vol.channel,
-                    muted = shouldMute,
-                    stereo = vol.channel == 1,
-                ))
-                if (muteOk) updated = updated.copy(muted = shouldMute)
-            }
-            volumeAppliedOnce = true
-            activeStream?.setSoftwareGainQ15(32_768)
-            hardwareVolume = updated
-            return updated
-        } else {
-            val stream = activeStream
-            if (stream != null && !stream.dsdMode.isDirect) {
-                stream.setSoftwareGainQ15(
-                    perceptualVolumeToGainQ15(this.userVolumeFraction, this.userMuted, this.playerGain),
-                )
-            }
-            return vol
+    fun applyRequestedVolume(): UsbAppliedVolume {
+        if (isClosing) return volume
+        val request = synchronized(gainLock) { requested }
+        if (control.supported) control = applyHardwareVolume(request)
+        val gain = when {
+            request.silent -> 0
+            control.supported -> UsbAppliedVolume.UNITY_GAIN_Q15
+            else -> request.gainQ15
         }
+        synchronized(gainLock) {
+            if (!isClosing && requested === request) {
+                activeStream?.setSoftwareGainQ15(gain)
+                volume = UsbAppliedVolume(control, gain)
+            }
+            return volume
+        }
+    }
+
+    private fun applyHardwareVolume(request: UsbVolumeRequest): UsbHardwareVolume {
+        val fd = connection.fileDescriptor
+        val version = descriptor.uacVersion
+        val iface = descriptor.acIface
+        val feature = descriptor.featureId
+        val channel = control.channel
+        val first = !volume.hardware.supported
+        // 静音保留上次增益，避免不支持 MUTE 的设备被永久留在最小硬件音量。
+        val db = if (request.silent) control.currentDbQ8 else control.fractionToDbQ8(request.fraction, request.playerGain)
+        if ((first || db != control.currentDbQ8) &&
+            !NativeUsbAudio.nativeSetVolume(fd, version, iface, feature, channel, db)
+        ) return UsbHardwareVolume.UNSUPPORTED
+        if (first || request.silent != control.muted) {
+            fun setMute(target: Int) = NativeUsbAudio.nativeSetMute(fd, version, iface, feature, target, request.silent)
+            if (!setMute(0) && (channel == 0 || !setMute(channel))) return UsbHardwareVolume.UNSUPPORTED
+        }
+        return control.copy(currentDbQ8 = db, muted = request.silent)
     }
 
     @Synchronized

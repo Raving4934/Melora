@@ -35,7 +35,7 @@ internal object UsbExclusiveAudio {
         val connectedDevice: UsbDevice? = null,
         val enabled: Boolean = false,
         val activeSession: UsbAudioDeviceSession? = null,
-        val hardwareVolume: UsbHardwareVolume = UsbHardwareVolume.UNSUPPORTED,
+        val volume: UsbAppliedVolume = UsbAppliedVolume(),
         val userVolumeFraction: Float = 0.5f,
         val userMuted: Boolean = false,
         val generation: Long = 0L,
@@ -54,8 +54,7 @@ internal object UsbExclusiveAudio {
     private var detachSettleUntilMs: Long = 0L
     private var lastSystemStep: Int = -1
     private var lastSystemMuted: Boolean = false
-    private var volumeDirty = false
-    private var volumeDispatchPending = false
+    private var pendingVolume: UsbAudioDeviceSession? = null
     private var pendingPermission: Int? = null
     private var pendingFailure: UsbAudioDeviceSession? = null
     private var stopPlayback: (() -> Unit)? = null
@@ -226,7 +225,8 @@ internal object UsbExclusiveAudio {
                 return
             }
             val gain = synchronized(lock) { currentPlayerGain }
-            session.applyVolume(initial.fraction, initial.muted, gain)
+            session.requestVolume(UsbVolumeRequest(initial.fraction, initial.muted, gain))
+            session.applyRequestedVolume()
         }
         val postClaim = readSystemMusicVolume(context)
         val stale = synchronized(lock) {
@@ -239,7 +239,7 @@ internal object UsbExclusiveAudio {
                 connectedDevice = device,
                 enabled = session != null,
                 activeSession = session,
-                hardwareVolume = session?.hardwareVolume ?: UsbHardwareVolume.UNSUPPORTED,
+                volume = session?.volume ?: UsbAppliedVolume(),
                 userVolumeFraction = initial.fraction,
                 userMuted = initial.muted,
                 generation = prev.generation + 1L,
@@ -291,99 +291,44 @@ internal object UsbExclusiveAudio {
 
     fun setUserVolume(fraction: Float, muted: Boolean = fraction <= 0f) {
         val clamped = fraction.coerceIn(0f, 1f)
-        val effectiveMuted = muted || clamped <= 0f
-        synchronized(lock) {
-            val prev = mutableState.value
-            mutableState.value = prev.copy(userVolumeFraction = clamped, userMuted = effectiveMuted)
-        }
-        scheduleVolumeApply()
-        notifyVolumeListeners()
-    }
-
-    fun setPlayerGain(gain: Float) {
-        val clamped = gain.coerceIn(0f, 1f)
-        val hasSession = synchronized(lock) {
-            currentPlayerGain = clamped
-            mutableState.value.activeSession != null
-        }
-        if (hasSession) {
-            scheduleVolumeApply()
-            notifyVolumeListeners()
-        }
-    }
-
-    private fun scheduleVolumeApply() {
-        var dispatch = false
-        var swApply: Triple<UsbAudioDeviceSession, Float, Boolean>? = null
-        var swGain = 1f
         synchronized(lock) {
             val prev = mutableState.value
             val session = prev.activeSession ?: return
-            val hw = session.hardwareVolume
-            if (!hw.supported) {
-                swApply = Triple(session, prev.userVolumeFraction, prev.userMuted)
-                swGain = currentPlayerGain
-            } else {
-                val targetMuted = prev.userMuted || prev.userVolumeFraction <= 0f || currentPlayerGain <= 0f
-                val targetDbQ8 = hw.fractionToDbQ8(prev.userVolumeFraction, currentPlayerGain)
-                mutableState.value = prev.copy(
-                    hardwareVolume = hw.copy(currentDbQ8 = targetDbQ8, muted = targetMuted),
-                )
-                volumeDirty = true
-                if (!volumeDispatchPending) {
-                    volumeDispatchPending = true
-                    dispatch = true
-                }
-            }
-        }
-        swApply?.let { (session, frac, muted) ->
-            // Software gain path is a lock-free atomic store; never blocks the main thread.
-            session.applyVolume(frac, muted, swGain)
-        }
-        if (dispatch) {
-            ioExecutor.execute(::drainPendingVolume)
+            val next = prev.copy(userVolumeFraction = clamped, userMuted = muted || clamped <= 0f)
+            if (prev == next) return
+            mutableState.value = next
+            scheduleVolume(session, next)
         }
     }
 
-    private fun drainPendingVolume() {
-        try {
-            while (true) {
-                val request = synchronized(lock) {
-                    if (!volumeDirty) {
-                        volumeDispatchPending = false
-                        return
-                    }
-                    volumeDirty = false
-                    val prev = mutableState.value
-                    val session = prev.activeSession ?: run {
-                        volumeDispatchPending = false
-                        return
-                    }
-                    arrayOf<Any>(session, prev.userVolumeFraction, prev.userMuted, currentPlayerGain)
-                }
-                val session = request[0] as UsbAudioDeviceSession
-                val frac = request[1] as Float
-                val muted = request[2] as Boolean
-                val gain = request[3] as Float
-                val updated = session.applyVolume(frac, muted, gain)
-                synchronized(lock) {
-                    val prev = mutableState.value
-                    if (prev.activeSession === session) {
-                        mutableState.value = prev.copy(hardwareVolume = updated)
-                    }
-                }
-                notifyVolumeListeners()
-            }
-        } finally {
-            var reschedule = false
+    fun setPlayerGain(session: UsbAudioDeviceSession, gain: Float) {
+        synchronized(lock) {
+            val snapshot = mutableState.value
+            if (snapshot.activeSession !== session) return
+            val clamped = gain.coerceIn(0f, 1f)
+            if (clamped == currentPlayerGain) return
+            currentPlayerGain = clamped
+            scheduleVolume(session, snapshot)
+        }
+    }
+
+    // 每个会话至多排队一个任务。读出后清空，控制传输期间的新请求会排到后面。
+    private fun scheduleVolume(session: UsbAudioDeviceSession, snapshot: Snapshot) {
+        session.requestVolume(UsbVolumeRequest(snapshot.userVolumeFraction, snapshot.userMuted, currentPlayerGain))
+        if (pendingVolume === session) return
+        pendingVolume = session
+        ioExecutor.execute {
             synchronized(lock) {
-                if (volumeDirty && mutableState.value.activeSession != null) {
-                    reschedule = true
-                } else {
-                    volumeDispatchPending = false
-                }
+                if (pendingVolume !== session) return@execute
+                pendingVolume = null
             }
-            if (reschedule) ioExecutor.execute(::drainPendingVolume)
+            val volume = session.applyRequestedVolume()
+            synchronized(lock) {
+                val current = mutableState.value
+                if (current.activeSession !== session || pendingVolume === session) return@execute
+                mutableState.value = current.copy(volume = volume)
+            }
+            notifyVolumeListeners()
         }
     }
 
@@ -392,7 +337,7 @@ internal object UsbExclusiveAudio {
             opSeq++
             pendingPermission = null
             pendingFailure = null
-            volumeDirty = false
+            pendingVolume = null
             val prev = mutableState.value
             val session = prev.activeSession ?: return
             returning = session
@@ -400,7 +345,7 @@ internal object UsbExclusiveAudio {
             mutableState.value = prev.copy(
                 enabled = false,
                 activeSession = null,
-                hardwareVolume = UsbHardwareVolume.UNSUPPORTED,
+                volume = UsbAppliedVolume(),
                 generation = prev.generation + 1L,
             )
             session

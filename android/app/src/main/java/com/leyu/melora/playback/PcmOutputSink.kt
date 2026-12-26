@@ -108,8 +108,9 @@ internal class PcmOutputSink(
         if (session != null && failedDsdGeneration == usbState.generation) {
             return DsdModeDecision(DsdOutputMode.PCM_FALLBACK, DsdBlockReason.NO_DAC_SUPPORT)
         }
-        val swVolumeUnity = session?.hardwareVolume?.supported == true ||
-            (!usbState.userMuted && usbState.userVolumeFraction >= 0.999f && route.volume == 1f)
+        val volume = usbState.volume
+        val swVolumeUnity = volume.hardware.supported || (volume.allowsDirectDsd &&
+            !usbState.userMuted && usbState.userVolumeFraction == 1f && route.volume == 1f)
         return selectDsdOutputMode(
             dsdBitRate = format.sampleRate * 8,
             channels = format.channelCount,

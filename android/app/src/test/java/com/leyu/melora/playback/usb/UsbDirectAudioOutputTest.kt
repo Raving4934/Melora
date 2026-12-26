@@ -20,9 +20,6 @@ class UsbDirectAudioOutputTest {
         override val deviceName: String = "Fake DAC",
         override val uacVersion: Int = 2,
         override val readbackRate: Int = 96_000,
-        override val hardwareVolume: UsbHardwareVolume = UsbHardwareVolume(
-            supported = true, channel = 0, currentDbQ8 = 0, minDbQ8 = -74 * 256, maxDbQ8 = 0, stepDbQ8 = 128, muted = false,
-        ),
         override val dsdMode: DsdOutputMode = DsdOutputMode.PCM_FALLBACK,
     ) : UsbStreamBridge {
         var started = false

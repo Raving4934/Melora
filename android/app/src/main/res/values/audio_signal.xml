@@ -33,8 +33,9 @@
     <string name="audio_pcm_usb_exclusive">USB 独占直出 (UAC%1$d)</string>
     <string name="audio_pcm_usb_exclusive_hw_vol">独立 USB 驱动已绕过系统混音 · 硬件音量 %1$s dB</string>
     <string name="audio_pcm_usb_exclusive_hw_vol_muted">独立 USB 驱动已绕过系统混音 · 硬件音量已静音</string>
-    <string name="audio_pcm_usb_exclusive_no_hw_vol">独立 USB 驱动已绕过系统混音 · 该设备无硬件音量控制</string>
+    <string name="audio_pcm_usb_exclusive_no_hw_vol">独立 USB 驱动已绕过系统混音 · 硬件音量不可用</string>
     <string name="usb_exclusive_interrupted">USB 音频输出中断，已暂停播放。请检查设备后继续播放。</string>
+    <string name="audio_usb_software_gain">软件增益 %1$s dB</string>
     <string name="usb_exclusive_enable">启用 USB 独占直出</string>
     <string name="usb_exclusive_disable">退出 USB 独占直出</string>
     <string name="usb_exclusive_volume_label">USB 独占音量</string>
@@ -47,9 +48,9 @@
     <string name="audio_dsd_output_native">%1$s · %2$s MHz · RAW · %3$s</string>
     <string name="audio_dsd_output_dop" tools:ignore="PluralsCandidate">%1$d bit · %2$s kHz DoP (%3$s) · %4$s</string>
     <string name="audio_dsd_usb_native_hw_vol">独立 USB 驱动原始 DSD 直出 · 硬件音量 %1$s dB</string>
-    <string name="audio_dsd_usb_native_no_hw_vol">独立 USB 驱动原始 DSD 直出 · 该设备无硬件音量控制</string>
+    <string name="audio_dsd_usb_native_no_hw_vol">独立 USB 驱动原始 DSD 直出 · 硬件音量不可用</string>
     <string name="audio_dsd_usb_dop_hw_vol">独立 USB 驱动 DoP v1.1 直出 · 硬件音量 %1$s dB</string>
-    <string name="audio_dsd_usb_dop_no_hw_vol">独立 USB 驱动 DoP v1.1 直出 · 该设备无硬件音量控制</string>
+    <string name="audio_dsd_usb_dop_no_hw_vol">独立 USB 驱动 DoP v1.1 直出 · 硬件音量不可用</string>
     <string name="audio_dsd_fallback_no_dac">当前 DAC 不支持 DSD/DoP，已自动安全回退 PCM</string>
     <string name="audio_dsd_fallback_dsp">音效已启用，已自动安全回退 PCM</string>
     <string name="audio_dsd_fallback_speed">非原速播放，已自动安全回退 PCM</string>

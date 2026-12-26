@@ -69,9 +69,6 @@ class UsbAudioModelsTest {
         // Ducking playerGain=0.5 subtracts ~6.02 dB -> -38.0 dB
         assertEquals(-38 * 256, vol.fractionToDbQ8(0.5f, playerGain = 0.5f))
         assertEquals(-74 * 256, vol.fractionToDbQ8(0.5f, playerGain = 0f))
-        assertEquals(1f, vol.dbQ8ToFraction(0), 1e-4f)
-        assertEquals(0f, vol.dbQ8ToFraction(-74 * 256), 1e-4f)
-        assertEquals(0.5f, vol.dbQ8ToFraction(-32 * 256), 1e-4f)
         // Every quantized value lands on step boundary
         val q = vol.fractionToDbQ8(0.37f)
         assertEquals(0, (q - vol.minDbQ8) % vol.stepDbQ8)
@@ -81,6 +78,22 @@ class UsbAudioModelsTest {
         assertEquals(32_768, perceptualVolumeToGainQ15(1f, muted = false, playerGain = 1f))
         val half = perceptualVolumeToGainQ15(0.5f, muted = false, playerGain = 1f)
         assertTrue("expected ~-30dB (~1036), got $half", half in 900..1200)
+    }
+
+    @Test fun softwareMuteAndDuckingKeepDirectDsdOffUntilUnityIsRestored() {
+        for (request in listOf(
+            UsbVolumeRequest(1f, true, 1f), UsbVolumeRequest(0f, false, 1f), UsbVolumeRequest(1f, false, 0f),
+        )) {
+            assertTrue(request.silent)
+            assertEquals(0, request.gainQ15)
+            assertFalse(UsbAppliedVolume(gainQ15 = request.gainQ15).allowsDirectDsd)
+        }
+        val duck = UsbVolumeRequest(1f, false, 0.5f)
+        assertEquals(16_384, duck.gainQ15)
+        assertEquals(-6.0206, UsbAppliedVolume(gainQ15 = duck.gainQ15).softwareDb!!, 0.0001)
+        assertNull(UsbAppliedVolume(gainQ15 = 0).softwareDb)
+        assertFalse(UsbAppliedVolume(gainQ15 = duck.gainQ15).allowsDirectDsd)
+        assertTrue(UsbAppliedVolume(gainQ15 = duck.copy(playerGain = 1f).gainQ15).allowsDirectDsd)
     }
 
     @Test fun selectDsdOutputModeEnforcesSafetyGateAndHardwareCaps() {

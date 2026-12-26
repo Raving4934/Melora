@@ -19,7 +19,6 @@ internal interface UsbStreamBridge : Closeable {
     val deviceName: String
     val uacVersion: Int
     val readbackRate: Int
-    val hardwareVolume: UsbHardwareVolume
     val dsdMode: DsdOutputMode get() = DsdOutputMode.PCM_FALLBACK
     val isClosed: Boolean get() = false
     val supportedRates: IntArray get() = IntArray(0)
@@ -46,7 +45,6 @@ internal class RealUsbStreamBridge(
             ?: "DAC"
     override val uacVersion: Int get() = session.descriptor.uacVersion
     override val readbackRate: Int = stream.stats()?.readbackRate ?: 0
-    override val hardwareVolume: UsbHardwareVolume get() = session.hardwareVolume
     override val dsdMode: DsdOutputMode get() = stream.dsdMode
     override val isClosed: Boolean get() = stream.isClosed || session.isClosing
     override val supportedRates: IntArray
@@ -64,7 +62,7 @@ internal class RealUsbStreamBridge(
     override fun stats(): UsbStreamStats? = stream.stats()
 
     override fun setPlayerGain(gain: Float) {
-        UsbExclusiveAudio.setPlayerGain(gain)
+        UsbExclusiveAudio.setPlayerGain(session, gain)
     }
 
     override fun close() = stream.close()

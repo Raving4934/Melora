@@ -23,7 +23,6 @@ internal object NativeUsbAudio {
         featureId: Int,
         channel: Int,
         volQ8: Int,
-        stereo: Boolean,
     ): Boolean
 
     external fun nativeSetMute(
@@ -33,7 +32,6 @@ internal object NativeUsbAudio {
         featureId: Int,
         channel: Int,
         muted: Boolean,
-        stereo: Boolean = false,
     ): Boolean
 
     external fun nativeRebindKernelDriver(fd: Int, iface: Int): Int

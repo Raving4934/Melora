@@ -33,8 +33,9 @@
     <string name="audio_pcm_usb_exclusive">USB exclusive direct (UAC%1$d)</string>
     <string name="audio_pcm_usb_exclusive_hw_vol">Independent USB driver bypasses system mixer · Hardware volume %1$s dB</string>
     <string name="audio_pcm_usb_exclusive_hw_vol_muted">Independent USB driver bypasses system mixer · Hardware volume muted</string>
-    <string name="audio_pcm_usb_exclusive_no_hw_vol">Independent USB driver bypasses system mixer · Device has no hardware volume</string>
+    <string name="audio_pcm_usb_exclusive_no_hw_vol">Independent USB driver bypasses system mixer · Hardware volume unavailable</string>
     <string name="usb_exclusive_interrupted">USB audio output interrupted. Playback paused. Check the device before resuming.</string>
+    <string name="audio_usb_software_gain">Software gain %1$s dB</string>
     <string name="usb_exclusive_enable">Enable USB exclusive direct</string>
     <string name="usb_exclusive_disable">Exit USB exclusive direct</string>
     <string name="usb_exclusive_volume_label">USB exclusive volume</string>
@@ -47,9 +48,9 @@
     <string name="audio_dsd_output_native">%1$s · %2$s MHz · RAW · %3$s</string>
     <string name="audio_dsd_output_dop" tools:ignore="PluralsCandidate">%1$d bit · %2$s kHz DoP (%3$s) · %4$s</string>
     <string name="audio_dsd_usb_native_hw_vol">Independent USB driver raw DSD · Hardware volume %1$s dB</string>
-    <string name="audio_dsd_usb_native_no_hw_vol">Independent USB driver raw DSD · Device has no hardware volume</string>
+    <string name="audio_dsd_usb_native_no_hw_vol">Independent USB driver raw DSD · Hardware volume unavailable</string>
     <string name="audio_dsd_usb_dop_hw_vol">Independent USB driver DoP v1.1 · Hardware volume %1$s dB</string>
-    <string name="audio_dsd_usb_dop_no_hw_vol">Independent USB driver DoP v1.1 · Device has no hardware volume</string>
+    <string name="audio_dsd_usb_dop_no_hw_vol">Independent USB driver DoP v1.1 · Hardware volume unavailable</string>
     <string name="audio_dsd_fallback_no_dac">Current DAC lacks DSD/DoP support; safely fell back to PCM</string>
     <string name="audio_dsd_fallback_dsp">Effects active; safely fell back to PCM</string>
     <string name="audio_dsd_fallback_speed">Playback speed is not 1×; safely fell back to PCM</string>

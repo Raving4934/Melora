@@ -19,6 +19,7 @@ import com.leyu.melora.playback.usb.DsdBlockReason
 import com.leyu.melora.playback.usb.DsdModeDecision
 import com.leyu.melora.playback.usb.DsdOutputMode
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
+import com.leyu.melora.playback.usb.UsbAppliedVolume
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.playback.usb.UsbSyncType
 import com.leyu.melora.playback.usb.dsdRateLabel
@@ -554,8 +555,8 @@ internal class PcmOutputRoute(
         val bridge = output.bridge
         val activeRate = bridge.readbackRate.takeIf { it > 0 } ?: bridge.sampleRate
         val usbSnapshot = UsbExclusiveAudio.state.value
-        val hwVol = if (usbSnapshot.hardwareVolume.supported) usbSnapshot.hardwareVolume else bridge.hardwareVolume
-        val muted = hwVol.muted || usbSnapshot.userMuted || usbSnapshot.userVolumeFraction <= 0f
+        val hwVol = usbSnapshot.volume.hardware
+        val muted = hwVol.muted
         val dsdLabel = if (dsdBitRate > 0) dsdRateLabel(dsdBitRate) else null
         val stereo = context.channelLayoutLabel(bridge.alt.channels)
         val decodedText = if (dsdLabel != null) {
@@ -649,9 +650,10 @@ internal class PcmOutputRoute(
             )
             if (preset?.concert == true) add(context.getString(R.string.dsp_hall))
             if (speed != 1f) add("${speed}×")
-            if (!hwVol.supported && (muted || usbSnapshot.userVolumeFraction < 0.999f || volume != 1f)) {
-                val pct = if (muted) 0 else (usbSnapshot.userVolumeFraction * volume * 100).toInt()
-                add("${context.getString(R.string.audio_pcm_gain)} $pct%")
+            if (!hwVol.supported && usbSnapshot.volume.gainQ15 < UsbAppliedVolume.UNITY_GAIN_Q15) {
+                val db = usbSnapshot.volume.softwareDb
+                add(if (db == null) context.getString(R.string.usb_exclusive_volume_muted)
+                    else context.getString(R.string.audio_usb_software_gain, String.format(Locale.ROOT, "%.1f", db)))
             }
         }
         val baseNotice = if (hwVol.supported) {

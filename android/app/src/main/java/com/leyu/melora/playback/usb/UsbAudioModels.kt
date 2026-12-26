@@ -184,6 +184,23 @@ internal data class UsbAudioDescriptor(
     }
 }
 
+internal data class UsbVolumeRequest(val fraction: Float, val muted: Boolean, val playerGain: Float) {
+    val silent get() = muted || fraction <= 0f || playerGain <= 0f
+    val gainQ15 get() = perceptualVolumeToGainQ15(fraction, muted, playerGain)
+}
+
+internal data class UsbAppliedVolume(
+    val hardware: UsbHardwareVolume = UsbHardwareVolume.UNSUPPORTED,
+    val gainQ15: Int = 0,
+) {
+    val allowsDirectDsd get() = hardware.supported || gainQ15 == UNITY_GAIN_Q15
+    val softwareDb get() = if (gainQ15 > 0) 20.0 * log10(gainQ15.toDouble() / UNITY_GAIN_Q15) else null
+
+    companion object {
+        const val UNITY_GAIN_Q15 = 32_768
+    }
+}
+
 internal data class UsbHardwareVolume(
     val supported: Boolean,
     val channel: Int,
@@ -207,18 +224,6 @@ internal data class UsbHardwareVolume(
         val step = stepDbQ8.coerceAtLeast(1)
         val steps = ((bounded - minDbQ8) / step).roundToInt()
         return (minDbQ8 + steps * step).coerceIn(minDbQ8, maxDbQ8)
-    }
-
-    fun dbQ8ToFraction(dbQ8: Int): Float {
-        if (!supported || maxDbQ8 <= minDbQ8) return 1f
-        if (dbQ8 <= minDbQ8) return 0f
-        if (dbQ8 >= maxDbQ8) return 1f
-        val maxDb = maxDbQ8 / 256.0
-        val minDb = minDbQ8 / 256.0
-        val effectiveSpanDb = minOf(64.0, maxDb - minDb)
-        if (effectiveSpanDb <= 0.0) return 1f
-        val db = dbQ8 / 256.0
-        return (1.0 - (maxDb - db) / effectiveSpanDb).toFloat().coerceIn(0f, 1f)
     }
 
     companion object {
@@ -299,9 +304,9 @@ internal fun perceptualVolumeToGainQ15(
     val clamped = userFraction.coerceIn(0f, 1f)
     val gain = playerGain.coerceIn(0f, 1f)
     if (muted || clamped <= 0f || gain <= 0f) return 0
-    if (clamped >= 0.999f && gain >= 0.999f) return 32_768
-    val db = -60.0 * (1.0 - clamped.toDouble()) + if (gain >= 1f) 0.0 else 20.0 * log10(gain.toDouble())
-    return (10.0.pow(db / 20.0) * 32_768.0).roundToInt().coerceIn(0, 32_768)
+    if (clamped == 1f && gain == 1f) return UsbAppliedVolume.UNITY_GAIN_Q15
+    val linear = 10.0.pow(-3.0 * (1.0 - clamped)) * gain
+    return (linear * UsbAppliedVolume.UNITY_GAIN_Q15).roundToInt().coerceIn(0, UsbAppliedVolume.UNITY_GAIN_Q15)
 }
 
 internal fun dsdRateLabel(dsdBitRate: Int): String = when {

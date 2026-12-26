@@ -52,6 +52,7 @@ enum {
     MAX_RING_BYTES = 2097152,
     ALT_ENTRY_INTS = 13,
     OUT_PROGRESS_TIMEOUT_MS = 300,
+    UNITY_GAIN_Q15 = 32768,
 };
 
 static int64_t now_ms(void) {
@@ -317,9 +318,59 @@ static int urb_ioctl(UsbAudioStream *st, unsigned long op, void *arg) {
     return rc;
 }
 
+static void scale_pcm(uint8_t *buf, size_t len, int subslot, int32_t gain) {
+    if (gain == 0) {
+        memset(buf, 0, len);
+        return;
+    }
+    // The gain is in [0, 1). A signed sample scaled in int64_t always fits
+    // back into its original container. Keep the original Q15 rounding.
+    switch (subslot) {
+        case 2:
+            for (size_t i = 0; i < len; i += 2) {
+                int32_t sample = read_i16_le(buf + i);
+                write_u16_le(buf + i, (uint16_t)(((int64_t)sample * gain) >> 15));
+            }
+            break;
+        case 3:
+            for (size_t i = 0; i < len; i += 3) {
+                int32_t sample = (int32_t)buf[i] | ((int32_t)buf[i + 1] << 8) | ((int32_t)buf[i + 2] << 16);
+                sample = (sample ^ 0x800000) - 0x800000;
+                uint32_t scaled = (uint32_t)(((int64_t)sample * gain) >> 15);
+                buf[i] = (uint8_t)scaled;
+                buf[i + 1] = (uint8_t)(scaled >> 8);
+                buf[i + 2] = (uint8_t)(scaled >> 16);
+            }
+            break;
+        case 4:
+            for (size_t i = 0; i < len; i += 4) {
+                int32_t sample = (int32_t)read_u32_le(buf + i);
+                write_u32_le(buf + i, (uint32_t)(((int64_t)sample * gain) >> 15));
+            }
+            break;
+    }
+}
+
 static bool submit_next(UsbAudioStream *st, UrbSlot *slot, bool feedback) {
-    if (feedback) fill_fb_urb(st, slot);
-    else fill_out_urb(st, slot);
+    if (feedback) {
+        fill_fb_urb(st, slot);
+    } else {
+        const uint8_t marker = st->dsd_packer.marker_phase;
+        fill_out_urb(st, slot);
+        const int32_t gain = atomic_load_explicit(&st->sw_gain_q15, memory_order_acquire);
+        if (gain != UNITY_GAIN_Q15) {
+            if (st->dsd_mode == DSD_OUT_PCM_FALLBACK) {
+                scale_pcm(slot->buf, (size_t)slot->frames_sent * st->frame_bytes, st->subslot_size, gain);
+            } else {
+                // Keep timing and DoP marker phase. Mute the entire transfer as
+                // well as any partial raw frame left for the next transfer.
+                DsdPacker silence = {.mode = st->dsd_mode, .marker_phase = marker};
+                size_t length = (size_t)slot->urb->buffer_length;
+                dsd_packer_emit_silence(&silence, length / st->frame_bytes, slot->buf, length);
+                memset(st->dsd_packer.carry, DSD_SILENCE_BYTE, (size_t)st->dsd_packer.carry_frames * 2u);
+            }
+        }
+    }
     if (urb_ioctl(st, USBDEVFS_SUBMITURB, slot->urb) < 0) {
         const int error = errno;
         atomic_fetch_add(&st->urb_errors, 1);
@@ -639,98 +690,91 @@ JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nat
     return out;
 }
 
+static bool query_volume_range(int fd, int uac_version, uint16_t index, uint16_t value, int16_t range[3]) {
+    if (uac_version == 2) {
+        uint8_t buf[8];
+        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC2_RANGE, value, index, buf, sizeof(buf), 500) != sizeof(buf) ||
+            (buf[0] == 0 && buf[1] == 0)) return false;
+        for (int i = 0; i < 3; i++) range[i] = read_i16_le(buf + 2 * (i + 1));
+    } else {
+        const uint8_t requests[] = { UAC1_GET_MIN, UAC1_GET_MAX, UAC1_GET_RES };
+        for (int i = 0; i < 3; i++) {
+            uint8_t buf[2];
+            if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, requests[i], value, index, buf, sizeof(buf), 500) != sizeof(buf))
+                return false;
+            range[i] = read_i16_le(buf);
+        }
+    }
+    const int span = range[1] - range[0];
+    return span > 0 && range[2] >= 0 && range[2] <= span;
+}
+
 JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeQueryVolume(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id) {
     (void)thiz;
     jint vals[7] = {0};
-    if (feature_id < 0) {
-        jintArray arr = (*env)->NewIntArray(env, 7);
-        if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 7, vals);
-        return arr;
-    }
-    uint16_t wIndex = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xFFu));
-    /* Try master ch=0 first (even if descriptor omits bit), fallback to ch=1. */
-    for (int ch = 0; ch <= 1; ch++) {
-        uint8_t cbuf[2] = {0};
-        int cur_rc = usb_ctrl(
-            fd, REQ_TYPE_CLASS_IF_IN, uac_version == 2 ? UAC2_CUR : UAC1_GET_CUR,
-            (uint16_t)((FU_VOLUME << 8) | ch), wIndex, cbuf, 2, 500);
-        if (cur_rc < 2) continue;
-        int16_t vmin = 0, vmax = 0, vres = 0;
-        bool rng_ok = false;
-        if (uac_version == 2) {
-            uint8_t rbuf[8] = {0};
-            if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC2_RANGE, (uint16_t)((FU_VOLUME << 8) | ch), wIndex, rbuf, 8, 500) >= 8) {
-                vmin = read_i16_le(rbuf + 2);
-                vmax = read_i16_le(rbuf + 4);
-                vres = read_i16_le(rbuf + 6);
-                rng_ok = true;
+    if (feature_id >= 0) {
+        const uint16_t index = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xffu));
+        const uint8_t get_cur = uac_version == 2 ? UAC2_CUR : UAC1_GET_CUR;
+        // Some devices accept master requests even when their descriptors omit the bit.
+        for (int ch = 0; ch <= 1; ch++) {
+            const uint16_t value = (uint16_t)((FU_VOLUME << 8) | ch);
+            uint8_t current[2];
+            int16_t range[3];
+            if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, value, index, current, sizeof(current), 500) != sizeof(current) ||
+                !query_volume_range(fd, uac_version, index, value, range)) continue;
+            uint8_t mute = 0;
+            int mrc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, FU_MUTE << 8, index, &mute, 1, 500);
+            if (mrc != 1 && ch != 0) {
+                mrc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, (uint16_t)((FU_MUTE << 8) | ch), index, &mute, 1, 500);
             }
-        } else {
-            uint8_t b[2] = {0};
-            int r1 = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC1_GET_MIN, (uint16_t)((FU_VOLUME << 8) | ch), wIndex, b, 2, 500);
-            if (r1 >= 2) vmin = read_i16_le(b);
-            int r2 = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC1_GET_MAX, (uint16_t)((FU_VOLUME << 8) | ch), wIndex, b, 2, 500);
-            if (r2 >= 2) vmax = read_i16_le(b);
-            int r3 = usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, UAC1_GET_RES, (uint16_t)((FU_VOLUME << 8) | ch), wIndex, b, 2, 500);
-            if (r3 >= 2) vres = read_i16_le(b);
-            rng_ok = r1 >= 2 && r2 >= 2 && r3 >= 2;
+            vals[0] = 1;
+            vals[1] = ch;
+            vals[2] = read_i16_le(current);
+            vals[3] = range[0];
+            vals[4] = range[1];
+            vals[5] = range[2] > 0 ? range[2] : 128;
+            vals[6] = mrc == 1 && mute != 0;
+            break;
         }
-        if (!rng_ok || vmax < vmin) continue;
-        uint8_t mute = 0;
-        int mrc = usb_ctrl(
-            fd, REQ_TYPE_CLASS_IF_IN, uac_version == 2 ? UAC2_CUR : UAC1_GET_CUR,
-            (uint16_t)((FU_MUTE << 8) | 0), wIndex, &mute, 1, 500);
-        if (mrc < 1 && ch != 0) {
-            mrc = usb_ctrl(
-                fd, REQ_TYPE_CLASS_IF_IN, uac_version == 2 ? UAC2_CUR : UAC1_GET_CUR,
-                (uint16_t)((FU_MUTE << 8) | ch), wIndex, &mute, 1, 500);
-        }
-        vals[0] = 1;
-        vals[1] = ch;
-        vals[2] = read_i16_le(cbuf);
-        vals[3] = vmin;
-        vals[4] = vmax;
-        vals[5] = vres > 0 ? vres : 128;
-        vals[6] = (mrc >= 1 && mute != 0) ? 1 : 0;
-        break;
     }
     jintArray arr = (*env)->NewIntArray(env, 7);
     if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 7, vals);
     return arr;
 }
 
+static bool set_feature(int fd, int uac_version, int ac_iface, int feature_id,
+    int selector, int channel, uint8_t *data, uint16_t length) {
+    if (feature_id < 0 || channel < 0 || channel > 1) return false;
+    const uint16_t index = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xffu));
+    const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
+    const int last = channel == 0 ? 0 : 2;
+    bool ok = true;
+    for (int ch = channel; ch <= last; ch++) {
+        const uint16_t value = (uint16_t)((selector << 8) | ch);
+        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, data, length, 500) != length) ok = false;
+    }
+    return ok;
+}
+
 JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSetVolume(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id,
-    jint channel, jint vol_q8, jboolean stereo) {
+    jint channel, jint vol_q8) {
     (void)env;
     (void)thiz;
-    if (feature_id < 0) return JNI_FALSE;
-    uint16_t wIndex = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xFFu));
-    uint8_t buf[2];
-    write_u16_le(buf, (uint16_t)(int16_t)vol_q8);
-    uint8_t req = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
-    int rc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, req, (uint16_t)((FU_VOLUME << 8) | (channel & 0xFF)), wIndex, buf, 2, 500);
-    if (rc >= 2 && channel == 1 && stereo) {
-        usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, req, (uint16_t)((FU_VOLUME << 8) | 2), wIndex, buf, 2, 500);
-    }
-    return rc >= 2 ? JNI_TRUE : JNI_FALSE;
+    if (vol_q8 < INT16_MIN || vol_q8 > INT16_MAX) return JNI_FALSE;
+    uint8_t value[2];
+    write_u16_le(value, (uint16_t)vol_q8);
+    return set_feature(fd, uac_version, ac_iface, feature_id, FU_VOLUME, channel, value, sizeof(value));
 }
 
 JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSetMute(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id,
-    jint channel, jboolean muted, jboolean stereo) {
+    jint channel, jboolean muted) {
     (void)env;
     (void)thiz;
-    if (feature_id < 0) return JNI_FALSE;
-    uint16_t wIndex = (uint16_t)(((uint32_t)feature_id << 8) | ((uint32_t)ac_iface & 0xFFu));
-    uint8_t val = muted ? 1 : 0;
-    uint8_t req = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
-    int rc = usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, req, (uint16_t)((FU_MUTE << 8) | (channel & 0xFF)), wIndex, &val, 1, 500);
-    if (rc >= 1 && channel == 1 && stereo) {
-        usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, req, (uint16_t)((FU_MUTE << 8) | 2), wIndex, &val, 1, 500);
-    }
-    return rc >= 1 ? JNI_TRUE : JNI_FALSE;
+    uint8_t value = muted != JNI_FALSE;
+    return set_feature(fd, uac_version, ac_iface, feature_id, FU_MUTE, channel, &value, sizeof(value));
 }
 
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeRebindKernelDriver(
@@ -841,7 +885,7 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeO
     st->pkts_per_urb = is_hs ? MAX_PKTS_PER_URB : 4;
     st->use_fb = fb_ep_addr != 0 && fb_mps >= 3 && fb_mps <= 64;
     st->dsd_mode = dsd_mode;
-    atomic_store_explicit(&st->sw_gain_q15, 32768, memory_order_relaxed);
+    atomic_store_explicit(&st->sw_gain_q15, UNITY_GAIN_Q15, memory_order_relaxed);
 
     uac_pacer_init(&st->pacer, (uint32_t)sample_rate, pps, (uint32_t)(ep_mps / frame_bytes));
     size_t ring_cap = round_up_pow2_clamped(ring_bytes);
@@ -901,66 +945,8 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeSe
     if (!st) return;
     int32_t clamped = gain_q15;
     if (clamped < 0) clamped = 0;
-    if (clamped > 32768) clamped = 32768;
+    if (clamped > UNITY_GAIN_Q15) clamped = UNITY_GAIN_Q15;
     atomic_store_explicit(&st->sw_gain_q15, clamped, memory_order_release);
-}
-
-static size_t write_pcm_with_gain(UsbAudioStream *st, const uint8_t *src, size_t aligned) {
-    int32_t gain = atomic_load_explicit(&st->sw_gain_q15, memory_order_acquire);
-    if (gain >= 32768) {
-        return uac_ring_write(&st->ring, src, aligned);
-    }
-    uint8_t tmp[4096];
-    size_t sub = (size_t)st->subslot_size;
-    size_t avail = uac_ring_free_space(&st->ring);
-    size_t target = aligned < avail ? aligned : avail;
-    target = (target / (size_t)st->frame_bytes) * (size_t)st->frame_bytes;
-    if (target == 0) return 0;
-
-    size_t done = 0;
-    while (done < target) {
-        size_t chunk = target - done;
-        if (chunk > sizeof(tmp)) chunk = sizeof(tmp);
-        chunk = (chunk / (size_t)st->frame_bytes) * (size_t)st->frame_bytes;
-        if (chunk == 0) break;
-        if (gain <= 0) {
-            memset(tmp, 0, chunk);
-        } else if (sub == 2) {
-            for (size_t off = 0; off < chunk; off += 2) {
-                int16_t s = read_i16_le(src + done + off);
-                int32_t scaled = (int32_t)(((int64_t)s * gain) >> 15);
-                if (scaled > 32767) scaled = 32767;
-                if (scaled < -32768) scaled = -32768;
-                write_u16_le(tmp + off, (uint16_t)(int16_t)scaled);
-            }
-        } else if (sub == 3) {
-            for (size_t off = 0; off < chunk; off += 3) {
-                const uint8_t *p = src + done + off;
-                int32_t s = (int32_t)(((uint32_t)p[0]) | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16));
-                if (s & 0x800000) s |= (int32_t)0xFF000000;
-                int32_t scaled = (int32_t)(((int64_t)s * gain) >> 15);
-                if (scaled > 8388607) scaled = 8388607;
-                if (scaled < -8388608) scaled = -8388608;
-                tmp[off] = (uint8_t)(scaled & 0xFF);
-                tmp[off + 1] = (uint8_t)((scaled >> 8) & 0xFF);
-                tmp[off + 2] = (uint8_t)((scaled >> 16) & 0xFF);
-            }
-        } else if (sub == 4) {
-            for (size_t off = 0; off < chunk; off += 4) {
-                int32_t s = (int32_t)read_u32_le(src + done + off);
-                int64_t scaled = ((int64_t)s * gain) >> 15;
-                if (scaled > INT32_MAX) scaled = INT32_MAX;
-                if (scaled < INT32_MIN) scaled = INT32_MIN;
-                write_u32_le(tmp + off, (uint32_t)(int32_t)scaled);
-            }
-        } else {
-            memcpy(tmp, src + done, chunk);
-        }
-        size_t w = uac_ring_write(&st->ring, tmp, chunk);
-        done += w;
-        if (w < chunk) break;
-    }
-    return done;
 }
 
 JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWrite(
@@ -984,10 +970,7 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWr
     if (direct) {
         jlong cap = (*env)->GetDirectBufferCapacity(env, buffer);
         if (cap < 0 || (jlong)offset + aligned > cap) return -1;
-        const uint8_t *ptr = direct + offset;
-        wrote = st->dsd_mode != DSD_OUT_PCM_FALLBACK
-            ? uac_ring_write(&st->ring, ptr, (size_t)aligned)
-            : write_pcm_with_gain(st, ptr, (size_t)aligned);
+        wrote = uac_ring_write(&st->ring, direct + offset, (size_t)aligned);
     } else {
         jclass cls = (*env)->GetObjectClass(env, buffer);
         jmethodID has_arr = (*env)->GetMethodID(env, cls, "hasArray", "()Z");
@@ -1008,10 +991,7 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeWr
         }
         jbyte *ptr = (*env)->GetByteArrayElements(env, arr, NULL);
         if (ptr) {
-            const uint8_t *src = (const uint8_t *)(ptr + base + offset);
-            wrote = st->dsd_mode != DSD_OUT_PCM_FALLBACK
-                ? uac_ring_write(&st->ring, src, (size_t)aligned)
-                : write_pcm_with_gain(st, src, (size_t)aligned);
+            wrote = uac_ring_write(&st->ring, (const uint8_t *)(ptr + base + offset), (size_t)aligned);
             (*env)->ReleaseByteArrayElements(env, arr, ptr, JNI_ABORT);
         }
         (*env)->DeleteLocalRef(env, arr);

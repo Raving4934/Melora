@@ -47,12 +47,99 @@ static struct {
     int cancels;
     bool interrupted;
     bool verify_pcm;
+    bool verify_gain;
+    bool verify_dsd_silence;
+    int expected_gain_divisor;
+    uint64_t gain_samples_checked;
+    uint64_t silence_frames_checked;
+    unsigned int feature_writes;
+    int failing_feature_channel;
+    bool no_volume_subranges;
+    bool equal_volume_limits;
+    int16_t volume_step;
     uint64_t bytes;
     _Atomic bool carry_seen;
 } usb;
 
 static uint8_t sample_byte(uint64_t i) {
     return (uint8_t)((i * 137u + 19u) ^ (i >> 8u) ^ (i >> 15u));
+}
+
+static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
+    const int selector = ctl->wValue >> 8;
+    const int channel = ctl->wValue & 0xff;
+    assert(channel <= 2 && (selector == FU_VOLUME || selector == FU_MUTE));
+    uint8_t *buf = ctl->data;
+    if (ctl->bRequestType == REQ_TYPE_CLASS_IF_OUT) {
+        assert(ctl->bRequest == UAC2_CUR);
+        if (selector == FU_VOLUME) assert(ctl->wLength == 2 && read_i16_le(buf) == -4096);
+        else assert(ctl->wLength == 1 && buf[0] == 1);
+        usb.feature_writes |= 1u << channel;
+        if (channel == usb.failing_feature_channel) {
+            errno = EPIPE;
+            return -1;
+        }
+        return ctl->wLength;
+    }
+    assert(ctl->bRequestType == REQ_TYPE_CLASS_IF_IN);
+    if (selector == FU_MUTE) {
+        assert(ctl->wLength == 1);
+        *buf = 0;
+        return 1;
+    }
+    const int16_t min = -74 * 256;
+    const int16_t max = usb.equal_volume_limits ? min : 0;
+    if (ctl->bRequest == UAC2_RANGE) {
+        assert(ctl->wLength == 8);
+        write_u16_le(buf, usb.no_volume_subranges ? 0 : 1);
+        write_u16_le(buf + 2, (uint16_t)min);
+        write_u16_le(buf + 4, (uint16_t)max);
+        write_u16_le(buf + 6, (uint16_t)usb.volume_step);
+        return 8;
+    }
+    assert(ctl->wLength == 2);
+    const int16_t val = ctl->bRequest == UAC1_GET_MIN ? min :
+        ctl->bRequest == UAC1_GET_MAX ? max :
+        ctl->bRequest == UAC1_GET_RES ? usb.volume_step : -4096;
+    write_u16_le(buf, (uint16_t)val);
+    return 2;
+}
+
+static int32_t gain_sample(uint64_t index, int subslot) {
+    const int32_t maximum = (int32_t)((INT64_C(1) << (subslot * 8 - 1)) - 1);
+    const int32_t pattern[] = {-maximum - 1, -3, -1, 0, 1, 3, maximum};
+    return pattern[index % (sizeof(pattern) / sizeof(pattern[0]))];
+}
+
+static void verify_submitted_gain(const UrbSlot *slot) {
+    const int subslot = usb.stream->subslot_size;
+    const size_t samples = (size_t)slot->frames_sent * usb.stream->frame_bytes / subslot;
+    for (size_t i = 0; i < samples; i++) {
+        int32_t expected = gain_sample(usb.gain_samples_checked++, subslot);
+        if (usb.expected_gain_divisor == 0) expected = 0;
+        if (usb.expected_gain_divisor == 2) expected = expected / 2 - (expected < 0 && expected % 2 != 0);
+        for (int byte = 0; byte < subslot; byte++) {
+            assert(slot->buf[i * subslot + byte] == (uint8_t)((uint32_t)expected >> (byte * 8)));
+        }
+    }
+}
+
+static void verify_submitted_dsd_silence(const UrbSlot *slot) {
+    const DsdOutputMode mode = usb.stream->dsd_mode;
+    const size_t subslot = (size_t)usb.stream->subslot_size;
+    const bool dop = mode == DSD_OUT_DOP_S24_3LE || mode == DSD_OUT_DOP_S32_LE;
+    const size_t len = (size_t)slot->urb->buffer_length;
+    assert(len % (2 * subslot) == 0);
+    for (size_t frame = 0; frame < len; frame += 2 * subslot) {
+        const uint8_t marker = (usb.silence_frames_checked++ % 2) ? 0xfa : 0x05;
+        for (size_t channel = 0; channel < 2; channel++) {
+            for (size_t i = 0; i < subslot; i++) {
+                const uint8_t expected = dop && i == subslot - 1 ? marker :
+                    mode == DSD_OUT_DOP_S32_LE && i == 0 ? 0 : DSD_SILENCE_BYTE;
+                assert(slot->buf[frame + channel * subslot + i] == expected);
+            }
+        }
+    }
 }
 
 static int usb_ioctl(int fd, unsigned long request, ...) {
@@ -74,6 +161,7 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
             return 0;
         case USBDEVFS_CONTROL: {
             struct usbdevfs_ctrltransfer *ctl = data;
+            if ((ctl->wIndex >> 8) == 2) return simulate_feature_request(ctl);
             assert(ctl->wLength == 4);
             if (ctl->bRequestType & 0x80u) {
                 if (usb.scenario == CLOCK_UNKNOWN) return 0;
@@ -94,7 +182,12 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
                 return -1;
             }
             assert(usb.queued < OUT_URB_COUNT + FB_URB_COUNT);
-            usb.queue[usb.queued++] = data;
+            struct usbdevfs_urb *submitted = data;
+            if ((submitted->endpoint & 0x80u) == 0) {
+                if (usb.verify_gain) verify_submitted_gain(submitted->usercontext);
+                if (usb.verify_dsd_silence) verify_submitted_dsd_silence(submitted->usercontext);
+            }
+            usb.queue[usb.queued++] = submitted;
             usb.submits++;
             if (usb.scenario == HOLD_AFTER_DSD_CARRY && usb.stream->dsd_packer.carry_frames > 0)
                 atomic_store(&usb.carry_seen, true);
@@ -183,11 +276,27 @@ static void set_long_array(JNIEnv *env, jlongArray array, jsize start, jsize len
     memcpy((void *)array, values, (size_t)length * sizeof(*values));
 }
 
+static jint volume_stats[7];
+
+static jintArray new_int_array(JNIEnv *env, jsize length) {
+    (void)env;
+    assert(length == 7);
+    return (jintArray)volume_stats;
+}
+
+static void set_int_array(JNIEnv *env, jintArray array, jsize start, jsize length, const jint *values) {
+    (void)env;
+    assert(start == 0 && length == 7);
+    memcpy((void *)array, values, (size_t)length * sizeof(*values));
+}
+
 static const struct JNINativeInterface_ jni = {
     .GetDirectBufferAddress = get_direct_data,
     .GetDirectBufferCapacity = get_direct_capacity,
     .GetArrayLength = get_array_length,
     .SetLongArrayRegion = set_long_array,
+    .NewIntArray = new_int_array,
+    .SetIntArrayRegion = set_int_array,
 };
 static JNIEnv env = &jni;
 
@@ -331,6 +440,110 @@ static void transport_failure(const char *case_name, Scenario scenario, int expe
     printf("%s: errno=%d, writes rejected, URB cleanup verified\n", case_name, expected_error);
 }
 
+static void hardware_volume_requires_both_channels(void) {
+    memset(&usb, 0, sizeof(usb));
+    usb.failing_feature_channel = 2;
+    assert(!USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096));
+    assert(usb.feature_writes == 6);
+    usb.feature_writes = 0;
+    assert(!USB_NATIVE(nativeSetMute)(NULL, NULL, 999, 2, 0, 2, 1, JNI_TRUE));
+    assert(usb.feature_writes == 6);
+    usb.failing_feature_channel = 1;
+    usb.feature_writes = 0;
+    assert(!USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096));
+    assert(usb.feature_writes == 6);
+    usb.failing_feature_channel = -1;
+    usb.feature_writes = 0;
+    assert(USB_NATIVE(nativeSetMute)(NULL, NULL, 999, 2, 0, 2, 0, JNI_TRUE));
+    assert(usb.feature_writes == 1);
+    usb.feature_writes = 0;
+    assert(USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, 2, 0, 2, 1, -4096));
+    assert(usb.feature_writes == 6);
+    puts("USB hardware volume: either channel refusing a write prevents success");
+}
+
+static void hardware_volume_range(void) {
+    usb.volume_step = 128;
+    assert(USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2) == (jintArray)volume_stats);
+    assert(volume_stats[0] == 1 && volume_stats[1] == 0);
+    assert(volume_stats[2] == -4096 && volume_stats[3] == -74 * 256 && volume_stats[4] == 0 && volume_stats[5] == 128);
+    usb.no_volume_subranges = true;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
+    assert(volume_stats[0] == 0);
+    usb.no_volume_subranges = false;
+    usb.equal_volume_limits = true;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
+    assert(volume_stats[0] == 0);
+    usb.equal_volume_limits = false;
+    usb.volume_step = -1;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 1, 0, 2);
+    assert(volume_stats[0] == 0);
+    usb.volume_step = 128;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 1, 0, 2);
+    assert(volume_stats[0] == 1);
+    puts("USB volume probe: UAC1 and UAC2 reject missing or invalid ranges");
+}
+
+static void buffered_pcm_gain_changes(int subslot) {
+    const jlong handle = open_stream(HOLD_UNTIL_PAUSED, 48000, subslot, DSD_OUT_PCM_FALLBACK);
+    usb.verify_gain = true;
+    const uint64_t frames = 4099;
+    Buffer input = { .length = (size_t)frames * subslot * 2u };
+    input.data = malloc(input.length);
+    assert(input.data);
+    for (uint64_t i = 0; i < frames * 2; i++) {
+        const uint32_t value = (uint32_t)gain_sample(i, subslot);
+        for (int byte = 0; byte < subslot; byte++) input.data[i * subslot + byte] = (uint8_t)(value >> (byte * 8));
+    }
+    assert(write_stream(handle, &input, 0) == (int)input.length);
+    const int divisors[] = {0, 2, 1};
+    const int gains[] = {0, 16384, 32768};
+    for (int i = 0; i < 3; i++) {
+        usb.expected_gain_divisor = divisors[i];
+        USB_NATIVE(nativeSetSoftwareGain)(NULL, NULL, handle, gains[i]);
+        if (i == 2) usb.scenario = RUN;
+        assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+        if (i != 2) {
+            USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
+            assert(usb.gain_samples_checked > 0 && usb.gain_samples_checked < frames * 2);
+        }
+    }
+    wait_for_playout(frames);
+    assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
+    assert(usb.gain_samples_checked == frames * 2);
+    free(input.data);
+    printf("PCM %d bit: mute, half gain and unity applied to previously queued samples\n", subslot * 8);
+}
+
+static void buffered_dsd_mute(DsdOutputMode mode, int subslot) {
+    const jlong handle = open_stream(HOLD_AFTER_DSD_CARRY, 192000, subslot, mode);
+    usb.verify_dsd_silence = true;
+    uint8_t data[4097 * 2];
+    memset(data, 0xa5, sizeof(data));
+    Buffer input = { .data = data, .length = sizeof(data) };
+    assert(write_stream(handle, &input, 0) == (int)sizeof(data));
+    USB_NATIVE(nativeSetSoftwareGain)(NULL, NULL, handle, 16384);
+    assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+    const int64_t deadline = now_ms() + 3000;
+    while (!atomic_load(&usb.carry_seen) && now_ms() < deadline) usleep(1000);
+    assert(atomic_load(&usb.carry_seen));
+    USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
+    assert(usb.stream->dsd_packer.carry_frames == 1 && usb.queued == 0);
+    assert(usb.stream->dsd_packer.carry[0] == DSD_SILENCE_BYTE);
+    assert(usb.stream->dsd_packer.carry[1] == DSD_SILENCE_BYTE);
+
+    USB_NATIVE(nativeSignalEndOfStream)(NULL, NULL, handle);
+    USB_NATIVE(nativeSetSoftwareGain)(NULL, NULL, handle, UNITY_GAIN_Q15);
+    usb.scenario = RUN;
+    assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+    const size_t group = dsd_packer_input_frames_per_out(mode);
+    const size_t expected = (4097 + group - 1) / group;
+    wait_for_playout(expected);
+    assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
+    assert(usb.silence_frames_checked >= expected);
+    printf("DSD mode %d: valid silence and %zu completed frames across mute, unmute and EOS\n", mode, expected);
+}
+
 int main(void) {
     assert(!open_stream(CLOCK_MISMATCH, 48000, 2, DSD_OUT_PCM_FALLBACK));
     assert(!open_stream(CLOCK_UNKNOWN, 192000, 3, DSD_OUT_DOP_S24_3LE));
@@ -359,5 +572,14 @@ int main(void) {
     transport_failure("No OUT completions with feedback", FEEDBACK_ONLY, ETIMEDOUT, false);
     transport_failure("Pause drain deadline", FEEDBACK_ONLY, ETIMEDOUT, true);
     transport_failure("Unreaped URBs", REAP_LOST, EIO, false);
+    hardware_volume_requires_both_channels();
+    hardware_volume_range();
+    buffered_pcm_gain_changes(2);
+    buffered_pcm_gain_changes(3);
+    buffered_pcm_gain_changes(4);
+    buffered_dsd_mute(DSD_OUT_DOP_S24_3LE, 3);
+    buffered_dsd_mute(DSD_OUT_DOP_S32_LE, 4);
+    buffered_dsd_mute(DSD_OUT_NATIVE_U32_BE, 4);
+    buffered_dsd_mute(DSD_OUT_NATIVE_U32_LE, 4);
     return 0;
 }
