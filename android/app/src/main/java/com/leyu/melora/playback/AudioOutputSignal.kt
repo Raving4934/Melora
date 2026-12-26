@@ -425,7 +425,7 @@ internal class PcmOutputRoute(
     fun needsReopen(canBypass: Boolean, encoding: Int) =
         androidRoute.changed || wiredBufferChanged() ||
             usbExclusiveGeneration != UsbExclusiveAudio.state.value.generation ||
-            mixer.needsReopen(canBypass, encoding)
+            (handle is AudioTrackHandle && mixer.needsReopen(canBypass, encoding))
 
     fun configure(
         config: AudioSink.AudioSinkConfig,

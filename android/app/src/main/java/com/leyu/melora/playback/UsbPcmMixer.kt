@@ -54,6 +54,11 @@ internal object UsbDirectOutput {
         return current.granted == true
     }
 
+    /** 返回本次连接的对象，供在途的 mixer 操作核对端口是否重连。 */
+    @Synchronized
+    fun connection(endpoint: Endpoint): Endpoint? =
+        connected[endpoint.id]?.endpoint?.takeIf { it == endpoint }
+
     @Synchronized
     fun granted(endpoint: Endpoint): Boolean =
         connected[endpoint.id]?.takeIf { it.endpoint == endpoint }?.request?.granted == true
@@ -122,9 +127,12 @@ internal class UsbPcmMixer(context: Context) {
             val endpoint: UsbDirectOutput.Endpoint,
             val attributes: AudioAttributes,
             val mixer: AudioMixerAttributes,
-        )
+        ) {
+            var clearAttempts = 0
+        }
 
         private var active: Preference? = null
+        private var pendingClear: Preference? = null
         val selection get() = active?.selection
 
         private var deviceCallback: AudioDeviceCallback? = null
@@ -143,7 +151,11 @@ internal class UsbPcmMixer(context: Context) {
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
                     if (deviceCallback !== this) return
-                    removedDevices.forEach { it.usbEndpoint()?.let { endpoint -> UsbDirectOutput.removed(endpoint.id) } }
+                    removedDevices.forEach { device ->
+                        val endpoint = device.usbEndpoint() ?: return@forEach
+                        UsbDirectOutput.removed(endpoint.id)
+                        if (pendingClear?.endpoint?.id == endpoint.id) pendingClear = null
+                    }
                 }
             }
             deviceCallback = callback
@@ -154,16 +166,24 @@ internal class UsbPcmMixer(context: Context) {
                 Log.w(TAG, "监听 USB 音频设备失败", error)
                 return
             }
+            // 回调首批设备上报可能排在首次建轨之后，先基于同一监听期间的设备快照建档。
+            try {
+                callback.onAudioDevicesAdded(manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "读取 USB 音频设备失败", error)
+            }
             val listener = object : AudioManager.OnPreferredMixerAttributesChangedListener {
                 override fun onPreferredMixerAttributesChanged(
                     attributes: AudioAttributes,
                     device: AudioDeviceInfo,
                     mixerAttributes: AudioMixerAttributes?,
                 ) {
-                    val current = active ?: return
-                    if (mixerListener === this && current.attributes.usage == attributes.usage &&
-                        current.endpoint == device.usbEndpoint()
-                    ) onMixerChanged()
+                    val current = active ?: pendingClear ?: return
+                    if (mixerListener !== this || current.attributes.usage != attributes.usage ||
+                        current.endpoint != device.usbEndpoint()
+                    ) return
+                    if (pendingClear === current) forgetIfReplaced(current)
+                    onMixerChanged()
                 }
             }
             try {
@@ -195,7 +215,10 @@ internal class UsbPcmMixer(context: Context) {
             mixerListener != null && UsbDirectOutput.allowed(endpoint)
 
         fun needsReopen(clean: Boolean, encoding: Int): Boolean {
+            if (active?.let { UsbDirectOutput.connection(it.endpoint) !== it.endpoint } == true) return true
             val endpoint = directDevice ?: return false
+            val connected = UsbDirectOutput.connection(endpoint)
+            if (connected != null && connected !== endpoint) return true
             val wanted = clean && encoding == directEncoding && allowed(endpoint)
             return if (selection?.bitPerfect == true) !wanted else wanted && !requestedDirect
         }
@@ -210,7 +233,7 @@ internal class UsbPcmMixer(context: Context) {
                 Log.w(TAG, "查询 USB 音频配置失败", error)
                 emptyList()
             }
-            clear()
+            if (!clear()) return create()
             for (preference in candidates) {
                 val accepted = try {
                     manager.setPreferredMixerAttributes(preference.attributes, preference.device, preference.mixer)
@@ -223,8 +246,9 @@ internal class UsbPcmMixer(context: Context) {
                 try {
                     return create()
                 } catch (error: Exception) {
-                    clear()
+                    val cleared = clear()
                     if (error !is AudioOutputProvider.InitializationException && error !is IllegalStateException) throw error
+                    if (!cleared) break
                 }
             }
             return create()
@@ -240,7 +264,7 @@ internal class UsbPcmMixer(context: Context) {
             val attributes = config.audioAttributes.platformAudioAttributes
             if (attributes.usage != AudioAttributes.USAGE_MEDIA) return emptyList()
             val device = manager.getAudioDevicesForAttributes(attributes).singleOrNull() ?: return emptyList()
-            val endpoint = device.usbEndpoint() ?: return emptyList()
+            val endpoint = device.usbEndpoint()?.let(UsbDirectOutput::connection) ?: return emptyList()
             val format = AudioFormat.Builder()
                 .setEncoding(config.encoding)
                 .setSampleRate(config.sampleRate)
@@ -262,6 +286,7 @@ internal class UsbPcmMixer(context: Context) {
         fun isActive(track: AudioTrack, selection: Selection): Boolean {
             val current = active?.takeIf { it.selection === selection } ?: return false
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING || !track.format.matchesPcm(selection.format) ||
+                UsbDirectOutput.connection(current.endpoint) !== current.endpoint ||
                 (selection.bitPerfect && !UsbDirectOutput.granted(current.endpoint))
             ) return false
             return try {
@@ -272,25 +297,51 @@ internal class UsbPcmMixer(context: Context) {
                 }
                 routedDevice?.usbEndpoint() == current.endpoint &&
                     manager.getAudioDevicesForAttributes(current.attributes).singleOrNull()?.usbEndpoint() == current.endpoint &&
-                    manager.getPreferredMixerAttributes(current.attributes, current.device)?.let {
-                        it.mixerBehavior == current.mixer.mixerBehavior && it.format.matchesPcm(selection.format)
-                    } == true
+                    matchesPreferred(current)
             } catch (error: RuntimeException) {
                 Log.w(TAG, "验证 USB 音频路由失败", error)
                 false
             }
         }
 
-        @Synchronized
-        fun clear(selection: Selection? = null) {
-            val current = active ?: return
-            if (selection != null && selection !== current.selection) return
-            active = null
+        private fun matchesPreferred(current: Preference): Boolean =
+            manager.getPreferredMixerAttributes(current.attributes, current.device)?.let {
+                it.mixerBehavior == current.mixer.mixerBehavior && it.format.matchesPcm(current.selection.format)
+            } == true
+
+        private fun forgetIfReplaced(current: Preference) {
             try {
-                manager.clearPreferredMixerAttributes(current.attributes, current.device)
+                if (!matchesPreferred(current)) pendingClear = null
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "检查待清除的 USB 音频配置失败", error)
+            }
+        }
+
+        @Synchronized
+        fun clear(selection: Selection? = null): Boolean {
+            val current = active ?: pendingClear ?: return true
+            if (selection != null && selection !== current.selection) return true
+
+            active = null
+            pendingClear = current
+            if (UsbDirectOutput.connection(current.endpoint) !== current.endpoint) {
+                pendingClear = null
+                return true
+            }
+            // 失败的清理可由下一次释放或建轨重试一次。曲末轮询不能循环调用系统。
+            if (current.clearAttempts >= 2) return false
+            current.clearAttempts++
+            val cleared = try {
+                manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.usbEndpoint() == current.endpoint } ||
+                    !matchesPreferred(current) ||
+                    manager.clearPreferredMixerAttributes(current.attributes, current.device) ||
+                    !matchesPreferred(current)
             } catch (error: RuntimeException) {
                 Log.w(TAG, "清除 USB 音频配置失败", error)
+                false
             }
+            if (cleared) pendingClear = null
+            return cleared
         }
     }
 
