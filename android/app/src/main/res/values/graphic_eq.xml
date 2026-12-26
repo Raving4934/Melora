@@ -3,6 +3,6 @@
     <string name="graphic_eq_low">低频</string>
     <string name="graphic_eq_mid">中频</string>
     <string name="graphic_eq_high">高频</string>
-    <string name="graphic_eq_reset_gain">将此频段增益归零</string>
+    <string name="graphic_eq_reset_gain">恢复此频段的原始增益</string>
     <string name="graphic_eq_band_gain">%1$d Hz 增益</string>
 </resources>

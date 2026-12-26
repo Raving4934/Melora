@@ -2928,7 +2928,7 @@ private fun TuningPresets(
     onChange: (SoundTuning) -> Unit,
 ) {
     val palette = currentMeloraSheetPalette()
-    val manual = tuning.tone == SoundTuning.MANUAL
+    val manual = tuning.isManual
     val tint = if (manual) palette.brand else palette.titleAction
     val pageActive = LocalPageActive.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -2990,7 +2990,7 @@ private fun TuningPresets(
 @Composable
 private fun EqualizerPage(tuning: SoundTuning, onBack: () -> Unit, onChange: (SoundTuning) -> Unit) {
     val palette = currentMeloraSheetPalette()
-    val manual = tuning.tone == SoundTuning.MANUAL
+    val manual = tuning.isManual
     var band by remember { mutableStateOf<Int?>(null) }
     val pageActive = LocalPageActive.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -3012,29 +3012,25 @@ private fun EqualizerPage(tuning: SoundTuning, onBack: () -> Unit, onChange: (So
                     val gain = graphicEqGainLabel(tuning.curve.gains[active])
                     Text("$hz Hz  $gain dB", color = palette.brand, fontSize = 13.sp,
                         style = style.copy(fontFeatureSettings = "tnum"), maxLines = 1)
-                } else if (manual || tuning.manual.active) {
+                } else if (manual || tuning.hasManualCurve) {
                     TextButton(
                         modifier = slot,
                         contentPadding = PaddingValues(0.dp),
                         enabled = active == null,
                         onClick = {
                             val latest = MeloraSettings.soundTuning.value
-                            onChange(if (manual) latest.copy(tone = AudioEffects.OFF, manual = GraphicEq())
-                                else latest.copy(tone = SoundTuning.MANUAL))
+                            onChange(if (manual) latest.resetManual() else latest.copy(tone = SoundTuning.MANUAL))
                         },
                     ) { Text(if (manual) stringResource(R.string.dsp_reset) else restore, style = style) }
-                } else {
-                    Text(stringResource(if (tuning.tone == AudioEffects.OFF) R.string.dsp_flat else tuning.preset.label),
-                        slot.wrapContentHeight(), color = palette.textSub, fontSize = 13.sp, style = style)
-                }
+                } else if (tuning.tone != AudioEffects.OFF) {
+                    Text(stringResource(tuning.preset.label), slot.wrapContentHeight(),
+                        color = palette.textSub, fontSize = 13.sp, style = style)
+                } else Spacer(slot)
             }
         }
         Spacer(Modifier.height(12.dp))
-        GraphicEqualizer(tuning.curve, band, onActiveBandChange = { band = it }) { index, gain ->
-            val latest = MeloraSettings.soundTuning.value
-            val gains = latest.curve.gains.toMutableList()
-            gains[index] = gain
-            onChange(latest.copy(tone = SoundTuning.MANUAL, manual = GraphicEq(gains)))
+        GraphicEqualizer(tuning.curve, tuning.baseCurve, band, onActiveBandChange = { band = it }) { index, gain ->
+            onChange(MeloraSettings.soundTuning.value.withGain(index, gain))
         }
         Spacer(Modifier.height(12.dp))
     }

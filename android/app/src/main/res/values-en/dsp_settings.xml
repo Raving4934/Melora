@@ -15,7 +15,6 @@
     <string name="dsp_equalizer">Equalizer</string>
     <string name="dsp_restore">Restore last</string>
     <string name="dsp_back">Back to sound tuning</string>
-    <string name="dsp_flat">Flat</string>
     <string name="dsp_exit_bit_perfect">Tuning disables bit-perfect output</string>
     <string name="dsp_dsd_pcm">Tuning converts DSD to PCM</string>
     <string name="dsp_failed">Turn off the effect and try again</string>

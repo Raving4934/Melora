@@ -47,9 +47,43 @@ class GraphicEqTest {
     }
 
     @Test
+    fun manualEditsRememberTheirOwnBaseAcrossSwitchesAndReloads() {
+        for (base in AudioEffects.tones + AudioEffects.preset(AudioEffects.OFF)) {
+            val start = SoundTuning(base.id)
+            val edited = start.withGain(0, 10f).withGain(9, -15f).copy(concert = true)
+            val selected = edited.copy(tone = "rock")
+            assertEquals(selected, selected.withGain(0, selected.curve.gains.first()))
+            val restored = SoundTuning.decode(JSONObject(selected.encode().toString())).copy(tone = SoundTuning.MANUAL)
+            assertEquals(edited, restored)
+            assertEquals(start.curve, restored.baseCurve)
+            val partial = restored.withGain(0, restored.baseCurve.gains.first())
+            assertEquals(-15f, partial.curve.gains.last())
+            assertEquals(start.copy(concert = true), partial.withGain(9, partial.baseCurve.gains.last()))
+            assertEquals(start.copy(concert = true), restored.resetManual())
+            assertEquals(SoundTuning("rock", concert = true), selected.withGain(3, 5f).resetManual())
+        }
+    }
+
+    @Test
+    fun zeroedPresetCanBeRestoredAndLegacyCurvesHaveNoInventedBase() {
+        val pop = SoundTuning("pop")
+        val flat = GraphicEq.frequencies.indices.fold(pop) { state, i -> state.withGain(i, 0f) }
+        assertFalse(flat.preset.enabled)
+        assertTrue(flat.copy(tone = AudioEffects.OFF).hasManualCurve)
+        assertEquals(pop, SoundTuning.decode(flat.encode()).resetManual())
+        val legacy = SoundTuning(SoundTuning.MANUAL, pop.curve, concert = true)
+        val decoded = SoundTuning.decode(legacy.encode().apply { remove("manualBase") })
+        assertEquals(legacy, decoded)
+        assertEquals(SoundTuning(concert = true), decoded.resetManual())
+    }
+
+    @Test
     fun rejectsUnknownToneAndMalformedSettings() {
         fun settings() = SoundTuning().encode()
         assertThrows(IllegalArgumentException::class.java) { SoundTuning.decode(settings().put("tone", "missing")) }
+        for (id in listOf("missing", SoundTuning.MANUAL, AudioEffects.hall.id)) {
+            assertThrows(IllegalArgumentException::class.java) { SoundTuning.decode(settings().put("manualBase", id)) }
+        }
         assertThrows(IllegalArgumentException::class.java) { SoundTuning.decode(settings().put("manual", org.json.JSONArray())) }
         val invalid = settings()
         invalid.getJSONArray("manual").put(3, 35)

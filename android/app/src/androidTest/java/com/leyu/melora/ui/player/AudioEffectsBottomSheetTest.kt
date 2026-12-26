@@ -110,21 +110,25 @@ class AudioEffectsBottomSheetTest {
             assertEquals(expected, MeloraSettings.soundTuning.value.curve.gains)
         }
 
-        resetManualCurve()
+        resetManualCurve(originalTone)
+        backToPresets()
+        option(R.string.dsp_tone_vocal).assertIsSelected()
+        option(R.string.dsp_equalizer).assertIsNotSelected()
     }
 
-    private fun resetManualCurve() {
+    private fun resetManualCurve(expected: SoundTuning) {
         val reset = option(R.string.dsp_reset)
         compose.awaitStable(reset.performScrollTo())
         reset.assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(GraphicEq(), MeloraSettings.soundTuning.value.curve) }
+        compose.runOnIdle { assertEquals(expected, MeloraSettings.soundTuning.value) }
         reset.assertDoesNotExist()
-        compose.runOnIdle { assertEquals(AudioEffects.OFF, MeloraSettings.soundTuning.value.tone) }
+        option(R.string.dsp_restore).assertDoesNotExist()
     }
 
     @Test fun draggingChangesOnlyTheTouchedBandBeforeRelease() {
         compose.setContent { AudioEffectsBottomSheet(onDismiss = {}) }
         openEditor()
+        compose.onNodeWithText("平直").assertDoesNotExist()
         val slider = compose.onNodeWithTag("eq-graphic-band-0")
         compose.awaitStable(slider.performScrollTo())
         slider.performTouchInput {
@@ -162,11 +166,13 @@ class AudioEffectsBottomSheetTest {
             cancel()
         }
         option(R.string.dsp_reset).assertIsEnabled()
+        val second = compose.onNodeWithTag("eq-graphic-band-1")
+        second.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(6f)) }
         slider.performTouchInput { doubleClick() }
-        compose.runOnIdle {
-            assertEquals(0f, MeloraSettings.soundTuning.value.curve.gains.first())
-            assertEquals(initial.curve.gains.drop(1), MeloraSettings.soundTuning.value.curve.gains.drop(1))
-        }
+        compose.runOnIdle { assertEquals(initial.withGain(1, 6f), MeloraSettings.soundTuning.value) }
+        val reset = second.fetchSemanticsNode().config[SemanticsActions.CustomActions].single()
+        compose.runOnIdle { assertTrue(reset.action()) }
+        compose.runOnIdle { assertEquals(initial, MeloraSettings.soundTuning.value) }
     }
 
     @Test fun keyboardAndAccessibilityUseRealDecibelsInTheActivePage() {
@@ -213,6 +219,8 @@ class AudioEffectsBottomSheetTest {
             compose.runOnIdle { assertEquals(saved, MeloraSettings.soundTuning.value.curve) }
             assertEquals(initial, compose.boundsInSameFrame(slider).single())
             compose.onNodeWithText(english.getString(R.string.dsp_reset)).performClick()
+            compose.onNodeWithText("Flat").assertDoesNotExist()
+            compose.runOnIdle { assertEquals(SoundTuning(), MeloraSettings.soundTuning.value) }
             assertEquals(initial, compose.boundsInSameFrame(slider).single())
         }
     }
@@ -298,7 +306,7 @@ class AudioEffectsBottomSheetTest {
                     assertEquals(SoundTuning.MANUAL, MeloraSettings.soundTuning.value.tone)
                     assertEquals(3f, MeloraSettings.soundTuning.value.curve.gains.last())
                 }
-                resetManualCurve()
+                resetManualCurve(SoundTuning("speech"))
                 backToPresets()
                 val off = option(R.string.dsp_tone_off)
                 compose.awaitStable(off.performScrollTo())

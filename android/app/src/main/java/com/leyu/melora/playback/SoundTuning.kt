@@ -9,19 +9,39 @@ internal data class SoundTuning(
     val tone: String = AudioEffects.OFF,
     val manual: GraphicEq = GraphicEq(),
     val concert: Boolean = false,
+    val manualBase: String = AudioEffects.OFF,
 ) {
     init {
-        require(tone == AudioEffects.OFF || tone == MANUAL || AudioEffects.tones.any { it.id == tone })
+        require(tone == MANUAL || isBaseTone(tone))
+        require(isBaseTone(manualBase))
     }
 
-    val preset = if (tone == MANUAL) AudioEffects.Preset(MANUAL, R.string.dsp_eq, concert, manual)
+    val isManual get() = tone == MANUAL
+    val preset = if (isManual) AudioEffects.Preset(MANUAL, R.string.dsp_eq, concert, manual)
         else AudioEffects.preset(tone).copy(concert = concert)
     val curve get() = preset.equalizer
 
-    fun encode() = JSONObject().put("tone", tone).put("manual", JSONArray(manual.gains)).put("concert", concert)
+    // 浏览预设时以当前音色为起点，恢复手动曲线后仍沿用首次微调的音色。
+    private val baseTone get() = if (isManual) manualBase else tone
+    val baseCurve get() = AudioEffects.preset(baseTone).equalizer
+    val hasManualCurve get() = manual != AudioEffects.preset(manualBase).equalizer
+
+    fun withGain(index: Int, gain: Float): SoundTuning {
+        if (curve.gains[index] == gain) return this
+        val gains = curve.gains.toMutableList().apply { this[index] = gain }
+        return if (gains == baseCurve.gains) resetManual()
+        else copy(tone = MANUAL, manual = GraphicEq(gains), manualBase = baseTone)
+    }
+
+    fun resetManual() = SoundTuning(tone = baseTone, concert = concert)
+
+    fun encode() = JSONObject().put("tone", tone).put("manual", JSONArray(manual.gains))
+        .put("concert", concert).put("manualBase", manualBase)
 
     companion object {
         const val MANUAL = "manual"
+
+        private fun isBaseTone(id: String) = id == AudioEffects.OFF || AudioEffects.tones.any { it.id == id }
 
         fun decode(value: JSONObject): SoundTuning {
             val gains = value.getJSONArray("manual")
@@ -30,6 +50,7 @@ internal data class SoundTuning(
                 value.get("tone") as String,
                 GraphicEq(List(gains.length()) { (gains.get(it) as Number).toFloat() }),
                 value.get("concert") as Boolean,
+                if (value.has("manualBase")) value.get("manualBase") as String else AudioEffects.OFF,
             )
         }
     }

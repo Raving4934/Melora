@@ -101,6 +101,7 @@ internal fun graphicEqGainLabel(gain: Float): String =
 @Composable
 internal fun GraphicEqualizer(
     curve: GraphicEq,
+    baseCurve: GraphicEq,
     activeBand: Int?,
     onActiveBandChange: (Int?) -> Unit,
     onGainChange: (Int, Float) -> Unit,
@@ -130,7 +131,7 @@ internal fun GraphicEqualizer(
                             key(index) {
                                 GraphicBand(
                                     index, GraphicEq.frequencies[index], curve.gains[index], labels, railHeight,
-                                    active = activeBand == index,
+                                    resetGain = baseCurve.gains[index], active = activeBand == index,
                                     modifier = Modifier.weight(1f),
                                     onDragChange = { dragging ->
                                         onActiveBandChange(index.takeIf { dragging })
@@ -168,6 +169,7 @@ private fun GraphicBand(
     gain: Float,
     labels: TextStyle,
     railHeight: Dp,
+    resetGain: Float,
     active: Boolean,
     modifier: Modifier,
     onDragChange: (Boolean) -> Unit,
@@ -194,7 +196,7 @@ private fun GraphicBand(
 
     val travel = with(LocalDensity.current) { (railHeight - railInset * 2).toPx() }
     var fraction by remember { mutableFloatStateOf(0f) }
-    val setGain by rememberUpdatedState(::updateGain)
+    val resetBand by rememberUpdatedState { updateGain(resetGain) }
     val frequencyLabel = if (frequency < 1_000) frequency.toString() else "${frequency / 1000}k"
     val description = stringResource(R.string.graphic_eq_band_gain, frequency)
     val resetLabel = stringResource(R.string.graphic_eq_reset_gain)
@@ -218,7 +220,7 @@ private fun GraphicBand(
                         stateDescription = "${value.toString().removeSuffix(".0")} dB"
                         progressBarRangeInfo = ProgressBarRangeInfo(value, gainRange, gainSteps)
                         setProgress { updateGain(it) }
-                        customActions = listOf(CustomAccessibilityAction(resetLabel) { updateGain(0f) })
+                        customActions = listOf(CustomAccessibilityAction(resetLabel, resetBand))
                     }
                     .onKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -247,7 +249,7 @@ private fun GraphicBand(
                         },
                         onDragStopped = { onDragChange(false) },
                     )
-                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { val _ = setGain(0f) }) },
+                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { val _ = resetBand() }) },
             ) {
                 val top = railInset.toPx()
                 val bottom = size.height - top

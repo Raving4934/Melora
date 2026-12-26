@@ -481,7 +481,8 @@ class BackupRoundTripTest {
     }
 
     @Test fun tuningPersistsAndSurvivesBackupRestore() = runBlocking<Unit> {
-        val tuning = SoundTuning("warm", GraphicEq(List(10) { it / 10f }), concert = true)
+        val pop = SoundTuning("pop", concert = true)
+        val tuning = pop.withGain(2, 4.2f).copy(tone = "warm")
         MeloraSettings.updateSoundTuning(tuning)
         UserLibrary.enqueueWrite { }.await()
         MeloraSettings.soundTuning.value = SoundTuning()
@@ -492,16 +493,25 @@ class BackupRoundTripTest {
         BackupManager.restore(context, backup.bytes)
         MeloraSettings.reloadAfterRestore()
         assertEquals(tuning, MeloraSettings.soundTuning.value)
+        assertEquals(pop, MeloraSettings.soundTuning.value.copy(tone = SoundTuning.MANUAL).resetManual())
         val legacy = """{"settings":{"musicPlaybackSpeed":1.25}}"""
         BackupManager.restore(context, legacy.encodeUtf8())
         assertEquals(tuning, MeloraSettings.soundTuning.value)
         assertEquals(1.3f, MeloraSettings.musicPlaybackSpeed.value, 0f)
+
+        val curve = tuning.copy(tone = SoundTuning.MANUAL).encode().apply { remove("manualBase") }
+        val old = JSONObject().put("settings", JSONObject().put("soundTuning", curve))
+        BackupManager.restore(context, old.toString().encodeUtf8())
+        MeloraSettings.reloadAfterRestore()
+        val migrated = MeloraSettings.soundTuning.value
+        assertEquals(tuning.manual, migrated.curve)
+        assertEquals(SoundTuning(concert = true), migrated.resetManual())
     }
 
     @Test fun tuningPreviewDoesNotWaitForBackupAndItsLatestEditWins() = runBlocking<Unit> {
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
         val original = prefs.getString(MeloraSettings.KEY_SOUND_TUNING, null)
-        val latest = SoundTuning(SoundTuning.MANUAL, GraphicEq(List(10) { it / 4f }), concert = true)
+        val latest = SoundTuning("vocal", concert = true).withGain(4, 2.5f)
         val restored = SoundTuning("vocal")
         val writing = CountDownLatch(1)
         val finishWrite = CountDownLatch(1)
