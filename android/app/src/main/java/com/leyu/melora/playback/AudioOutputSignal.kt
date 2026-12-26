@@ -325,6 +325,26 @@ private fun AudioDeviceInfo.label(context: Context): String {
     return if (name.isEmpty() || name.equals(category, ignoreCase = true)) category else "$category · $name"
 }
 
+/** 只比较实际 USB 路由。新建音轨时的系统偏好不能替代 AudioTrack 的观察结果。 */
+internal class AndroidUsbRoute {
+    private var observed: Int? = null
+    private var configured: Int? = null
+    val changed get() = observed != configured
+
+    fun observe(deviceId: Int?) {
+        val routed = deviceId ?: C.INDEX_UNSET
+        if (observed == null) configured = routed
+        observed = routed
+    }
+
+    fun configure() { configured = observed }
+
+    fun reset() {
+        observed = null
+        configured = null
+    }
+}
+
 /** 所有状态仅由播放线程及该线程绑定的路由回调更新。重用同一条 AudioTrack 时也要换曲目标识。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmOutputRoute(
@@ -348,8 +368,7 @@ internal class PcmOutputRoute(
     private var selection: UsbPcmMixer.Selection? = null
     private var lastRoutes: List<AudioDeviceInfo> = emptyList()
     val hasUsbPreference get() = selection != null
-    private var usbId: Int? = null
-    private var observedRoute = false
+    private val androidUsb = AndroidUsbRoute()
     private val bypassedEffects = AudioEffects.preset(AudioEffects.OFF)
     private var appliedEffects: AudioEffects.Preset? = bypassedEffects
     private var decodedFormat: Format? = null
@@ -358,7 +377,6 @@ internal class PcmOutputRoute(
     private var sourceEncoding = C.ENCODING_INVALID
     private var dsdBitRate = 0
     private var dsdDecision: DsdModeDecision? = null
-    private var routeChanged = false
     val direct get() = selection?.bitPerfect == true
     var volume = 1f
         set(value) {
@@ -383,7 +401,7 @@ internal class PcmOutputRoute(
     }
 
     fun needsReopen(canBypass: Boolean, encoding: Int) =
-        routeChanged ||
+        androidUsb.changed ||
             usbExclusiveGeneration != UsbExclusiveAudio.state.value.generation ||
             mixer.needsReopen(canBypass, encoding)
 
@@ -401,7 +419,7 @@ internal class PcmOutputRoute(
         this.sourceEncoding = sourceEncoding
         this.dsdBitRate = dsdBitRate
         this.dsdDecision = dsdDecision
-        routeChanged = false
+        androidUsb.configure()
         usbExclusiveGeneration = usbGeneration
         decodedFormat = config.format
         uid = config.trackUid()
@@ -423,11 +441,12 @@ internal class PcmOutputRoute(
     }
 
     fun attach(handle: ActiveAudioHandle) {
-        if (handle is UsbAudioHandle) clearPreference()
+        if (handle is UsbAudioHandle) {
+            clearPreference()
+            androidUsb.reset()
+        }
         this.handle = handle
         lastRoutes = emptyList()
-        usbId = selection?.deviceId
-        observedRoute = selection != null
         refresh()
     }
 
@@ -451,10 +470,8 @@ internal class PcmOutputRoute(
         val liveDevices = value.activeRoutes()
         val liveUsb = liveDevices.singleOrNull()?.takeIf { it.isUsbOutput() }?.id
         if (liveDevices.isNotEmpty()) {
-            if (observedRoute && liveUsb != usbId) routeChanged = true
+            androidUsb.observe(liveUsb)
             if (UsbDirectOutput.request.value?.deviceId != liveUsb) UsbDirectOutput.reset()
-            usbId = liveUsb
-            observedRoute = true
             lastRoutes = liveDevices
         }
         val displayDevices = if (value.playState == AudioTrack.PLAYSTATE_PAUSED) lastRoutes else liveDevices

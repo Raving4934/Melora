@@ -63,6 +63,28 @@ class AudioOutputRouteTest {
         assertTrue(route.bluetoothOutput.value)
     }
 
+    @Test fun onlyChangedActualUsbRouteRequiresAnotherConfiguration() {
+        val route = AndroidUsbRoute()
+        route.configure()
+        route.observe(null)
+        assertFalse(route.changed)
+
+        route.observe(7)
+        assertTrue(route.changed)
+        route.configure()
+        route.observe(7)
+        assertFalse(route.changed)
+
+        route.observe(null)
+        assertTrue(route.changed)
+        route.observe(7)
+        assertFalse(route.changed)
+
+        route.reset()
+        route.observe(8)
+        assertFalse(route.changed)
+    }
+
     @Test fun callbacksFromReleasedAndReplacedTracksCannotChangeTheCurrentRoute() {
         val bluetooth = listOf(AudioDeviceInfo.TYPE_HEARING_AID)
         val first = Output(bluetooth)
