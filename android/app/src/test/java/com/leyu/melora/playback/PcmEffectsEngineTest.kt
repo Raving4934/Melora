@@ -210,6 +210,34 @@ class PcmEffectsEngineTest {
     }
 
     @Test
+    fun reopeningConcertDuringFadeOutDoesNotReplayTheOldRoom() {
+        val engine = PcmEffectsEngine(48_000, 1, AudioEffects.hall)
+        val impulse = FloatArray(480).apply { this[0] = 0.8f }
+        engine.processBlock(impulse, impulse.size)
+        engine.request(AudioEffects.preset(AudioEffects.OFF))
+        engine.processBlock(FloatArray(1200), 1200)
+        engine.request(AudioEffects.hall)
+        val output = FloatArray(7200)
+        engine.processBlock(output, output.size)
+        // 前 25 ms 仍是退出淡化，之后在同一输入块里重新打开空房间。
+        assertTrue(output.take(1200).any { abs(it) > 1e-5f })
+        assertTrue(output.drop(1200).all { it == 0f })
+        assertEquals(AudioEffects.hall.id, engine.settledPresetId)
+    }
+
+    @Test
+    fun continuousConcertCarriesLimiterAcrossTheLastFadeFrame() {
+        fun probe(change: Boolean): FloatArray {
+            val engine = PcmEffectsEngine(48_000, 1, AudioEffects.hall)
+            engine.processBlock(FloatArray(16_800) { 1f }, 16_800)
+            if (change) engine.request(AudioEffects.hall.copy(id = "same-room"))
+            engine.processBlock(FloatArray(2400) { 1f }, 2400)
+            return FloatArray(720) { 0.125f }.also { engine.processBlock(it, it.size) }
+        }
+        assertArrayEquals(probe(false), probe(true), 0f)
+    }
+
+    @Test
     fun offTransitionReachesExactUnityWithoutAnEndpointJump() {
         val engine = PcmEffectsEngine(48_000, 1, AudioEffects.preset("speech"))
         val input = floatArrayOf(0.5f); val output = FloatArray(1)

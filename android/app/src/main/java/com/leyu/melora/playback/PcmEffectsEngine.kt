@@ -12,7 +12,7 @@ internal val PCM_PROCESSING_RATES = 4_000..384_000
 
 /**
  * 单一软件音效链，仅由音频线程访问。系数在一段转场中保持固定，交叉淡化的是输出，
- * 不是滤波器系数。两组状态/延迟线在格式建立时一次分配，快速请求只覆盖下一个目标。
+ * 两组 EQ 与限幅器共用一套大厅延迟线，快速请求只覆盖下一个目标。
  */
 internal class PcmEffectsEngine(
     val sampleRate: Int,
@@ -24,8 +24,9 @@ internal class PcmEffectsEngine(
         require(channelCount in 1..8)
     }
 
-    private var current = Bank(sampleRate, channelCount)
-    private var next = Bank(sampleRate, channelCount)
+    private val room = Room(sampleRate, channelCount)
+    private var current = Bank(sampleRate, channelCount, room)
+    private var next = Bank(sampleRate, channelCount, room)
     private val channelBuf = DoubleArray(CHUNK_FRAMES)
     private val nextChunkBuf = FloatArray(CHUNK_FRAMES * channelCount)
     private val singleFrame = FloatArray(channelCount)
@@ -108,7 +109,7 @@ internal class PcmEffectsEngine(
                 if (keepRoom) current.finishBlock(samples, startSample, chunk)
                 transitionPosition += chunk
                 if (transitionPosition == transitionFrames) {
-                    if (keepRoom) next.takeRoomFrom(current)
+                    if (keepRoom) next.takeLimiterFrom(current)
                     val previous = current
                     current = next
                     next = previous
@@ -215,9 +216,8 @@ internal class PcmEffectsEngine(
         }
     }
 
-    private class Bank(sampleRate: Int, private val channels: Int) {
+    private class Bank(sampleRate: Int, private val channels: Int, private val room: Room) {
         private val filters = Filters(sampleRate, channels)
-        private var room = Room(sampleRate, channels)
         private val peakRelease = 1.0 - exp(-1.0 / (sampleRate * 0.12))
         private val peakHoldFrames = (sampleRate * 0.015).toInt()
         private var peakGain = 1.0
@@ -236,10 +236,7 @@ internal class PcmEffectsEngine(
             active = preset.concert || filters.active
         }
 
-        fun takeRoomFrom(previous: Bank) {
-            val spare = room
-            room = previous.room
-            previous.room = spare
+        fun takeLimiterFrom(previous: Bank) {
             peakGain = previous.peakGain
             peakHold = previous.peakHold
         }
