@@ -6,12 +6,14 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import com.google.common.primitives.ImmutableIntArray
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
@@ -66,7 +68,7 @@ class PcmPipelineTest {
         var n = 0
         val limit = data.limit()
         while (data.position() < limit) {
-            if (chunkFrames > 0) data.limit(minOf(limit, data.position() + chunkFrames * channels * Float.SIZE_BYTES))
+            if (chunkFrames > 0) data.limit(minOf(limit, data.position() + chunkFrames * Util.getPcmFrameSize(encoding, channels)))
             while (!pipeline.write(data, ::write)) check(++n < 50000)
         }
         while (!pipeline.drain(end, ::write)) check(++n < 50000)
@@ -77,6 +79,39 @@ class PcmPipelineTest {
     }
 
     private fun data(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+
+    @Test fun resampledIntegersMatchMedia3FloatsWithUnalignedAndShortWrites() {
+        val formats = listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT,
+            C.ENCODING_PCM_8BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN)
+        for (encoding in formats) {
+            val format = AudioProcessor.AudioFormat(96_000, 2, encoding)
+            val size = 521 * format.bytesPerFrame
+            for (input in listOf(data(size + 1), ByteBuffer.allocate(size + 1))) {
+                input.put(ByteArray(size + 1).also { java.util.Random(17).nextBytes(it) })
+                input.flip().position(1)
+                val converter = ToFloatPcmAudioProcessor()
+                converter.configure(format)
+                converter.flush(AudioProcessor.StreamMetadata.DEFAULT)
+                converter.queueInput(input)
+                val expected = render(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_FLOAT, converter.output,
+                    rate = 96_000, outputRate = 48_000, channels = 2, maxWrite = 17)
+                input.position(1)
+                val actual = render(encoding, C.ENCODING_PCM_FLOAT, input,
+                    rate = 96_000, outputRate = 48_000, channels = 2, chunkFrames = 23, maxWrite = 17)
+                assertArrayEquals(expected.array(), actual.array())
+            }
+        }
+    }
+
+    @Test fun resamplingRejectsTruncatedIntegersBeforeConsumingInput() {
+        for (encoding in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT)) {
+            val input = data(13)
+            assertThrows(IndexOutOfBoundsException::class.java) {
+                render(encoding, C.ENCODING_PCM_FLOAT, input, rate = 96_000, outputRate = 48_000)
+            }
+            assertEquals(0, input.position())
+        }
+    }
 
     @Test fun highRateFallbackFiltersUltrasonicContentAndKeepsStereoAcrossPacketBoundaries() {
         val frames = 16_387

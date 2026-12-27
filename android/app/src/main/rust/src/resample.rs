@@ -1,6 +1,11 @@
 // Blackman 窗 sinc 滤波。相位以 1/phases 输入帧为单位，回收历史只减去完整帧。
 use std::f64::consts::PI;
 
+// 与 Media3 的 32 位有符号整数缩放顺序一致，保留 f32 半格处的舍入结果。
+fn normalize(sample: i32) -> f32 {
+    (sample as f64 * (1.0 / i32::MAX as f64)) as f32
+}
+
 pub(crate) struct Resampler {
     step: usize,
     phases: usize,
@@ -51,13 +56,25 @@ impl Resampler {
         self.ready = 0;
     }
 
-    pub fn queue(&mut self, input: Option<&[u8]>) -> usize {
-        let stride = self.channels * 4;
+    fn push<const W: usize>(&mut self, bytes: &[u8], decode: impl Fn([u8; W]) -> f32) {
+        let stride = self.channels * W;
+        let (samples, _) = bytes[..bytes.len() / stride * stride].as_chunks::<W>();
+        self.samples.extend(samples.iter().copied().map(decode));
+    }
+
+    pub fn queue(&mut self, input: Option<&[u8]>, integer_width: i32) -> i64 {
         if let Some(bytes) = input {
-            let frames = bytes.len() / stride;
-            let (samples, _) = bytes[..frames * stride].as_chunks::<4>();
-            self.samples
-                .extend(samples.iter().copied().map(f32::from_le_bytes));
+            match integer_width {
+                0 => self.push(bytes, f32::from_le_bytes),
+                2 => self.push(bytes, |s| normalize((i16::from_le_bytes(s) as i32) << 16)),
+                -2 => self.push(bytes, |s| normalize((i16::from_be_bytes(s) as i32) << 16)),
+                3 => self.push(bytes, |[lo, mid, hi]| {
+                    normalize(i32::from_le_bytes([0, lo, mid, hi]))
+                }),
+                4 => self.push(bytes, |s| normalize(i32::from_le_bytes(s))),
+                -4 => self.push(bytes, |s| normalize(i32::from_be_bytes(s))),
+                _ => return -1,
+            }
         } else {
             self.samples
                 .resize(self.samples.len() + self.radius * self.channels, 0.0);
@@ -74,7 +91,7 @@ impl Resampler {
         self.ready = window
             .div_ceil(self.step)
             .min((duration + self.step / 2) / self.step);
-        self.ready * stride
+        (self.ready * self.channels * 4) as i64
     }
 
     pub fn read(&mut self, output: &mut [u8]) -> usize {
@@ -194,18 +211,18 @@ fn split_read_and_flush_preserve_phase_and_clear_history() {
         let input = [0.5f32.to_le_bytes(), (-0.25f32).to_le_bytes()]
             .concat()
             .repeat(1024);
-        let bytes = rate.queue(Some(&input));
+        let bytes = rate.queue(Some(&input), 0) as usize;
         let mut whole = vec![0; bytes];
         assert_eq!(rate.read(&mut whole), bytes);
         assert_eq!(&whole[bytes - 8..], &input[..8]);
         rate.flush();
-        assert_eq!(rate.queue(Some(&input)), bytes);
+        assert_eq!(rate.queue(Some(&input), 0) as usize, bytes);
         let mut split = vec![0; bytes];
         assert_eq!(rate.read(&mut split[..25]), 24);
         assert_eq!(rate.read(&mut split[24..]), bytes - 24);
         assert_eq!(split, whole);
         assert_eq!(
-            bytes + rate.queue(None),
+            bytes + rate.queue(None, 0) as usize,
             (1024 * phases + step / 2) / step * 8
         );
     }
@@ -216,8 +233,19 @@ fn incomplete_frames_and_sparse_decimation_do_not_advance_early() {
     let mut rate = Resampler::new(192, 1, 1, false);
     for (length, expected) in [(95, 0), (96, 4), (97, 4)] {
         rate.flush();
-        assert_eq!(rate.queue(Some(&vec![0; length * 4 + 3])), expected);
+        assert_eq!(
+            rate.queue(Some(&vec![0; length * 4 + 3]), 0) as usize,
+            expected
+        );
         assert_eq!(rate.read(&mut [0; 4]), expected);
-        assert_eq!(rate.queue(None), 0);
+        assert_eq!(rate.queue(None, 0), 0);
     }
+}
+
+#[test]
+fn normalization_preserves_media3_half_steps() {
+    assert_eq!(normalize(16_777_217).to_bits(), 0x3c00_0001);
+    assert_eq!(normalize(-16_777_217).to_bits(), 0xbc00_0001);
+    assert_eq!(normalize(i32::MAX).to_bits(), 1.0f32.to_bits());
+    assert_eq!(normalize(i32::MIN).to_bits(), (-1.0f32).to_bits());
 }

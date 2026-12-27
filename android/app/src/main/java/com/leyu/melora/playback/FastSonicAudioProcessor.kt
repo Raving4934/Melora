@@ -121,7 +121,7 @@ internal class FastSonicAudioProcessor : AudioProcessor {
             )
             check(handle != 0L)
         }
-        updateCounts(NativeDsp.queue(handle, inputBuffer, inputBuffer.position(), size))
+        updateCounts(NativeDsp.queue(handle, inputBuffer, inputBuffer.position(), size, integerWidth = 0))
         inputBuffer.position(inputBuffer.limit())
         inputBytes += size
     }
@@ -134,7 +134,7 @@ internal class FastSonicAudioProcessor : AudioProcessor {
 
     override fun queueEndOfStream() {
         if (inputEnded) return
-        if (handle != 0L) updateCounts(NativeDsp.queue(handle, null, 0, 0))
+        if (handle != 0L) updateCounts(NativeDsp.queue(handle, null, 0, 0, integerWidth = 0))
         inputEnded = true
         if (readableBytes == 0) releaseStream()
     }

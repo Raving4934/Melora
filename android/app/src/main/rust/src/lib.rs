@@ -74,10 +74,15 @@ extern "C" fn resampler_create(
 
 // 空输入标记 EOS。高 32 位仅供倍速时钟计算，低 32 位是本次可读字节数。
 #[no_mangle]
-unsafe extern "C" fn dsp_queue(state: &mut Processor, input: *const u8, size: usize) -> i64 {
+unsafe extern "C" fn dsp_queue(
+    state: &mut Processor,
+    input: *const u8,
+    size: usize,
+    integer_width: i32,
+) -> i64 {
     let input = (!input.is_null()).then(|| std::slice::from_raw_parts(input, size));
     match state {
-        Processor::Rate(rate) => rate.queue(input) as i64,
+        Processor::Rate(rate) => rate.queue(input, integer_width),
         Processor::Tempo(tempo) => {
             match input {
                 Some(data) => tempo.queue(data),

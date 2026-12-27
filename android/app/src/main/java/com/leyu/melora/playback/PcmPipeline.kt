@@ -47,7 +47,7 @@ internal class PcmPipeline(
     outputRate: Int = inputFormat.sampleRate,
 ) : AudioPipeline {
     private val input = AudioProcessor.AudioFormat(inputFormat)
-    private val resampler = if (input.sampleRate == outputRate) null else PcmResampler(input.sampleRate, outputRate)
+    private val resampler = if (input.sampleRate == outputRate) null else PcmResampler(input, outputRate)
     private val trim = inputFormat.let { format ->
         val delay = if (start) format.encoderDelay else 0
         if (delay == 0 && format.encoderPadding == 0) null
@@ -65,7 +65,10 @@ internal class PcmPipeline(
         val floating = resampler != null || speed != PlaybackParameters.DEFAULT ||
             input.encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_FLOAT ||
             (effectsEnabled && input.encoding != encoding)
-        if (floating && input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
+        // 改采样率时在滤波器读入整数帧的同时规整到浮点，省去整块中转。
+        if (floating && input.encoding != C.ENCODING_PCM_FLOAT && resampler?.readsIntegers != true) {
+            stages.add(ToFloatPcmAudioProcessor())
+        }
         resampler?.let { stages.add(it) }
         if (effectsEnabled) {
             // Sonic 只在变速时参与，不向它提交原生的 24/32 位整数。
@@ -122,7 +125,8 @@ internal object NativeDsp {
     external fun pack(input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer, capacity: Int, width: Int): Int
     external fun create(rate: Int, channels: Int, speed: Float, pitch: Float, outputRate: Int, floats: Boolean): Long
     external fun createResampler(step: Int, phases: Int, channels: Int, symmetric: Boolean): Long
-    external fun queue(handle: Long, input: ByteBuffer?, offset: Int, size: Int): Long
+    // integerWidth 仅供重采样输入使用。0 沿用处理器本身的格式，负数表示大端整数。
+    external fun queue(handle: Long, input: ByteBuffer?, offset: Int, size: Int, integerWidth: Int): Long
     external fun read(handle: Long, output: ByteBuffer, size: Int): Int
     external fun flush(handle: Long)
     external fun release(handle: Long)
@@ -233,13 +237,21 @@ internal class DsdToPcmPipeline(
 
 /** 同一条 Blackman 窗 sinc 流水线。2/4/8 倍抽取沿用对称长滤波器，其余按采样率比复用各相位的系数。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class PcmResampler(inputRate: Int, private val outputRate: Int) : BaseAudioProcessor() {
+private class PcmResampler(input: AudioProcessor.AudioFormat, private val outputRate: Int) : BaseAudioProcessor() {
+    private val width = when (input.encoding) {
+        C.ENCODING_PCM_16BIT -> 2
+        C.ENCODING_PCM_24BIT -> 3
+        C.ENCODING_PCM_32BIT -> 4
+        else -> 0
+    }
+    val readsIntegers get() = width != 0
+
     private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
 
-    private val divisor = gcd(inputRate, outputRate)
-    private val step = inputRate / divisor
+    private val divisor = gcd(input.sampleRate, outputRate)
+    private val step = input.sampleRate / divisor
     private val phases = outputRate / divisor
-    private val symmetric = canDecimatePcm(inputRate, outputRate)
+    private val symmetric = canDecimatePcm(input.sampleRate, outputRate)
     private var handle = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) =
@@ -251,27 +263,37 @@ private class PcmResampler(inputRate: Int, private val outputRate: Int) : BaseAu
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
+        if (readsIntegers && inputBuffer.remaining() % width != 0) {
+            throw IndexOutOfBoundsException("Incomplete PCM sample")
+        }
         if (handle == 0L) {
             handle = NativeDsp.createResampler(step, phases, inputAudioFormat.channelCount, symmetric)
             check(handle != 0L)
         }
-        convert(inputBuffer)
-        inputBuffer.position(inputBuffer.limit())
+        // Media3 对 16/32 位按缓冲区字序读取，24 位按字节解包。
+        val signedWidth = if (inputBuffer.order() == ByteOrder.BIG_ENDIAN && width != 3) -width else width
+        val source = if (inputBuffer.isDirect) inputBuffer else {
+            // 堆输入借用输出区。queue 同步读完，随后 read 可以安全覆盖。
+            replaceOutputBuffer(inputBuffer.remaining()).apply { put(inputBuffer).flip() }
+        }
+        convert(source, signedWidth)
     }
 
     override fun onQueueEndOfStream() {
         // 下游短写会重复触发结束信号。尾包交给 Media3 后立即释放，保留未读的输出。
         if (handle == 0L) return
         try {
-            convert(null)
+            convert(null, 0)
         } finally {
             release()
         }
     }
 
-    private fun convert(input: ByteBuffer?) {
-        val bytes = Math.toIntExact(NativeDsp.queue(handle, input, input?.position() ?: 0, input?.remaining() ?: 0))
+    private fun convert(input: ByteBuffer?, signedWidth: Int) {
+        val count = NativeDsp.queue(handle, input, input?.position() ?: 0, input?.remaining() ?: 0, signedWidth)
+        val bytes = Math.toIntExact(count)
         check(bytes >= 0)
+        input?.position(input.limit())
         if (bytes == 0) return
         val output = replaceOutputBuffer(bytes)
         check(NativeDsp.read(handle, output, bytes) == bytes)
