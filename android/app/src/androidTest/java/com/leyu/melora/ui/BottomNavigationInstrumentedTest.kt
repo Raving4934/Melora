@@ -10,8 +10,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -51,8 +53,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.IsolatedSettingsRule
@@ -537,6 +543,60 @@ class BottomNavigationInstrumentedTest {
         compose.awaitStable(search)
         back.assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test fun localSearchHintNeverReversesWhenKeyboardOvertakesTheDock() {
+        val playback = playbackState()
+        val previous = playback.value
+        val song = UiTrack("ime-layout", "测试", "歌手", "")
+        try {
+            playback.value = PlayerUiState(ready = true)
+            MeloraSettings.updateUseBottomNavigation(false)
+            showApp()
+            val search = compose.onNodeWithContentDescription("搜索本地歌曲")
+            compose.awaitStable(search)
+            search.performClick()
+            val hint = compose.onNodeWithText("输入关键词搜索本地歌曲")
+            val body = compose.onNodeWithTag("main-navigation-content")
+            compose.awaitStable(hint)
+            val view = (body.fetchSemanticsNode().root as ViewRootForTest).view
+            val nav = WindowInsetsCompat.Type.navigationBars()
+            val ime = WindowInsetsCompat.Type.ime()
+            val navHeight = 32
+            fun frame(height: Int, visible: Boolean): List<Rect> {
+                compose.runOnIdle {
+                    val insets = WindowInsetsCompat.Builder()
+                        .setInsets(nav, Insets.of(0, 0, 0, navHeight)).setVisible(nav, true)
+                        .setInsets(ime, Insets.of(0, 0, 0, height)).setVisible(ime, visible)
+                        .build()
+                    ViewCompat.dispatchApplyWindowInsets(view, insets)
+                }
+                return compose.boundsInSameFrame(body, hint)
+            }
+
+            val screen = frame(0, false).first().bottom + navHeight
+            for (bottomMode in listOf(false, true)) {
+                compose.runOnIdle {
+                    MeloraSettings.updateUseBottomNavigation(bottomMode)
+                    playback.value = PlayerUiState(ready = true, current = song, queue = listOf(song), currentIndex = 0)
+                }
+                compose.awaitStable(hint)
+                val (page, prompt) = frame(0, false)
+                val dock = (screen - page.bottom).toInt()
+                assertTrue(dock > navHeight)
+                // IME 可见标志可能先于首帧或末帧变更。按实际高度接管，收起应原路返回。
+                for (height in listOf(0, dock / 2, dock, dock + 40, dock + 120, dock + 40, dock / 2, 0)) {
+                    val (content, label) = frame(height, true)
+                    val lift = (height - dock).coerceAtLeast(0)
+                    assertEquals("底栏=$bottomMode 键盘=$height", page.bottom - lift, content.bottom, 1f)
+                    assertEquals("搜索提示应跟随可见区域居中", prompt.top - lift / 2f, label.top, 1f)
+                }
+                assertEquals(prompt, frame(0, false).last())
+            }
+        } finally {
+            compose.runOnIdle { playback.value = previous }
+        }
     }
 
     @Test fun localSearchClosesOnSwitchAndReselect() {

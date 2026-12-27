@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -721,8 +722,9 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                             scope = scope,
                         ),
                     ),
-                bottomBar = if (bottomHeight > 0.dp && !imeVisible) {
-                    { Spacer(Modifier.navigationBarsPadding().height(bottomHeight - coverInset)) }
+                bottomBar = if (bottomHeight > 0.dp) {
+                    // 键盘可见标志会先于高度变化。系统导航区只扣一次，键盘超过底栏后才接管占位。
+                    { Spacer(Modifier.navigationBarsPadding().heightIn(min = bottomHeight - coverInset).imePadding()) }
                 } else null,
             ) {
                 BoxWithConstraints(
