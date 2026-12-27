@@ -72,6 +72,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.LocalPlaybackFile
+import com.leyu.melora.playback.LyricRepository
+import com.leyu.melora.playback.LyricSourceMode
+import com.leyu.melora.playback.sdk.OnlineCache
+import com.leyu.melora.playback.sdk.OnlineLyric
+import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.LyricsUiConfig
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraSettings
@@ -87,6 +94,8 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.SystemBarsAppearance
 import java.io.File
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1177,6 +1186,39 @@ class ImmersivePlayerInstrumentedTest {
         }
         compose.onNodeWithTag("player-pages").assertIsDisplayed()
         compose.runOnIdle { assertFalse(immersive.value) }
+    }
+
+    @Test fun matchedWordsStaySelectedWhenTheMixedLyricSheetReopensBeforePlayback() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "mixed-sheet").put("name", "测试"))
+        val track = UiTrack.fromOnline(song)
+        val file = LocalPlaybackFile(File(context.cacheDir, "mixed-sheet.mp3").toURI().toString(), null)
+        val key = SourceResolver.LYRIC_LOOKUP_PREFIX + track.audioUid
+        OnlineCache.put(key, OnlineLyric("[00:01]甲\n[00:02]乙", lxlyric = "[00:01]<0,500>甲", source = song.source, song = song))
+        val visible = mutableStateOf(true)
+        val matched = compose.onNodeWithTag("lyrics-source-matched")
+        fun awaitSelection(node: SemanticsNodeInteraction) = compose.waitUntil("等待歌词选择落盘", 5_000) {
+            runCatching { node.assertIsSelected().assertIsEnabled() }.isSuccess
+        }
+        try {
+            compose.setContent {
+                if (visible.value) PlayerAppearanceProvider(dark = true) { LyricsSourceSheet(track, file) {} }
+            }
+            compose.waitUntil("等待混合逐字候选", 5_000) { runCatching { matched.assertIsEnabled() }.isSuccess }
+            val auto = compose.onNodeWithTag("lyrics-source-auto")
+            auto.assertIsSelected()
+            matched.performClick()
+            awaitSelection(matched)
+            compose.runOnIdle { visible.value = false }
+            matched.assertDoesNotExist()
+            compose.runOnIdle { visible.value = true }
+            awaitSelection(matched)
+            auto.performClick()
+            awaitSelection(auto)
+        } finally {
+            runBlocking { LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Auto) }
+            OnlineCache.clear(key)
+        }
     }
 
     @Test fun lyricCandidateSummaryHasOneIdentityAndStableTextMetricsAtLargeFontScale() {
