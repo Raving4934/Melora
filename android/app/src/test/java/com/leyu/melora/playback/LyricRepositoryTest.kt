@@ -6,6 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricRepositoryTest {
@@ -110,13 +112,40 @@ class LyricRepositoryTest {
             listOf(LyricLine(1000, "你好"), LyricLine(3000, "本地保留句")), "本地文件")
         val remote = native.copy(source = "tx", lines = listOf(LyricLine(1000, "你好", translation = "Hello",
             endMs = 2000, words = listOf(LyricWord("你", 1000, 1400), LyricWord("好", 1600, 2000)))))
-        val auto = requireNotNull(chooseLyric(track, native, remote, LyricSourceMode.Auto))
+        val auto = requireNotNull(native.withTimingsFrom(remote))
         assertEquals(native.lines.map { it.text }, auto.lines.map { it.text })
         assertEquals(remote.lines.single().words, auto.lines.first().words)
         assertNull(auto.lines.first().translation) // 自动补时间轴不新增/替换本地翻译，避免行高突变。
-        assertEquals(native, chooseLyric(track, native, remote, LyricSourceMode.Embedded))
-        assertEquals(remote, chooseLyric(track, native, remote, LyricSourceMode.Matched))
-        assertEquals(native, chooseLyric(track, native, null, LyricSourceMode.Matched))
+        assertEquals(native, LyricChoice(LyricSourceMode.Embedded).selectLocal(true, { remote }, { native }, { null }))
+        assertEquals(remote, LyricChoice(LyricSourceMode.Matched, remote).selectLocal(true, { null }, { native }, { null }))
+        assertEquals(native, LyricChoice(LyricSourceMode.Matched, null).selectLocal(true, { null }, { native }, { null }))
+    }
+
+    @Test fun autoFillsOnlyMissingLeadLinesAndSkipsUnneededSources() {
+        val track = PlayerLyric("local", "标题", "歌手", listOf(
+            LyricLine(0, "标题 - 歌手"), LyricLine(500, "作词：作者"),
+            LyricLine(1000, "甲", words = listOf(LyricWord("甲", 1000, 1300))),
+            LyricLine(2000, "乙", translation = "B"), LyricLine(3000, "丙"),
+            LyricLine(4000, "和声", isBackground = true), LyricLine(5000, "", translation = "尾声"),
+        ), "外挂歌词")
+        fun timed(i: Int) = track.lines[i].let {
+            it.copy(translation = null, words = listOf(LyricWord(it.text, it.startMs, it.startMs + 500)))
+        }
+        val embedded = track.copy(lines = listOf(timed(2), timed(3)), source = "本地文件")
+        val library = track.copy(lines = listOf(timed(4)), source = "曲库补全")
+        val auto = LyricChoice()
+        val result = requireNotNull(auto.selectLocal(true, { track }, { embedded }, { library }))
+        assertEquals(track.lines[2], result.lines[2])
+        assertEquals(track.lines[3].copy(words = timed(3).words), result.lines[3])
+        assertEquals(timed(4), result.lines[4])
+        assertFalse(result.needsLyrics(true))
+        assertEquals(result, auto.selectLocal(true, { result }, { error("无需内嵌") }, { error("无需曲库") }))
+        assertEquals(track, auto.selectLocal(false, { track }, { error("偏好已关闭") }, { error("无需曲库") }))
+        val partial = auto.selectLocal(true, { track }, { embedded }, { null })
+        assertTrue(partial.needsLyrics(true))
+        assertEquals(result, partial.withTimingsFrom(library))
+        val pinned = LyricChoice(LyricSourceMode.Matched, embedded)
+        assertEquals(embedded, pinned.selectLocal(true, { error("手选") }, { error("手选") }, { error("手选") }))
     }
 
     @Test fun unmatchedVersionNeverReplacesLocalLyricsAutomatically() {
@@ -124,12 +153,12 @@ class LyricRepositoryTest {
         val native = PlayerLyric(track.uid, track.title, track.artist, listOf(LyricLine(1000, "你好")), "本地文件")
         val shifted = native.copy(source = "wy", lines = listOf(LyricLine(1200, "你好",
             words = listOf(LyricWord("你好", 1200, 2200)))))
-        assertEquals(native, chooseLyric(track, native, shifted, LyricSourceMode.Auto))
+        assertEquals(native, native.withTimingsFrom(shifted))
         val changed = shifted.copy(lines = listOf(LyricLine(1000, "不同正文", words = listOf(LyricWord("不同正文", 1000, 2000)))))
-        assertEquals(native, chooseLyric(track, native, changed, LyricSourceMode.Auto))
-        assertEquals(changed, chooseLyric(track, native, changed, LyricSourceMode.Matched))
-        assertEquals(shifted, chooseLyric(track, null, shifted, LyricSourceMode.Auto))
-        assertNull(chooseLyric(track, null, shifted, LyricSourceMode.Embedded))
+        assertEquals(native, native.withTimingsFrom(changed))
+        assertEquals(changed, LyricChoice(LyricSourceMode.Matched, changed).selectLocal(true, { null }, { native }, { null }))
+        assertEquals(shifted, null.withTimingsFrom(shifted))
+        assertNull(LyricChoice(LyricSourceMode.Embedded).selectLocal(true, { shifted }, { null }, { null }))
     }
 
     @Test fun sourceModeDefaultsAndUnknownValuesStayAutomatic() {
@@ -144,6 +173,6 @@ class LyricRepositoryTest {
             words = listOf(LyricWord("你好", 1000, 1800)))), "本地文件")
         val remote = native.copy(source = "tx", lines = listOf(native.lines.single().copy(
             words = listOf(LyricWord("你好", 1000, 2400)))))
-        assertEquals(native, chooseLyric(track, native, remote, LyricSourceMode.Auto))
+        assertEquals(native, native.withTimingsFrom(remote))
     }
 }

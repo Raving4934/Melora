@@ -56,29 +56,21 @@ object LyricRepository {
 
     fun observe(context: Context, track: UiTrack, local: LocalPlaybackFile?, background: Boolean = false): Flow<PlayerLyric?> = flow {
         val app = context.applicationContext
-        val choice = if (local == null) LyricChoice() else sourceChoice(app, track.audioUid)
-        val mode = choice.mode
-        val embedded = local?.let { file ->
-            val sidecar = if (mode == LyricSourceMode.Auto && !track.isBookChapter) {
-                readSidecarLyrics(app, file)?.let { file.cue?.relativeLyrics(it) ?: it }?.takeIf { it.isNotEmpty() }
-            } else null
-            if (sidecar != null) PlayerLyric(track.audioUid, track.title, track.artist, sidecar, "外挂歌词")
-            else readEmbedded(app, track, file)
-        }
-        if (mode != LyricSourceMode.Auto) {
-            emit(chooseLyric(track, embedded, choice.lyric, mode))
-            return@flow
-        }
         val song = local?.song?.takeUnless { track.isBookChapter || it.cue != null }
-        val localLyric = embedded ?: song?.let {
-            val current = LocalMediaStore.find(it.id)?.takeIf(it::sameTagVersion) ?: it
-            current.libraryLyricText(app)?.let { text -> LyricParser.parse(text) }
-                ?.takeIf { lines -> lines.isNotEmpty() }
-                ?.let { lines -> PlayerLyric(track.audioUid, track.title, track.artist, lines, "曲库补全") }
-        }
         val preferWords = preferWordTimings(track, local)
-        // 已有正文时，只有开启偏好且缺少逐字时间才需要额外匹配。
-        if (localLyric != null && (!preferWords || localLyric.lines.any { it.words.isNotEmpty() })) {
+        val choice = if (local == null) LyricChoice() else sourceChoice(app, track.audioUid)
+        val localLyric = local?.let { file ->
+            choice.selectLocal(preferWords, sidecar = {
+                if (track.isBookChapter) null else readSidecarLyrics(app, file)
+                    ?.let { file.cue?.relativeLyrics(it) ?: it }?.takeIf { it.isNotEmpty() }
+                    ?.let { PlayerLyric(track.audioUid, track.title, track.artist, it, "外挂歌词") }
+            }, embedded = { readEmbedded(app, track, file) }, library = {
+                song?.let { LocalMediaStore.find(it.id)?.takeIf(it::sameTagVersion) ?: it }
+                    ?.libraryLyricText(app)?.let { LyricParser.parse(it) }?.takeIf { it.isNotEmpty() }
+                    ?.let { PlayerLyric(track.audioUid, track.title, track.artist, it, "曲库补全") }
+            })
+        }
+        if (choice.mode != LyricSourceMode.Auto || !localLyric.needsLyrics(preferWords)) {
             emit(localLyric)
             return@flow
         }
@@ -90,7 +82,7 @@ object LyricRepository {
         val cached = snapshot?.lyric ?: if (local != null && localLyric == null) {
             cache.peek(directory, track.audioUid, identity.forWordPreference(!preferWords))?.lyric
         } else null
-        val initial = chooseLyric(track, localLyric, cached, mode)
+        val initial = localLyric.withTimingsFrom(cached)
         if (initial != null) emit(initial)
         if (song.deferLocalLookup(app, LocalFillFields.LYRICS, missing = localLyric == null)) {
             if (initial == null) emit(null)
@@ -98,7 +90,7 @@ object LyricRepository {
         }
         if (snapshot?.fresh == true) return@flow
         val matched = loadCandidate(app, track, local, version, preferWords, force = false, background = background || localLyric != null)
-        val resolved = chooseLyric(track, localLyric, matched ?: cached, mode)
+        val resolved = localLyric.withTimingsFrom(matched ?: cached)
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
 
@@ -191,19 +183,26 @@ object LyricRepository {
     }
 }
 
-/** 自动模式只叠加已确认的逐字时间；明确手选匹配歌词后才允许替换本地正文。 */
-internal fun chooseLyric(track: UiTrack, embedded: PlayerLyric?, matched: PlayerLyric?, mode: LyricSourceMode): PlayerLyric? = when (mode) {
-    LyricSourceMode.Embedded -> embedded
-    LyricSourceMode.Matched -> matched ?: embedded
-    LyricSourceMode.Auto -> when {
-        embedded == null -> matched
-        matched == null -> embedded
-        else -> {
-            val enriched = LyricParser.enrich(embedded.lines, matched.lines)
-            if (enriched == embedded.lines) embedded
-            else PlayerLyric(track.audioUid, track.title, track.artist, enriched, "本地歌词 · ${matched.source}逐字")
-        }
-    }
+/** 延迟读取下一来源，选中的本地正文始终不变。 */
+internal inline fun LyricChoice.selectLocal(
+    preferWords: Boolean, sidecar: () -> PlayerLyric?, embedded: () -> PlayerLyric?, library: () -> PlayerLyric?,
+): PlayerLyric? {
+    if (mode != LyricSourceMode.Auto) return lyric ?: embedded()
+    var current = sidecar()
+    if (current.needsLyrics(preferWords)) current = current.withTimingsFrom(embedded())
+    if (current.needsLyrics(preferWords)) current = current.withTimingsFrom(library())
+    return current
+}
+
+internal fun PlayerLyric?.needsLyrics(preferWords: Boolean) = this == null ||
+    (preferWords && lines.indices.any { lines[it].words.isEmpty() && isTimedText(it) })
+
+internal fun PlayerLyric?.withTimingsFrom(candidate: PlayerLyric?): PlayerLyric? {
+    if (this == null) return candidate
+    if (candidate == null) return this
+    val enriched = LyricParser.enrich(lines, candidate.lines)
+    if (enriched == lines) return this
+    return copy(lines = enriched, source = "本地歌词 · ${candidate.source}逐字")
 }
 
 /** 同一把锁只在IO线程保护缓存提交/删除；网络请求在锁外，清理代次阻断旧结果回填。 */

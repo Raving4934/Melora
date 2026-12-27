@@ -138,7 +138,7 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                         !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
                         choice?.mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"
                         choice?.mode == LyricSourceMode.Matched -> "重查不会替换已固定的歌词，点选「匹配逐字」可更新。"
-                        else -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
+                        else -> "优先使用同名外挂歌词，其次使用内嵌歌词。仅为能对齐的原句补充逐字时间。"
                     }, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, minLines = 2, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
                     FilledTonalButton(enabled = canWrite && !writing, onClick = { confirmWrite = true },

@@ -67,6 +67,32 @@ class LyricCacheInstrumentedTest {
         assertEquals(selected, LyricRepository.observe(context, UiTrack.fromOnline(music), file).first())
     }
 
+    @Test fun sidecarAndEmbeddedTimingMergeWithoutChangingFileOrManualSelection() = runBlocking {
+        val file = File(context.filesDir, "mixed.mp3")
+        instrumentation.context.assets.open("audio/fixture-128.mp3").use { input -> file.outputStream().use(input::copyTo) }
+        val embedded = EmbeddedLyrics("[00:01]<0,600>甲\n[00:02]<0,700>乙")
+        DownloadMetadataWriter.write(file, ".mp3", "歌", "歌手", "专辑", null, embedded)
+        val bytes = file.readBytes()
+        File(context.filesDir, "mixed.lrc").writeText("[00:01]<0,300>甲\n[00:02]乙")
+        val track = UiTrack("mixed", "歌", "歌手", "专辑")
+        val local = LocalPlaybackFile(Uri.fromFile(file).toString(), null)
+        val previous = MeloraSettings.localFillWordLyrics.value
+        try {
+            suspend fun ends() = LyricRepository.observe(context, track, local).first()!!.lines.map { it.words.lastOrNull()?.endMs }
+            MeloraSettings.localFillWordLyrics.value = false
+            assertEquals(listOf(1300L, null), ends())
+            MeloraSettings.localFillWordLyrics.value = true
+            assertEquals(listOf(1300L, 2700L), ends())
+            LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Embedded)
+            assertEquals(listOf(1600L, 2700L), ends())
+            LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Auto)
+            assertEquals(listOf(1300L, 2700L), ends())
+            assertArrayEquals(bytes, file.readBytes())
+        } finally {
+            MeloraSettings.localFillWordLyrics.value = previous
+        }
+    }
+
     @Test fun physicalMp3TagChangeIsSeenWithoutRescanningLibrary() = checkPhysicalTags("fixture-128.mp3", ".mp3")
     @Test fun physicalFlacTagChangeIsSeenWithoutRescanningLibrary() = checkPhysicalTags("fixture-16.flac", ".flac")
 
