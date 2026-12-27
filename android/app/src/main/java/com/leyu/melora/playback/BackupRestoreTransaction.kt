@@ -132,7 +132,7 @@ internal object BackupRestoreTransaction {
             preferences.put(name, encodePreferences(context.getSharedPreferences(name, Context.MODE_PRIVATE)))
         }
         writeTextAtomically(File(journal, "preferences.json"), preferences.toString(), requireAtomicMove = true)
-        if (Store.LIBRARY in stores) LibraryDatabase.files.forEach { name ->
+        if (Store.LIBRARY in stores) LibraryDatabase.journalFiles(context.filesDir).forEach { name ->
             val source = File(context.filesDir, name)
             if (source.isFile) copyFile(source, File(journal, name), checkCancelled)
         }
@@ -213,7 +213,7 @@ internal object BackupRestoreTransaction {
         val preferences = decodePreferences(journal, stores, legacy)
         if (Store.LIBRARY in stores) {
             LibraryDatabase.verifyRollback(journal)
-            for (name in LibraryDatabase.files) {
+            for (name in LibraryDatabase.journalFiles(journal)) {
                 val saved = File(journal, name)
                 val target = File(context.filesDir, name)
                 if (saved.isFile) copyFile(saved, target) else check(!target.exists() || target.delete()) { "无法回滚用户库" }

@@ -17,15 +17,22 @@ import com.leyu.melora.playback.LyricRepository
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DownloadMetadataWriter
+import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.detectAudioExtension
 import com.leyu.melora.playback.inspectDownloadAudio
+import com.leyu.melora.playback.libraryBackup
+import com.leyu.melora.playback.readLibraryFixture
 import com.leyu.melora.playback.sameDownloadedBytes
+import com.leyu.melora.playback.withFailedLibraryWrite
+import com.leyu.melora.playback.withLibraryDatabase
 import com.leyu.melora.playback.sdk.OnlineLyric
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
@@ -391,6 +398,94 @@ class LocalTagReaderTest {
                 assertEquals(written.size.toLong(), recovered.sizeBytes)
                 assertTrue(recovered.sizeBytes != local.sizeBytes)
             }
+        }
+    }
+
+    @Test fun sqliteFailureRetriesLocalReferencesAfterIndexCommit() = withLibraryDatabase { database ->
+        runBlocking {
+            withTagWriteFixture { file, song, _ ->
+                UserLibrary.setFavorites(listOf(song.toOnlineSong()), favorite = true)
+                val original = readLibraryFixture(database).toString()
+                val patch = LocalTagPatch(title = "重试后恢复的标题")
+                patchLocalTags(file, ".mp3", patch)
+                val edited = song.copy(title = requireNotNull(patch.title), sizeBytes = file.length(),
+                    modifiedAt = file.lastModified(), tagEditId = "fixture-edit")
+                val index = File(filesRoot, "local_media.json")
+
+                val update = withFailedLibraryWrite(database) {
+                    // 首次提交在当前线程执行，移除触发器后才允许延迟重试继续。
+                    async(start = CoroutineStart.UNDISPATCHED) { LocalMediaStore.updateMetadata(song, edited) }.also {
+                        assertTrue(it.isActive)
+                        assertEquals(edited, LocalMediaStore.find(song.id))
+                        assertEquals(song.title, UserLibrary.favorites.value.single().name)
+                        assertEquals(original, readLibraryFixture(database).toString())
+                    }
+                }
+                val committedIndex = index.readBytes()
+                assertEquals(edited, withTimeout(5_000) { update.await() })
+                assertArrayEquals(committedIndex, index.readBytes())
+
+                UserLibrary.reloadAfterRestore()
+                val favorite = UserLibrary.favorites.value.single()
+                assertEquals(edited.title, favorite.name)
+                assertEquals(song.localUid(), favorite.uid)
+            }
+        }
+    }
+
+    @Test fun persistentSqliteFailureRecoversLocalReferencesOnUnchangedScan() = withLibraryDatabase { database ->
+        runBlocking {
+            withTagWriteFixture { file, song, player ->
+                withProviderSong(file, song, player) { uri, local ->
+                    val reference = local.toOnlineSong()
+                    UserLibrary.setFavorites(listOf(reference), favorite = true)
+                    val playlist = UserLibrary.createPlaylist("保留的歌单", listOf(reference))
+                    UserLibrary.markPlayed(reference)
+                    val playedAt = UserLibrary.recents.value.single().raw.getLong("playedAt")
+                    val current = readLibraryFixture(database).toString()
+                    val previous = readLibraryFixture(libraryBackup(database)).toString()
+                    val resolver = context.contentResolver
+                    fun writeCount() = requireNotNull(resolver.call(uri, "writeCount", null, null)).getInt("count")
+                    val initialWrites = writeCount()
+                    val snapshot = readLocalMetadata(context, local)
+                    val title = "重扫后恢复的标题"
+
+                    withFailedLibraryWrite(database) {
+                        LocalTagFiller.requestMetadataWrite(context, snapshot, LocalTagPatch(title = title))
+                        runBlocking { flushTagWrites(player) }
+                        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                        val notice = player.value.message.orEmpty()
+                        assertTrue(notice, notice.contains("重新扫描可更新索引"))
+                        assertLocalReferences(local)
+                        assertEquals(current, readLibraryFixture(database).toString())
+                        assertEquals(previous, readLibraryFixture(libraryBackup(database)).toString())
+                        assertEquals(title, LocalMediaStore.find(local.id)?.title)
+                        assertEquals(title, LocalTagReader.read(context, local.uri, local.mimeType, file.name)?.title)
+                        assertEquals(initialWrites + 1, writeCount())
+                    }
+
+                    val baseline = LocalMediaStore.snapshot()
+                    LocalMediaStore.commitScanned(baseline, baseline.songs)
+                    UserLibrary.reloadAfterRestore()
+                    assertLocalReferences(local.copy(title = title))
+                    assertEquals(playlist.id, UserLibrary.playlists.value.single().id)
+                    assertEquals(playedAt, UserLibrary.recents.value.single().raw.getLong("playedAt"))
+                    assertEquals(initialWrites + 1, writeCount())
+                }
+            }
+        }
+    }
+
+    private fun assertLocalReferences(song: LocalSong) {
+        val references = listOf(
+            UserLibrary.favorites.value.single(),
+            UserLibrary.playlists.value.single().songs.single(),
+            UserLibrary.recents.value.single(),
+        )
+        references.forEach { reference ->
+            assertEquals(song.localUid(), reference.uid)
+            assertEquals(song.title, reference.name)
+            assertEquals(song.uri, reference.raw.getString("localUri"))
         }
     }
 

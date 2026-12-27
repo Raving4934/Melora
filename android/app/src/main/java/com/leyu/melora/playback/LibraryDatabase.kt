@@ -2,6 +2,7 @@ package com.leyu.melora.playback
 
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteException
 import com.leyu.melora.playback.UserLibrary.RECOVERY_ID
 import com.leyu.melora.playback.UserLibrary.Snapshot
 import java.io.ByteArrayOutputStream
@@ -22,7 +23,11 @@ internal object LibraryDatabase {
 
     private const val LEGACY = "user-library.json"
     private val legacyFiles = listOf(LEGACY, "$LEGACY.bak", "$LEGACY.tmp")
-    val files = listOf(NAME, OTHER, "$NAME-journal", "$OTHER-journal") + legacyFiles
+    val files = listOf(NAME, OTHER, "$NAME-journal", "$OTHER-journal")
+
+    // 旧 APK 的恢复日志只管理 JSON，不能用它清除回装前已经提交的 SQLite 槽。
+    fun journalFiles(directory: File): List<String> =
+        if (File(directory, NAME).exists() || File(directory, OTHER).exists()) files else legacyFiles
 
     private fun open(file: File, create: Boolean = false): SQLiteDatabase {
         val flags = if (create) SQLiteDatabase.CREATE_IF_NECESSARY else SQLiteDatabase.OPEN_READWRITE
@@ -42,7 +47,9 @@ internal object LibraryDatabase {
 
     private fun SQLiteDatabase.configure() {
         rawQuery("PRAGMA main.journal_mode=DELETE", null).use {
-            check(it.moveToFirst() && it.getString(0).equals("delete", ignoreCase = true))
+            if (!it.moveToFirst() || !it.getString(0).equals("delete", ignoreCase = true)) {
+                throw IOException("用户库无法切换到回滚日志")
+            }
         }
         execSQL("PRAGMA main.synchronous=FULL")
     }
@@ -57,29 +64,48 @@ internal object LibraryDatabase {
     private fun SQLiteDatabase.requireSchema(): Int {
         val version = this.version
         check(version <= 2) { "请使用新版应用读取用户库" }
-        val tables = rawQuery(
-            "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name IN ('meta','items')", null,
-        ).use { it.moveToFirst(); it.getInt(0) }
-        if (version < 1 || tables != 2) throw SQLiteDatabaseCorruptException("用户库结构损坏")
+        // 缺列的查询只会抛普通 SQLiteException，须与暂时的 I/O 失败、新版格式区分。
+        fun columns(table: String) = rawQuery("PRAGMA main.table_info($table)", null).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(1)) }
+        }
+        val items = columns("items")
+        if (version < 1 || !columns("meta").containsAll(META_COLUMNS) ||
+            !items.containsAll(ITEM_COLUMNS) || (version == 2 && "span" !in items)
+        ) throw SQLiteDatabaseCorruptException("用户库结构损坏")
         return version
     }
 
+    private val META_COLUMNS = listOf("id", "generation", "cleared", "recovery")
+    private val ITEM_COLUMNS = listOf("id", "section", "pos", "data")
+
+    fun save(
+        file: File, prior: Snapshot?, current: Snapshot?, next: Snapshot, recovery: String?,
+        verify: Boolean = false,
+    ): File = try {
+        writeSnapshot(file, prior, current, next, recovery, verify)
+    } catch (error: SQLiteException) {
+        // 保持文件写入的异常契约，标签编辑可以仅重试索引与引用，不重复改写音频。
+        throw IOException("无法写入用户库", error)
+    }
+
     /** 两个槽轮换，始终只写上一版。刚启动时没有可信的旧槽快照，先从已验证的当前库复制基线。 */
-    fun save(file: File, prior: Snapshot?, current: Snapshot?, next: Snapshot, recovery: String?): File {
+    private fun writeSnapshot(
+        file: File, prior: Snapshot?, current: Snapshot?, next: Snapshot, recovery: String?, verify: Boolean,
+    ): File {
         val target = other(file)
         if (!file.isFile) {
             if (!target.exists()) create(target, current ?: UserLibrary.decode(JSONObject()), recovery)
-            create(file, next, recovery, (header(target)?.generation ?: 0L) + 1)
+            create(file, next, recovery, (header(target)?.generation ?: 0L) + 1, verify = verify)
             return file
         }
-        val active = checkNotNull(header(file)) { "用户库未就绪" }
+        val active = header(file) ?: throw IOException("用户库未就绪")
         val version = active.generation + 1
         // 旧库升级只在非活动槽新建，避免继承旧文件的空闲页和自动回收设置。
         if (active.schema == 1) {
-            create(target, next, recovery, version)
+            create(target, next, recovery, version, verify = true)
             return target
         }
-        if (prior != null || current == null) {
+        if (!verify && (prior != null || current == null)) {
             try {
                 if (target.isFile) open(target).use { db ->
                     if (db.requireSchema() == 1) return@use
@@ -96,7 +122,7 @@ internal object LibraryDatabase {
                 quarantine(target)
             }
         }
-        create(target, next, recovery, version, current?.let { file }, current)
+        create(target, next, recovery, version, current?.let { file }, current, verify)
         return target
     }
 
@@ -221,11 +247,11 @@ internal object LibraryDatabase {
     private const val WINDOW_CHUNK = 256 * 1024
 
     // 大字段按字节拼合后再解码，避免多字节字符在窗口边界被拆开。
-    private fun SQLiteDatabase.largeItem(id: Long, length: Int): ByteArray {
+    private fun SQLiteDatabase.largeItem(id: Long, length: Int, column: String): ByteArray {
         val result = ByteArray(length)
         var offset = 0
         while (offset < length) {
-            rawQuery("SELECT substr(data,?,$WINDOW_CHUNK) FROM items WHERE id=?", arrayOf((offset + 1).toString(), id.toString())).use {
+            rawQuery("SELECT substr($column,?,$WINDOW_CHUNK) FROM items WHERE id=?", arrayOf((offset + 1).toString(), id.toString())).use {
                 check(it.moveToFirst())
                 val bytes = it.getBlob(0)
                 check(bytes.isNotEmpty())
@@ -247,13 +273,18 @@ internal object LibraryDatabase {
         val collections = linkedMapOf<String, JSONArray>()
         val buffer = ByteArrayOutputStream()
         db.rawQuery(
-            "SELECT section,id,length(data),CASE WHEN length(data)<=$WINDOW_CHUNK THEN data END,$span FROM items ORDER BY section,pos",
+            """SELECT id, $span, length(data), CASE WHEN length(data)<=$WINDOW_CHUNK THEN data END,
+                      length(CAST(section AS BLOB)), CASE WHEN length(CAST(section AS BLOB))<=$WINDOW_CHUNK THEN section END
+               FROM items ORDER BY items.section,pos""",
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val key = cursor.getString(0)
-                val bytes = if (cursor.isNull(3)) db.largeItem(cursor.getLong(1), cursor.getInt(2)) else cursor.getBlob(3)
-                collections.getOrPut(key) { JSONArray() }.unpack(bytes, cursor.getInt(4), key == "searchHistory", buffer)
+                val id = cursor.getLong(0)
+                val key = if (cursor.isNull(5)) {
+                    db.largeItem(id, cursor.getInt(4), "CAST(section AS BLOB)").decodeToString()
+                } else cursor.getString(5)
+                val bytes = if (cursor.isNull(3)) db.largeItem(id, cursor.getInt(2), "data") else cursor.getBlob(3)
+                collections.getOrPut(key) { JSONArray() }.unpack(bytes, cursor.getInt(1), key == "searchHistory", buffer)
             }
         }
         val playlists = collections["playlists"]
@@ -268,11 +299,11 @@ internal object LibraryDatabase {
 
     private fun create(
         file: File, snapshot: Snapshot, recovery: String?, generation: Long = 0,
-        source: File? = null, previous: Snapshot? = null,
+        source: File? = null, previous: Snapshot? = null, verify: Boolean = false,
     ) {
         val temp = File(file.path + ".tmp")
         if (temp.isFile) SQLiteDatabase.deleteDatabase(temp)
-        check(!temp.exists()) { "无法暂存用户库" }
+        if (temp.exists()) throw IOException("无法暂存用户库")
         try {
             if (source != null) java.nio.file.Files.copy(source.toPath(), temp.toPath())
             open(temp, create = true).use { db ->
@@ -284,6 +315,7 @@ internal object LibraryDatabase {
                     db.store(previous, snapshot, recovery, generation)
                 }
             }
+            if (verify && readable(temp) == null) throw IOException("迁移后的用户库无法读取")
             replaceFile(temp, file, requireAtomicMove = true)
         } finally {
             if (temp.isFile) SQLiteDatabase.deleteDatabase(temp)
@@ -319,8 +351,11 @@ internal object LibraryDatabase {
     fun verifyRollback(directory: File) {
         val primary = File(directory, NAME)
         val backup = other(primary)
-        if (primary.exists() || backup.exists()) {
-            check(readable(primary) != null || readable(backup) != null) { "恢复日志中的用户库损坏" }
+        if (!primary.exists() && !backup.exists()) return
+        val first = header(primary)
+        val second = header(backup)
+        check((first != null && readable(primary) != null) || (second != null && readable(backup) != null)) {
+            "恢复日志中的用户库损坏"
         }
     }
 
@@ -369,36 +404,106 @@ internal object LibraryDatabase {
 
     data class Loaded(val file: File, val snapshot: Snapshot, val recovery: String?)
 
+    // 只在迁移时留一个旧版可读的快照。旧版重新序列化时会去掉标记，平时仅读文件头。
+    private const val CHECKPOINT = "{\"_meloraRollback\":1,"
+
+    private fun File.isCheckpoint(): Boolean = isFile && inputStream().use { input ->
+        val prefix = ByteArray(CHECKPOINT.length)
+        input.read(prefix) == prefix.size && prefix.decodeToString() == CHECKPOINT
+    }
+
+    private fun readBaseline(file: File): Snapshot? {
+        if (!file.isFile) return null
+        return try {
+            val data = file.inputStream().buffered().use { input ->
+                GZIPInputStream(input).reader().use { it.readText() }
+            }
+            JSONObject(data).takeIf { it.hasReadableLibraryCollections() }?.let(UserLibrary::decode)
+        } catch (_: JSONException) {
+            null
+        } catch (_: java.util.zip.ZipException) {
+            null
+        } catch (_: java.io.EOFException) {
+            null
+        }
+    }
+
+    private fun writeCheckpoint(primary: File, baseline: File, snapshot: Snapshot, recovery: String?) {
+        val bytes = UserLibrary.buildRoot(snapshot).put(RECOVERY_ID, recovery).toString().toByteArray()
+        val compressed = ByteArrayOutputStream()
+        GZIPOutputStream(compressed).use { it.write(bytes) }
+        writeFileAtomically(baseline, requireAtomicMove = true) { compressed.writeTo(it) }
+        writeFileAtomically(primary, requireAtomicMove = true) {
+            it.write(CHECKPOINT.toByteArray())
+            it.write(bytes, 1, bytes.size - 1)
+        }
+    }
+
+    private fun reconcile(old: List<File>, loaded: Loaded, migrating: Boolean = false): Loaded {
+        val (primary, backup, temporary) = old
+        val baseline = File(primary.parentFile, "user-library.rollback.gz")
+        var committed = loaded
+        try {
+            if (!migrating && (primary.isCheckpoint() || !primary.isFile && !backup.isFile)) return loaded
+            val checkpoint = if (migrating) loaded.snapshot else {
+                val healthy = legacy(primary)?.takeIf { it.hasReadableLibraryCollections() }
+                val root = healthy ?: legacy(backup)?.takeIf { it.hasReadableLibraryCollections() } ?: return loaded
+                if (healthy == null) preserve(primary)
+                val returned = UserLibrary.decode(root)
+                val merged = RecordSyncMerge.mergeRollback(readBaseline(baseline), loaded.snapshot, returned)
+                if (!RecordSyncMerge.contentEquals(UserLibrary.buildRoot(loaded.snapshot), UserLibrary.buildRoot(merged))) {
+                    val file = save(loaded.file, null, loaded.snapshot, merged, loaded.recovery, verify = true)
+                    committed = Loaded(file, merged, loaded.recovery)
+                }
+                // 保留旧版最后一次看见的内容作下次比较基线，避免中断重试把新版独有项当成删除。
+                returned
+            }
+            writeCheckpoint(primary, baseline, checkpoint, loaded.recovery)
+            backup.delete()
+            temporary.delete()
+        } catch (failure: IOException) {
+            // 写入未完成时保留旧版源文件，下次启动重试，不阻塞已加载的用户库。
+            android.util.Log.w("LibraryDatabase", "旧版用户库暂未完成迁移，将在下次启动重试", failure)
+        }
+        return committed
+    }
+
     fun load(slot: File): Loaded {
         val old = legacyFiles.map { File(slot.parentFile, it) }
         val first = File(slot.parentFile, NAME)
         val second = other(first)
-        val migrating = !first.exists() && (old[0].isFile || old[1].isFile)
         val a = header(first)?.generation
-        val b = if (migrating) null else header(second)?.generation
+        val b = header(second)?.generation
+        // 代数 0 可能是迁移中断时刚发布的备槽。更高代数的单槽仍是有效用户库。
+        val hasLegacy = old[0].isFile || old[1].isFile
+        val interrupted = !first.exists() && b == 0L && hasLegacy
         // 仅剩一份时以它为回退点，并记录恢复标识，避免离线期间向远端传播误删。
-        val file = if (!migrating && a != null && (b == null || b > a)) second else first
+        val file = if (a != null && (b == null || b > a)) second else first
         val backup = other(file)
         if (a != null && b != null) {
             readable(file)?.let { current ->
-                old.forEach { it.delete() }
-                return Loaded(file, UserLibrary.decode(current), current.opt(RECOVERY_ID) as? String)
+                return reconcile(old, Loaded(file, UserLibrary.decode(current), current.opt(RECOVERY_ID) as? String))
             }
         }
+        val saved = if (interrupted) null else readable(backup)
+        val migrating = saved == null && hasLegacy
         val primary = if (migrating) legacy(old[0]) else null
-        val previous = if (migrating) legacy(old[1]) else readable(backup)
+        val previous = if (migrating) legacy(old[1]) else saved
         val healthy = primary?.takeIf { it.hasReadableLibraryCollections() }
         val fallback = previous?.takeIf { it.hasReadableLibraryCollections() }
         val root = healthy ?: fallback ?: primary ?: previous ?: JSONObject()
-        val recovery = if (healthy == null) UUID.randomUUID().toString() else healthy.opt(RECOVERY_ID) as? String
+        val recovering = healthy == null || first.exists() || (second.exists() && !interrupted)
+        val recovery = if (recovering) UUID.randomUUID().toString() else healthy.opt(RECOVERY_ID) as? String
         if (migrating && healthy == null && fallback == null) repairLegacy(root)
         val snapshot = UserLibrary.decode(root)
-        // 先发布备份，再原子发布主库。此间中断仍以尚未清理的旧文件为准。
+        // 两个槽都不可用时也能从回装快照恢复。先保留损坏文件，再发布备份和主库。
         try {
             if (migrating) {
                 if (healthy == null) preserve(old[0])
                 if (fallback == null) preserve(old[1])
-                create(backup, fallback?.let(UserLibrary::decode) ?: snapshot, recovery)
+                quarantine(file)
+                if (!interrupted) quarantine(backup)
+                create(backup, fallback?.let(UserLibrary::decode) ?: snapshot, recovery, verify = true)
             } else {
                 quarantine(file)
                 if (fallback == null) {
@@ -406,13 +511,12 @@ internal object LibraryDatabase {
                     create(backup, snapshot, recovery)
                 }
             }
-            create(file, snapshot, recovery, maxOf(a ?: 0, b ?: 0) + 1)
+            create(file, snapshot, recovery, maxOf(a ?: 0, b ?: 0) + 1, verify = migrating)
         } catch (failure: Exception) {
             // 满盘时仍能展示健康快照，未成功创建主库前不清除迁移来源。
             if (fallback == null && primary == null) throw failure
             return Loaded(file, snapshot, recovery)
         }
-        old.forEach { it.delete() }
-        return Loaded(file, snapshot, recovery)
+        return reconcile(old, Loaded(file, snapshot, recovery), migrating)
     }
 }

@@ -32,6 +32,59 @@ internal object RecordSyncMerge {
         "favoriteArtists", "recentContainers", "playlists",
     )
 
+    /** 同一设备回装旧版后的增量。保留本地文件和搜索记录，不经过跨设备投影。 */
+    fun mergeRollback(
+        base: UserLibrary.Snapshot?,
+        current: UserLibrary.Snapshot,
+        returned: UserLibrary.Snapshot,
+    ): UserLibrary.Snapshot {
+        val before = base?.let { UserLibrary.buildRoot(it) } ?: JSONObject()
+        val ours = UserLibrary.buildRoot(current)
+        val theirs = UserLibrary.buildRoot(returned)
+        val cleared = maxOf(current.historyClearedAt, returned.historyClearedAt)
+        if (cleared > 0L) ours.put(HISTORY_CLEARED_AT, cleared)
+        for (field in libraryFields) {
+            val history = historyFields[field]
+            fun entries(root: JSONObject) = root.entries(field).filter {
+                history == null || cleared == 0L || history.time(it) > cleared
+            }
+            val old = entries(before)
+            val left = entries(ours)
+            val right = entries(theirs)
+            val rows = when {
+                rowsEqual(old, right) || rowsEqual(left, right) -> left
+                rowsEqual(old, left) -> right
+                else -> mergeRows(old, left, right, identify = {
+                    if (field == "favorites" || field == "recents") OnlineSong(it).audioUid else rowKey(field, it)
+                }) { _, initial, local, legacy ->
+                    when {
+                        // 一边删除、另一边修改时保留修改。双方改名冲突时保留当前库名称。
+                        local == null -> legacy
+                        legacy == null -> local
+                        field == "playlists" -> mergePlaylist(initial, local, legacy, MergeChoices { true }) {
+                            OnlineSong(it).audioUid
+                        }
+                        history != null -> newer(local, legacy, history.timestamp)
+                        base == null -> legacy
+                        else -> local
+                    }
+                }
+            }
+            val ordered = if (history == null || rows === left) rows else
+                rows.sortedByDescending(history::time).retainHistory(history.limit) { it.optString("source") }
+            ours.put(field, JSONArray(ordered))
+        }
+        val keywords = returned.searchHistory
+        if (keywords != base?.searchHistory) {
+            val previous = base?.searchHistory.orEmpty()
+            val added = keywords.filterNot { it in previous }
+            val retained = current.searchHistory.filter { it !in previous || it in keywords }
+            ours.put("searchHistory", JSONArray(if (current.searchHistory == previous) keywords
+                else (added + retained).distinct().take(12)))
+        }
+        return UserLibrary.decode(ours)
+    }
+
     /** 从现有用户库格式提取可跨设备使用的记录。 */
     fun project(library: JSONObject, books: JSONArray, preserveWireKeys: Boolean = false): JSONObject {
         val shared = JSONObject()
@@ -233,7 +286,10 @@ internal object RecordSyncMerge {
         }
     }
 
-    private fun mergePlaylist(original: JSONObject?, left: JSONObject, right: JSONObject, choices: MergeChoices): JSONObject {
+    private fun mergePlaylist(
+        original: JSONObject?, left: JSONObject, right: JSONObject, choices: MergeChoices,
+        songKey: (JSONObject) -> String = { rowKey(PLAYLIST_SONGS, it) },
+    ): JSONObject {
         val id = right.getString("id")
         val title = original?.getString("name") ?: left.getString("name")
         val source = choices.field(
@@ -270,7 +326,7 @@ internal object RecordSyncMerge {
         }
         val originalSongs = original?.entries(PLAYLIST_SONGS).orEmpty()
         val songs = mergeRows(
-            originalSongs, leftSongs, rightSongs, identify = { rowKey(PLAYLIST_SONGS, it) },
+            originalSongs, leftSongs, rightSongs, identify = songKey,
         ) { uid, before, ours, theirs ->
             // 同步协议按平台编号定位，歌曲和章节不能按普通元数据变化静默覆盖。
             val localAudio = OnlineSong.from(ours ?: before)?.audioUid
@@ -285,9 +341,9 @@ internal object RecordSyncMerge {
         val retained = (leftSongs + rightSongs).filter { rowKey(PLAYLIST_SONGS, it) in added }
         val ordered = mergePlaylistOrder(
             id, title, originalSongs, leftSongs, rightSongs,
-            (songs + retained).distinctBy { rowKey(PLAYLIST_SONGS, it) }
+            (songs + retained).distinctBy(songKey)
                 .filterNot { rowKey(PLAYLIST_SONGS, it) in excluded },
-            choices,
+            choices, songKey,
         )
         return JSONObject()
             .put("id", id)
@@ -315,9 +371,10 @@ internal object RecordSyncMerge {
         right: List<JSONObject>,
         merged: List<JSONObject>,
         choices: MergeChoices,
+        songKey: (JSONObject) -> String,
     ): List<JSONObject> {
-        fun ids(rows: List<JSONObject>) = rows.map { rowKey(PLAYLIST_SONGS, it) }
-        val rows = merged.associateBy { rowKey(PLAYLIST_SONGS, it) }
+        fun ids(rows: List<JSONObject>) = rows.map(songKey).distinct()
+        val rows = merged.associateBy(songKey)
         val ours = ids(left).filter(rows::containsKey)
         val theirs = ids(right).filter(rows::containsKey)
         val shared = ours intersect theirs.toSet()

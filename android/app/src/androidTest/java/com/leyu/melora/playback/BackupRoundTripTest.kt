@@ -1477,8 +1477,25 @@ class BackupRoundTripTest {
             UserLibrary.reloadAfterRestore()
             assertEquals("before upgrade", UserLibrary.favorites.value.single().name)
             assertTrue(physicalLibraryFile(File(context.filesDir, LibraryDatabase.NAME)).isFile)
-            assertFalse(File(context.filesDir, "user-library.json").exists())
+            assertTrue(JSONObject(File(context.filesDir, "user-library.json").readText()).hasReadableLibraryCollections())
         }
+    }
+
+    @Test fun replayingLegacyJournalAfterDowngradeKeepsSqliteOnlyEdits() {
+        val legacy = File(context.filesDir, "user-library.json")
+        val original = library("original")
+        legacy.writeText(original.toString())
+        UserLibrary.reloadAfterRestore()
+        UserLibrary.addSearchKeyword("sqlite only")
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
+        val journal = File(context.filesDir, "backup-restore")
+        LibraryDatabase.files.forEach { File(journal, it).delete() }
+        File(journal, legacy.name).writeText(library("legacy edit").toString())
+        legacy.writeText(library("uncommitted").toString())
+        BackupRestoreTransaction.recover(context)
+        UserLibrary.reloadAfterRestore()
+        assertEquals("legacy edit", UserLibrary.favorites.value.single().name)
+        assertEquals(listOf("sqlite only"), UserLibrary.searchHistory.value)
     }
 
     @Test

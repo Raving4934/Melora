@@ -96,7 +96,7 @@ internal fun <T> withFailedLibraryWrite(file: File, table: String = "meta", bloc
 
 internal fun assertLibraryWriteFailed(action: () -> Unit) {
     val failure = runCatching(action).exceptionOrNull()
-    if ((failure !is SQLiteException && failure !is IOException) ||
+    if (failure !is IOException || failure.cause !is SQLiteException ||
         generateSequence(failure, Throwable::cause).none { WRITE_FAILURE in it.message.orEmpty() }
     ) {
         throw AssertionError("预期事务因写入触发器中断", failure)

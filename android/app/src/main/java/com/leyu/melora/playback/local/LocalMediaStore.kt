@@ -215,7 +215,7 @@ object LocalMediaStore {
             val deleted = it.filterNot { song -> song.id in remainingIds || song.uri in remainingUris }
             DeletedLocalFiles(deleted.mapTo(hashSetOf(), LocalMediaReference::id), deleted.mapTo(hashSetOf(), LocalMediaReference::uri))
         }
-        commitLocked(merged, confirmed)
+        commitLocked(merged, confirmed, rescan = true)
         appContext?.let { pruneLocalFillFiles(it, index.songs) }
     }
 
@@ -364,7 +364,7 @@ object LocalMediaStore {
         commitLocked(transform(index.songs))
     }
 
-    private fun commitLocked(updated: List<LocalSong>, deleted: DeletedLocalFiles? = null) {
+    private fun commitLocked(updated: List<LocalSong>, deleted: DeletedLocalFiles? = null, rescan: Boolean = false) {
         val previous = index
         val prepared = updated.takeUnless { it == previous.songs }?.let(::prepareIndex)?.takeUnless { it.songs == previous.songs }
         if (prepared != null) {
@@ -372,7 +372,8 @@ object LocalMediaStore {
             durableBeforeEnrichment = null
             index = prepared
         }
-        if (prepared != null || deleted != null) UserLibrary.refreshLocalSongs(index.byId, previous.byId, deleted)
+        // 上次标签编辑可能已写入索引但未能更新用户库，重扫时仍须核对引用。
+        if (prepared != null || deleted != null || rescan) UserLibrary.refreshLocalSongs(index.byId, previous.byId, deleted)
     }
 
     /** 旧版本重复ID按原顺序合并，修复时不删除媒体文件。 */

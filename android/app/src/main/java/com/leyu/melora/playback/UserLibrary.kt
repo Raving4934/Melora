@@ -306,7 +306,7 @@ object UserLibrary {
         return snapshot
     }
 
-    private fun buildRoot(snapshot: Snapshot = Snapshot(), fields: Set<String>? = null): JSONObject {
+    internal fun buildRoot(snapshot: Snapshot = Snapshot(), fields: Set<String>? = null): JSONObject {
         val root = JSONObject()
         fun include(key: String, value: () -> Any) {
             if (fields == null || key in fields) root.put(key, value())
@@ -667,7 +667,7 @@ internal fun UserLibrary.RecentContainer.toJson(): JSONObject = JSONObject()
     .put("kind", kind).put("id", id).put("name", name).put("img", img.orEmpty()).put("source", source)
     .put("queueId", queueId).put("updatedAt", updatedAt).put("artist", artist).put("albumId", albumId)
 
-private fun <T> List<T>.retainHistory(limit: Int, source: (T) -> String): List<T> {
+internal fun <T> List<T>.retainHistory(limit: Int, source: (T) -> String): List<T> {
     var localLeft = limit
     var sharedLeft = limit
     return filter { if (source(it) == LocalSong.SOURCE) localLeft-- > 0 else sharedLeft-- > 0 }

@@ -35,7 +35,7 @@ class UserLibraryRecoveryTest {
             assertTrue(UserLibrary.playlists.value.all { it.songs.single().uid == "local_42" && it.importSource == null })
             assertEquals(89L, readLibraryFixture(file).getLong("historyClearedAt"))
             assertEquals("stale", favoriteIn(libraryBackup(file)))
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
             UserLibrary.reloadAfterRestore()
             assertEquals("local_42", UserLibrary.favorites.value.single().uid)
         }
@@ -56,7 +56,7 @@ class UserLibraryRecoveryTest {
                 assertLibraryContains("recovered")
                 val recovery = UserLibrary.recoveryId
                 assertNotNull(recovery)
-                assertLegacyRemoved(file)
+                assertRollbackCheckpoint(file)
                 UserLibrary.addSearchKeyword("first save after recovery")
                 assertEquals("recovered", favoriteIn(libraryBackup(file)))
                 assertEquals("existing search", readLibraryFixture(libraryBackup(file)).getJSONArray("searchHistory").getString(0))
@@ -76,7 +76,7 @@ class UserLibraryRecoveryTest {
             assertEquals(listOf("existing search"), UserLibrary.searchHistory.value)
             assertTrue(UserLibrary.recents.value.isEmpty())
             assertNotNull(UserLibrary.recoveryId)
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
             UserLibrary.reloadAfterRestore()
             assertLibraryContains("salvaged")
         }
@@ -116,7 +116,7 @@ class UserLibraryRecoveryTest {
             UserLibrary.reloadAfterRestore()
 
             assertLibraryContains("committed")
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
             UserLibrary.addSearchKeyword("after restart")
             UserLibrary.reloadAfterRestore()
             assertLibraryContains("committed")
@@ -134,8 +134,100 @@ class UserLibraryRecoveryTest {
             UserLibrary.reloadAfterRestore()
 
             assertLibraryContains("new edit")
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
             assertEquals("legacy", favoriteIn(libraryBackup(file)))
+        }
+    }
+
+    @Test fun rollbackReconcilesIndependentEditsWithoutResurrectingRemovedFavorites() {
+        val original = library("original")
+        withLegacyLibrary(original.toString(), null) { file ->
+            UserLibrary.reloadAfterRestore()
+            val checkpoint = legacyFile(file).readBytes()
+            val updated = library("sqlite")
+            updated.getJSONArray("playlists").getJSONObject(0).put("name", "新版改名")
+            UserLibrary.replaceFromBackup(updated.toString())
+            UserLibrary.addSearchKeyword("new search")
+            assertArrayEquals(checkpoint, legacyFile(file).readBytes())
+
+            val returned = library("original")
+            val addition = JSONObject().put("source", "local").put("songmid", "42").put("name", "旧版新增")
+            returned.getJSONArray("favorites").put(addition)
+            returned.getJSONArray("playlists").getJSONObject(0).getJSONArray("songs").put(addition)
+            returned.put("searchHistory", JSONArray().put("old search").put("existing search"))
+            writeTextAtomically(legacyFile(file), returned.toString(), keepBackup = true)
+            repeat(2) {
+                UserLibrary.reloadAfterRestore()
+                assertEquals(setOf("kg_sqlite", "local_42"), UserLibrary.favoriteUids.value)
+                val playlist = UserLibrary.playlists.value.single()
+                assertEquals("新版改名", playlist.name)
+                assertEquals(setOf("kg_sqlite", "local_42"), playlist.songs.map { it.uid }.toSet())
+                assertEquals(listOf("old search", "new search", "existing search"), UserLibrary.searchHistory.value)
+                assertRollbackCheckpoint(file)
+            }
+        }
+    }
+
+    @Test fun checkpointCannotReplaceANewerSurvivingDatabase() {
+        withLegacyLibrary(library("old").toString(), null) { file ->
+            UserLibrary.reloadAfterRestore()
+            UserLibrary.replaceFromBackup(library("sqlite").toString())
+            assertEquals(libraryBackup(file), physicalLibraryFile(file))
+            assertTrue(file.delete())
+            repeat(2) {
+                UserLibrary.reloadAfterRestore()
+                assertLibraryContains("sqlite")
+                assertNotNull(UserLibrary.recoveryId)
+            }
+        }
+    }
+
+    @Test fun checkpointIsUsableAfterBothSlotsAreLost() {
+        withLegacyLibrary(library("old").toString(), null) { file ->
+            UserLibrary.reloadAfterRestore()
+            file.writeText("broken")
+            libraryBackup(file).writeText("broken")
+            repeat(2) {
+                UserLibrary.reloadAfterRestore()
+                assertLibraryContains("old")
+                assertNotNull(UserLibrary.recoveryId)
+            }
+        }
+    }
+
+    @Test fun rollbackKeepsDifferentChaptersWithTheSameProviderIdAndHonorsHistoryClear() {
+        fun chapter(album: String, time: Long) = JSONObject().put("source", "wy")
+            .put("songmid", "1").put("albumId", album).put("playedAt", time).put("isBookChapter", true)
+        fun listWith(song: JSONObject) = JSONObject().put("playlists", JSONArray().put(
+            JSONObject().put("id", "book").put("name", "节目").put("songs", JSONArray().put(song))
+        )).put("recents", JSONArray().put(song))
+        withLegacyLibrary("{}", null) { file ->
+            UserLibrary.reloadAfterRestore()
+            UserLibrary.replaceFromBackup(listWith(chapter("101", 40)).toString())
+            legacyFile(file).writeText(listWith(chapter("202", 80)).put("historyClearedAt", 50).toString())
+            repeat(2) {
+                UserLibrary.reloadAfterRestore()
+                assertEquals(setOf("101", "202"), UserLibrary.playlists.value.single().songs.map { it.albumId }.toSet())
+                assertEquals("202", UserLibrary.recents.value.single().albumId)
+            }
+        }
+    }
+
+    @Test fun failedRollbackImportLeavesOldEditsForRetry() {
+        withLegacyLibrary(library("before").toString(), null) { file ->
+            UserLibrary.reloadAfterRestore()
+            UserLibrary.addSearchKeyword("kept")
+            val returned = library("after").toString()
+            legacyFile(file).writeText(returned)
+            withFailedLibraryWrite(file) {
+                UserLibrary.reloadAfterRestore()
+                assertLibraryContains("before")
+                assertEquals(returned, legacyFile(file).readText())
+            }
+            UserLibrary.reloadAfterRestore()
+            assertLibraryContains("after")
+            assertEquals(listOf("kept", "existing search"), UserLibrary.searchHistory.value)
+            assertRollbackCheckpoint(file)
         }
     }
 
@@ -146,7 +238,7 @@ class UserLibraryRecoveryTest {
             assertTrue(UserLibrary.favorites.value.isEmpty())
             assertTrue(UserLibrary.playlists.value.isEmpty())
             assertTrue(UserLibrary.recents.value.isEmpty())
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
             UserLibrary.addSearchKeyword("first search")
             UserLibrary.reloadAfterRestore()
             assertEquals(listOf("first search"), UserLibrary.searchHistory.value)
@@ -169,7 +261,7 @@ class UserLibraryRecoveryTest {
             assertEquals(listOf("second play", "first play"), UserLibrary.recents.value.map { it.name })
             assertEquals(listOf(22L, 21L), UserLibrary.recents.value.map { it.raw.getLong("playedAt") })
             assertTrue(UserLibrary.recents.value.first().raw.getString("extra") == extra)
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
         }
     }
 
@@ -346,6 +438,22 @@ class UserLibraryRecoveryTest {
         }
     }
 
+    @Test fun legacyPlaylistWithLongIdRemainsReadableOnBothSidesOfMigration() {
+        val id = "歌单".repeat(524_288)
+        val original = library("large")
+        original.getJSONArray("playlists").getJSONObject(0).put("id", id)
+        withLegacyLibrary(original.toString(), null) { file ->
+            repeat(2) {
+                UserLibrary.reloadAfterRestore()
+                assertLibraryContains("large")
+                assertTrue(UserLibrary.playlists.value.single().id == id)
+                val saved = JSONObject(legacyFile(file).readText())
+                assertTrue(saved.getJSONArray("playlists").getJSONObject(0).getString("id") == id)
+                assertTrue(physicalLibraryFile(file).isFile)
+            }
+        }
+    }
+
     @Test fun interruptedMigrationPreservesBothLegacyFilesAndRetriesWithoutDataLoss() {
         val saved = library("legacy primary").toString(2)
         val backup = library("legacy backup").toString(2)
@@ -363,7 +471,7 @@ class UserLibraryRecoveryTest {
             UserLibrary.reloadAfterRestore()
 
             assertLibraryContains("legacy primary")
-            assertLegacyRemoved(file)
+            assertRollbackCheckpoint(file)
             assertEquals("legacy backup", favoriteIn(libraryBackup(file)))
         }
     }
@@ -600,8 +708,11 @@ class UserLibraryRecoveryTest {
 
     private fun legacyFile(file: File, suffix: String = "") = File(file.parentFile, "user-library.json" + suffix)
 
-    private fun assertLegacyRemoved(file: File) {
-        for (suffix in listOf("", ".bak", ".tmp")) assertFalse(legacyFile(file, suffix).exists())
+    private fun assertRollbackCheckpoint(file: File) {
+        val root = JSONObject(legacyFile(file).readText())
+        assertTrue(root.hasReadableLibraryCollections())
+        assertEquals(1, root.getInt("_meloraRollback"))
+        for (suffix in listOf(".bak", ".tmp")) assertFalse(legacyFile(file, suffix).exists())
     }
 
     private fun withLegacyLibrary(primary: String?, backup: String?, test: (File) -> Unit) = withLibraryDatabase { file ->
