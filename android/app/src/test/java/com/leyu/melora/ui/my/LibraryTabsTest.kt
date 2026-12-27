@@ -5,6 +5,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.common.bookAlbumSubtitle
 import com.leyu.melora.playback.BookResumePoint
+import com.leyu.melora.playback.RecentCategory
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -130,12 +131,19 @@ class LibraryTabsTest {
 
     @Test
     fun recentAllCountIncludesBookContainersAsWellAsOtherCategories() {
-        // 截图场景：16首单曲 + 13个歌单/专辑容器 + 1本听书，不能仍显示29。
-        assertEquals(listOf(30, 16, 13, 1, 0), recentTabCounts(16, 13, 1, 0))
-        assertEquals(listOf(1, 0, 0, 1, 0), recentTabCounts(0, 0, 1, 0))
-        assertEquals(listOf(0, 0, 0, 0, 0), recentTabCounts(0, 0, 0, 0))
-        val counts = recentTabCounts(83, 21, 7, 17)
-        assertEquals(counts.drop(1).sum(), counts.first())
+        val songs = List(16) { id -> OnlineSong(JSONObject().put("source", "kw").put("songmid", id)) }
+        val collections = List(13) { id ->
+            UserLibrary.RecentContainer("playlist", "p$id", "歌单", null, "kw", "p$id", 1L)
+        }
+        val book = UserLibrary.RecentContainer("book", "book", "听书", null, "kw", "book", 2L)
+        fun counts(songs: List<OnlineSong>, containers: List<UserLibrary.RecentContainer>): List<Int> {
+            val categories = recentPlaybackCategories(recentPlaybackEntries(songs, containers))
+            return RecentCategory.entries.map { categories[it].orEmpty().size }
+        }
+        // 16 首单曲、13 个歌单/专辑和 1 本听书，总数应为 30。
+        assertEquals(listOf(30, 16, 13, 1, 0), counts(songs, collections + book))
+        assertEquals(listOf(1, 0, 0, 1, 0), counts(emptyList(), listOf(book)))
+        assertEquals(List(5) { 0 }, counts(emptyList(), emptyList()))
     }
 
     @Test
@@ -149,7 +157,8 @@ class LibraryTabsTest {
             UserLibrary.RecentContainer("playlist", "1", "歌单", null, "kw", "p", 1L),
             UserLibrary.RecentContainer("book", "2", "听书", null, "kw", "b", 2L),
         )
-        assertEquals(recentTabCounts(2, 1, 1, 3).first(), recentEntryCount(songs, containers))
+        val categories = recentPlaybackCategories(recentPlaybackEntries(songs, containers))
+        assertEquals(categories.getValue(RecentCategory.ALL).size, recentEntryCount(songs, containers))
         assertEquals(0, recentEntryCount(emptyList(), emptyList()))
         assertEquals(2, recentEntryCount(emptyList(), containers))
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -21,9 +22,11 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.SingletonImageLoader
@@ -34,6 +37,9 @@ import com.leyu.melora.playback.Id3Writer
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.readLibraryFixture
+import com.leyu.melora.playback.toJson
+import com.leyu.melora.playback.withLibraryDatabase
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.CoverLoader
@@ -45,6 +51,7 @@ import com.leyu.melora.ui.common.CoverImageCacheInstrumentedTest.ImageServer
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
+import com.leyu.melora.ui.withDialogViewport
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
@@ -55,6 +62,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -689,6 +697,100 @@ class LibraryPresentationTest {
         compose.awaitStable(title)
         assertEquals("分类不能额外缩进", playlistRow.left, title.fetchSemanticsNode().boundsInRoot.left, 1f)
         compose.onNodeWithText("播放全部").assertDoesNotExist()
+    }
+
+    @Test fun recentCategoryClearRequiresConfirmationAndRestoresItsScope() = withLibraryDatabase { file ->
+        seedRecentHistory()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { StoredRecents() }
+        compose.awaitStable("recent-tab-list")
+        val clear = compose.onNodeWithText("清空")
+        val title = inDialog("清空「单曲」播放记录？")
+
+        compose.onNodeWithText("单曲 1").performClick()
+        clear.assertIsEnabled().performClick()
+        compose.awaitStable(title)
+        title.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        inDialog("取消").assertHasClickAction().performClick()
+        waitForHistoryDialogToClose()
+        assertEquals(2, readLibraryFixture(file).getJSONArray("recents").length())
+
+        clear.performClick()
+        compose.awaitStable(title)
+        Espresso.pressBack()
+        waitForHistoryDialogToClose()
+        assertEquals(2, readLibraryFixture(file).getJSONArray("recents").length())
+
+        clear.performClick()
+        compose.awaitStable(title)
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable(title)
+        inDialog("确认清空").assertHasClickAction().performClick()
+        waitForHistoryDialogToClose()
+        compose.waitUntil(5_000) { UserLibrary.recents.value.size == 1 }
+        compose.onNodeWithText("单曲").assertIsSelected()
+        clear.assertIsNotEnabled()
+        compose.onNodeWithText("全部 3").assertExists()
+        val stored = readLibraryFixture(file)
+        assertEquals(chapter.songmid, stored.getJSONArray("recents").getJSONObject(0).getString("songmid"))
+        assertEquals(2, stored.getJSONArray("recentContainers").length())
+    }
+
+    @Test fun recentClearAllIsReachableInShortInkWindowWithLargeText() = withLibraryDatabase { file ->
+        seedRecentHistory()
+        val originalEInk = MeloraSettings.eInkMode.value
+        val originalAppearance = MeloraAppearance.mode
+        try {
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            compose.setContent { StoredRecents(fontScale = 2f) }
+            compose.waitUntil(5_000) { MeloraAppearance.isEInk }
+            compose.awaitStable("recent-tab-list")
+            compose.onNodeWithText("清空").assertIsEnabled().performClick()
+            val title = inDialog("清空全部播放记录？")
+            compose.awaitStable(title)
+
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                title.performScrollTo().assertIsDisplayed()
+                inDialog("将移除单曲、歌单专辑、听书和节目的播放记录。").performScrollTo().assertIsDisplayed()
+                inDialog("取消").performScrollTo().assertIsDisplayed().assertIsEnabled()
+                inDialog("确认清空").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+                waitForHistoryDialogToClose()
+            }
+            compose.waitUntil(5_000) { UserLibrary.recents.value.isEmpty() && UserLibrary.recentContainers.value.isEmpty() }
+            compose.onNodeWithText("清空").assertIsNotEnabled()
+            val stored = readLibraryFixture(file)
+            assertEquals(0, stored.optJSONArray("recents")?.length() ?: 0)
+            assertEquals(0, stored.optJSONArray("recentContainers")?.length() ?: 0)
+            assertTrue(stored.optLong("historyClearedAt") > 0)
+        } finally {
+            compose.runOnIdle {
+                MeloraSettings.eInkMode.value = originalEInk
+                MeloraAppearance.mode = originalAppearance
+            }
+        }
+    }
+
+    private fun seedRecentHistory() {
+        UserLibrary.replaceFromBackup(
+            JSONObject()
+                .put("recents", JSONArray(listOf(song.raw, chapter.raw)))
+                .put("recentContainers", JSONArray(listOf(playlist.toJson(), book.toJson())))
+                .toString(),
+        )
+    }
+
+    @Composable private fun StoredRecents(fontScale: Float = 1f) {
+        val songs = UserLibrary.recents.collectAsState().value
+        val containers = UserLibrary.recentContainers.collectAsState().value
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            MeloraTheme { SongListStateProvider { RecentsPage(songs, containers, {}, {}, {}, {}) } }
+        }
+    }
+
+    private fun inDialog(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(isDialog()))
+
+    private fun waitForHistoryDialogToClose() {
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
     }
 
     @Test fun recentBookShowsSavedCreatorAndAlbumProgressInAllAndBookTabs() {

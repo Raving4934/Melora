@@ -26,6 +26,15 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+internal enum class RecentCategory {
+    ALL, SONGS, COLLECTIONS, BOOKS, PROGRAMS;
+
+    companion object {
+        fun of(song: OnlineSong) = if (song.isBookChapter) PROGRAMS else SONGS
+        fun of(container: UserLibrary.RecentContainer) = if (container.kind == "book") BOOKS else COLLECTIONS
+    }
+}
+
 /** 用户库（收藏 / 最近播放 / 自建歌单）：所有状态变更与数据库提交共用同一临界区。 */
 object UserLibrary {
     data class UserPlaylist(
@@ -421,15 +430,25 @@ object UserLibrary {
         })
     }
 
-    fun clearRecents() = mutate {
-        historyClearedAt = maxOf(
-            historyClearedAt,
-            System.currentTimeMillis(),
-            recents.maxOfOrNull { it.raw.optLong("playedAt") } ?: 0L,
-            recentContainers.maxOfOrNull { it.updatedAt } ?: 0L,
-        ).coerceAtMost(MAX_LIBRARY_TIMESTAMP)
-        recents = emptyList()
-        recentContainers = emptyList()
+    internal fun clearRecents(category: RecentCategory = RecentCategory.ALL) = mutate(shouldPersist = { it }) {
+        // 分类清空只同步已知条目的删除。全局时间会连带过滤其它分类。
+        val count = recents.size + recentContainers.size
+        when (category) {
+            RecentCategory.SONGS, RecentCategory.PROGRAMS -> recents = recents.filterNot { RecentCategory.of(it) == category }
+            RecentCategory.COLLECTIONS, RecentCategory.BOOKS ->
+                recentContainers = recentContainers.filterNot { RecentCategory.of(it) == category }
+            RecentCategory.ALL -> {
+                historyClearedAt = maxOf(
+                    historyClearedAt,
+                    System.currentTimeMillis(),
+                    recents.maxOfOrNull { it.raw.optLong("playedAt") } ?: 0L,
+                    recentContainers.maxOfOrNull { it.updatedAt } ?: 0L,
+                ).coerceAtMost(MAX_LIBRARY_TIMESTAMP)
+                recents = emptyList()
+                recentContainers = emptyList()
+            }
+        }
+        category == RecentCategory.ALL || count != recents.size + recentContainers.size
     }
 
     /** 记录最近播放的容器（歌单/专辑/榜单/听书专辑/推荐），按容器去重后置顶。 */

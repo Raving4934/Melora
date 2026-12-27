@@ -55,6 +55,37 @@ class UserLibraryRecentProgramInstrumentedTest {
     }
 
     @Test
+    fun clearingEachCategoryAlsoRemovesHiddenEntriesWithoutChangingTheGlobalCutoff() {
+        val program = chapter("kw", "same", "fixture")
+        val music = JSONObject().put("source", "kw").put("songmid", "same")
+        val rows = JSONArray().put(music).put(program.raw)
+        repeat(UserLibrary.MAX_RECENTS) { rows.put(JSONObject().put("source", "kw").put("songmid", "more-$it")) }
+        val containers = JSONArray().put(recentContainerJson("same", "kw", "书", kind = "book"))
+        repeat(UserLibrary.MAX_RECENT_CONTAINERS) { containers.put(recentContainerJson("list-$it", "kw", "歌单")) }
+        UserLibrary.replaceFromBackup(JSONObject().put("recents", rows).put("recentContainers", containers)
+            .put("historyClearedAt", 12L).put("favorites", JSONArray().put(music)).toString())
+
+        fun clear(category: RecentCategory, tracks: Int, lists: Int) {
+            assertTrue(UserLibrary.clearRecents(category))
+            UserLibrary.reloadAfterRestore()
+            val stored = JSONObject(UserLibrary.exportSnapshot())
+            assertEquals(tracks, stored.getJSONArray("recents").length())
+            assertEquals(lists, stored.getJSONArray("recentContainers").length())
+            assertEquals(12L, stored.getLong("historyClearedAt"))
+            assertTrue(UserLibrary.isFavorite(program.uid))
+            val revision = UserLibrary.revisions.value
+            assertFalse(UserLibrary.clearRecents(category))
+            assertEquals(revision, UserLibrary.revisions.value)
+        }
+        clear(RecentCategory.SONGS, 1, UserLibrary.MAX_RECENT_CONTAINERS + 1)
+        assertTrue(UserLibrary.recents.value.single().isBookChapter)
+        clear(RecentCategory.COLLECTIONS, 1, 1)
+        assertEquals("book", UserLibrary.recentContainers.value.single().kind)
+        clear(RecentCategory.BOOKS, 1, 0)
+        clear(RecentCategory.PROGRAMS, 0, 0)
+    }
+
+    @Test
     fun removingBookProgramKeepsSameBookChaptersContainersFavoritesAndProgress() {
         val target = chapter("kw", "remove-target", "kw:book_album_fixture")
         val sameBookChapter = chapter("kw", "remove-same-book", "fixture")

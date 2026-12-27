@@ -713,6 +713,7 @@ class PlaylistSyncStorageTest {
                     { UserLibrary.addToPlaylist(playlist.id, listOf(song("b"))) },
                     { UserLibrary.removeFromPlaylist(playlist.id, "wy_a") },
                     { UserLibrary.markPlayed(song("b")) },
+                    { UserLibrary.clearRecents(RecentCategory.SONGS) },
                     { UserLibrary.clearRecents() },
                     { UserLibrary.addSearchKeyword("未保存搜索") },
                     { UserLibrary.clearSearchHistory() },

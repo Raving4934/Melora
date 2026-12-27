@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.my
 
+import com.leyu.melora.playback.RecentCategory
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.time.LocalDate
@@ -21,7 +22,7 @@ class RecentPlaybackEntriesTest {
         val chapter = song("chapter", 4L, book = true)
         val book = UserLibrary.RecentContainer("book", "book_album_42", "作品", null, "kw", "book.42", 4L)
         val entries = recentPlaybackEntries(listOf(chapter), listOf(book))
-        assertEquals(listOf(3, 4), entries.map { it.tab })
+        assertEquals(listOf(RecentCategory.BOOKS, RecentCategory.PROGRAMS), entries.map { it.category })
         assertEquals(recentEntryCount(listOf(chapter), listOf(book)), entries.size)
         assertEquals(entries.size, entries.map { it.key }.distinct().size)
     }

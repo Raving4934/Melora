@@ -187,6 +187,7 @@ import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.LibraryPlaybackSource
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.RecentCategory
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.downloadFailureDiagnostic
@@ -1752,23 +1753,34 @@ private fun recentChapters(songs: List<OnlineSong>): List<OnlineSong> =
 internal fun recentEntryCount(songs: List<OnlineSong>, containers: List<UserLibrary.RecentContainer>): Int =
     songs.count { !it.isBookChapter } + containers.size + recentChapters(songs).size
 
-internal fun recentTabCounts(songs: Int, collections: Int, books: Int, programs: Int): List<Int> =
-    listOf(songs + collections + books + programs, songs, collections, books, programs)
+private val RecentCategory.label: String
+    get() = when (this) {
+        RecentCategory.ALL -> "全部"
+        RecentCategory.SONGS -> "单曲"
+        RecentCategory.COLLECTIONS -> "歌单专辑"
+        RecentCategory.BOOKS -> "听书"
+        RecentCategory.PROGRAMS -> "节目"
+    }
+
+private val recentCategoryLabels = RecentCategory.entries.map { it.label }
+
+internal fun recentPlaybackCategories(entries: List<RecentPlaybackEntry>): Map<RecentCategory, List<RecentPlaybackEntry>> =
+    entries.groupBy(RecentPlaybackEntry::category) + (RecentCategory.ALL to entries)
 
 internal sealed interface RecentPlaybackEntry {
     val timestamp: Long
     val key: String
-    val tab: Int
+    val category: RecentCategory
 
     data class Track(val song: OnlineSong, override val key: String) : RecentPlaybackEntry {
         override val timestamp = song.raw.optLong("playedAt").coerceAtLeast(0L)
-        override val tab = if (song.isBookChapter) 4 else 1
+        override val category = RecentCategory.of(song)
     }
 
     data class Collection(val container: UserLibrary.RecentContainer) : RecentPlaybackEntry {
         override val timestamp = container.updatedAt.coerceAtLeast(0L)
         override val key = "collection:${container.key}"
-        override val tab = if (container.kind == "book") 3 else 2
+        override val category = RecentCategory.of(container)
     }
 }
 
@@ -1818,21 +1830,23 @@ internal fun RecentsPage(
 ) {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val listStates = List(5) { rememberLazyListState() }
+    var pendingClear by rememberSaveable(stateSaver = enumNameSaver<RecentCategory?>(RecentCategory.entries)) {
+        mutableStateOf<RecentCategory?>(null)
+    }
+    val category = RecentCategory.entries[tab]
+    val listStates = List(RecentCategory.entries.size) { rememberLazyListState() }
     val listState = listStates[tab]
     val scrollToTop = rememberFastScrollToTop(listState)
-    val entries = remember(recentSongs, recentContainers) { recentPlaybackEntries(recentSongs, recentContainers) }
-    val byTab = remember(entries) { entries.groupBy(RecentPlaybackEntry::tab) }
-    val counts = remember(byTab) {
-        recentTabCounts(
-            byTab[1].orEmpty().size, byTab[2].orEmpty().size, byTab[3].orEmpty().size, byTab[4].orEmpty().size,
-        )
+    val categories = remember(recentSongs, recentContainers) {
+        recentPlaybackCategories(recentPlaybackEntries(recentSongs, recentContainers))
     }
-    val visible = if (tab == 0) entries else byTab[tab].orEmpty()
+    val counts = remember(categories) { RecentCategory.entries.map { categories[it].orEmpty().size } }
+    val visible = categories[category].orEmpty()
+    val canClear = visible.isNotEmpty()
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
-    val datedEntries = remember<List<Pair<RecentPlaybackDay?, List<RecentPlaybackEntry>>>>(visible, zone, today, tab) {
-        if (tab == 0) {
+    val datedEntries = remember<List<Pair<RecentPlaybackDay?, List<RecentPlaybackEntry>>>>(visible, zone, today, category) {
+        if (category == RecentCategory.ALL) {
             visible.groupBy { entry ->
                 val date = entry.timestamp.takeIf { it > 0L }?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
                 recentPlaybackDay(date, today)
@@ -1847,7 +1861,7 @@ internal fun RecentsPage(
             onTitleClick = scrollToTop,
             tabs = {
                 TextTabs(
-                    labels = listOf("全部", "单曲", "歌单专辑", "听书", "节目"),
+                    labels = recentCategoryLabels,
                     counts = counts,
                     selected = tab,
                     onSelect = { tab = it },
@@ -1855,10 +1869,8 @@ internal fun RecentsPage(
                 )
             },
             actions = {
-                if (entries.isNotEmpty()) {
-                    TextButton(onClick = { submitLibraryWrite { UserLibrary.clearRecents() } }) {
-                        Text("清空", color = TextSub, fontSize = 13.sp)
-                    }
+                TextButton(enabled = canClear, onClick = { pendingClear = category }) {
+                    Text("清空", color = if (canClear) TextSub else TextMuted, fontSize = 13.sp)
                 }
             },
         )
@@ -1888,10 +1900,10 @@ internal fun RecentsPage(
                 val contentInset = if (panel) 0.dp else inset
                 if (visible.isEmpty()) {
                     EmptyState(
-                        when (tab) {
-                            2 -> "暂无歌单/专辑播放记录"
-                            3 -> "暂无听书播放记录"
-                            4 -> "暂无节目播放记录"
+                        when (category) {
+                            RecentCategory.COLLECTIONS -> "暂无歌单/专辑播放记录"
+                            RecentCategory.BOOKS -> "暂无听书播放记录"
+                            RecentCategory.PROGRAMS -> "暂无节目播放记录"
                             else -> "暂无播放记录"
                         },
                         Modifier.fillMaxSize().padding(top = contentInset),
@@ -1900,7 +1912,7 @@ internal fun RecentsPage(
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         // 放大字号时优先保留标题宽度，进度回到副标题。
                         val columns = panel && maxWidth >= 680.dp * fontScale
-                        val time = maxWidth >= 350.dp * fontScale && (tab == 0 || panel)
+                        val time = maxWidth >= 350.dp * fontScale && (category == RecentCategory.ALL || panel)
                         val splitProgressWidth = (maxWidth * 0.16f).coerceIn(104.dp * fontScale, 176.dp * fontScale)
                         LazyColumn(
                             overscrollEffect = rememberListEdgeEffect(),
@@ -1911,7 +1923,7 @@ internal fun RecentsPage(
                                 top = contentInset + 6.dp, bottom = if (panel) 12.dp else 24.dp,
                             ),
                         ) {
-                            if (tab == 1) {
+                            if (category == RecentCategory.SONGS) {
                                 item(key = "play-all", contentType = "controls") {
                                     Box(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                                         PlayAllPill(
@@ -1947,7 +1959,7 @@ internal fun RecentsPage(
                                         }
                                     }
                                 }
-                                itemsIndexed(group, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.tab }) { index, entry ->
+                                itemsIndexed(group, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.category }) { index, entry ->
                                     val timeCell: (@Composable () -> Unit)? = if (time) {
                                         { RecentPlaybackTime(entry.timestamp, today, zone, columns, fontScale) }
                                     } else null
@@ -2018,6 +2030,20 @@ internal fun RecentsPage(
                 }
             }
         }
+    }
+    pendingClear?.let { scope ->
+        val all = scope == RecentCategory.ALL
+        MeloraConfirmSheet(
+            title = if (all) "清空全部播放记录？" else "清空「${scope.label}」播放记录？",
+            message = if (all) "将移除单曲、歌单专辑、听书和节目的播放记录。" else "其他分类的播放记录会保留。",
+            confirmText = "确认清空",
+            confirmEnabled = categories[scope].orEmpty().isNotEmpty(),
+            onDismiss = { pendingClear = null },
+            onConfirm = {
+                pendingClear = null
+                submitLibraryWrite("无法清空播放记录，请重试") { UserLibrary.clearRecents(scope) }
+            },
+        )
     }
 }
 

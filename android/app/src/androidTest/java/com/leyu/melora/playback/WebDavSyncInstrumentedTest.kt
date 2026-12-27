@@ -265,6 +265,38 @@ class WebDavSyncInstrumentedTest {
     }
 
     @Test
+    fun syncedCategoryRemovalKeepsOtherHistoryAcrossReloadAndReplay() = runBlocking<Unit> {
+        withSyncFixture { context ->
+            LoopbackDav().use { dav ->
+                WebDavSync.saveConfig(context, dav.config)
+                fun track(id: String, chapter: Boolean) = JSONObject().put("source", "kw")
+                    .put("songmid", id).put("isBookChapter", chapter).put("playedAt", 100L)
+                val song = track("song", false)
+                val rows = JSONArray().put(song).put(track("program", true))
+                UserLibrary.replaceFromBackup(JSONObject().put("recents", rows).toString())
+                for (kind in listOf("book", "playlist")) {
+                    UserLibrary.markContainerPlayed(UserLibrary.PlayContainer(kind, kind, kind, null, "kw", kind))
+                }
+                WebDavSync.setEnabled(context, true)
+                fun checkOtherHistory() {
+                    assertEquals("program", UserLibrary.recents.value.single().songmid)
+                    assertEquals(setOf("book", "playlist"), UserLibrary.recentContainers.value.map { it.kind }.toSet())
+                }
+                assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+                UserLibrary.clearRecents(RecentCategory.SONGS)
+                repeat(2) {
+                    UserLibrary.reloadAfterRestore()
+                    assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+                    checkOtherHistory()
+                }
+                UserLibrary.markPlayed(com.leyu.melora.playback.sdk.OnlineSong(song))
+                assertTrue(WebDavSync.status.value, WebDavSync.syncNow(context))
+                assertEquals(listOf("song", "program"), UserLibrary.recents.value.map { it.songmid })
+            }
+        }
+    }
+
+    @Test
     fun restoringHistoryReportsThatSyncedClearCanStillRemoveIt() = runBlocking<Unit> {
         withSyncFixture { context ->
             LoopbackDav().use { dav ->
