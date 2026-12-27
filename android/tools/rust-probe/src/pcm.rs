@@ -1,4 +1,4 @@
-// 和 FloatToWidePcmProcessor 一致，宽整数在半格处远离 0，16 位沿用 roundToInt 规则。
+// 跟随 PcmPipeline，16 位按 Media3 缩放截断，宽整数在半格处远离 0。
 pub fn pack(input: &[f32], output: &mut [u8], bits: usize) -> usize {
     match bits {
         16 => encode::<2>(input, output),
@@ -16,17 +16,13 @@ fn encode<const WIDTH: usize>(input: &[f32], output: &mut [u8]) -> usize {
     }
     let scale = (1u32 << (8 * WIDTH - 1)) as f64;
     for (&sample, dst) in input.iter().zip(frames) {
-        let scaled = if sample.is_finite() {
-            sample as f64 * scale
+        let value = if WIDTH == 2 {
+            (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i32
+        } else if sample.is_finite() {
+            (sample as f64 * scale).round().clamp(-scale, scale - 1.0) as i32
         } else {
-            0.0
+            0
         };
-        let rounded = if WIDTH == 2 {
-            (scaled + 0.5).floor()
-        } else {
-            scaled.round()
-        };
-        let value = rounded.clamp(-scale, scale - 1.0) as i32;
         dst.copy_from_slice(&value.to_le_bytes()[..WIDTH]);
     }
     input.len() * WIDTH
@@ -41,7 +37,11 @@ fn endpoints_clipping_and_half_steps() {
         let mut bytes = [0x55; 24];
         assert_eq!(pack(&samples, &mut bytes, bits), 6 * width);
         let min = -1i64 << (bits - 1);
-        let values = [min, if bits == 16 { 0 } else { -1 }, 1, !min, 0, 0];
+        let values = if bits == 16 {
+            [-32767, 0, 0, 32767, 0, 32767]
+        } else {
+            [min, -1, 1, !min, 0, 0]
+        };
         for (chunk, value) in bytes.chunks_exact(width).zip(values) {
             assert_eq!(chunk, &value.to_le_bytes()[..width]);
         }

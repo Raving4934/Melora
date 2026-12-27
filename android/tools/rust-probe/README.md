@@ -27,7 +27,7 @@ adb -s "$ANDROID_SERIAL" uninstall "$pkg"
 
 | 操作号 | 处理及验证边界 |
 |---|---|
-| 16、24、32 | Float32 转小端整数。与 FloatToWidePcmProcessor 逐字节比较，16 位使用该类的通用分支。 |
+| 16、24、32 | Float32 转小端整数。按 PcmPipeline 的实际分派与 ToInt16PcmAudioProcessor（16 位）、FloatToWidePcmProcessor（24 和 32 位）逐字节比较。另测截幅、半格、NaN 和正负无穷。 |
 | 2 | 固定流行预设与现场大厅，Kotlin 用实际音效处理器。Rust 只构造一套固定预设，无淡化切换。 |
 | 3 | 对照 PcmPipeline 的 48 kHz 输出，覆盖分数相位与 2、4、8 倍抽取。 |
 | 4 | 对照 FastSonic 的 1.5 倍速，原音高和原采样率。 |

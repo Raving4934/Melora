@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import com.leyu.melora.playback.local.FlacRead
 import com.leyu.melora.playback.local.LocalTagReader
 import java.io.ByteArrayInputStream
@@ -35,6 +36,7 @@ class RustProbe : Instrumentation() {
         val status = runCatching {
             require(only in listOf("", "kt", "rs"))
             if (only != "kt") System.loadLibrary("probe")
+            if (only.isEmpty()) checkPcmBoundaries()
             for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
                 val input = signal(rate)
                 for (op in listOf(16, 24, 32, 2, 3, 4)) compare(op, rate, input)
@@ -49,7 +51,22 @@ class RustProbe : Instrumentation() {
 
     private fun direct(n: Int): ByteBuffer = ByteBuffer.allocateDirect(n).order(ByteOrder.LITTLE_ENDIAN)
 
-    // 一秒双声道信号，周期分量叠加确定性噪声。极值和舍入边界由 Rust 单测覆盖。
+    private fun checkPcmBoundaries() {
+        for (bits in listOf(16, 24, 32)) {
+            val half = 0.5f / (1L shl (bits - 1))
+            val samples = floatArrayOf(-2f, -1f, -0.5f, -half, 0f, half, 0.5f, 1f,
+                2f, Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)
+            val input = direct(samples.size * 4)
+            input.asFloatBuffer().put(samples)
+            val output = direct(input.capacity())
+            val n = process(bits, 44_100, input, output)
+            check(n == samples.size * (bits / 8))
+            output.limit(n)
+            check(output == reference(bits, 44_100, input)()) { "PCM$bits boundary mismatch" }
+        }
+    }
+
+    // 一秒双声道信号，周期分量叠加确定性噪声。
     private fun signal(rate: Int): ByteBuffer {
         val input = direct(rate * 8)
         var state = 123
@@ -137,7 +154,7 @@ class RustProbe : Instrumentation() {
         val processor: AudioProcessor = when (op) {
             2 -> PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
             4 -> FastSonicAudioProcessor().apply { setSpeed(1.5f) }
-            16 -> FloatToWidePcmProcessor(C.ENCODING_PCM_16BIT)
+            16 -> ToInt16PcmAudioProcessor()
             24 -> FloatToWidePcmProcessor(C.ENCODING_PCM_24BIT)
             32 -> FloatToWidePcmProcessor(C.ENCODING_PCM_32BIT)
             else -> error("unknown operation")
