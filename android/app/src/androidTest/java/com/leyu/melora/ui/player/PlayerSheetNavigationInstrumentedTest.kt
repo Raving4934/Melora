@@ -31,6 +31,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -109,7 +110,7 @@ class PlayerSheetNavigationInstrumentedTest {
     }
 
     private fun show(
-        wide: Boolean = false,
+        viewport: DpSize? = null,
         forcePortrait: Boolean = false,
         queueSize: Int = 1,
         currentIndex: Int = 0,
@@ -126,7 +127,7 @@ class PlayerSheetNavigationInstrumentedTest {
             CompositionLocalProvider(
                 LocalSongListState provides shared,
                 LocalGlassBackdrop provides glassSource,
-                LocalDensity provides if (wide) Density(1f) else LocalDensity.current,
+                LocalDensity provides if (viewport != null) Density(1f) else LocalDensity.current,
             ) {
                 back = rememberPlayerSheetBackState()
                 MeloraTheme {
@@ -144,7 +145,7 @@ class PlayerSheetNavigationInstrumentedTest {
                             Box(Modifier.fillMaxSize().background(Color.Magenta).testTag("player-test-underlay"))
                             ContinuousPlayerSheet(
                                 rememberUpdatedState(PlayerUiState(ready = true, current = currentTrack, queue = List(queueSize) { if (it == currentIndex) currentTrack else track.copy(uid = "queue-$it", title = "队列歌曲 $it") }, currentIndex = currentIndex)),
-                                modifier = if (wide) Modifier.requiredSize(900.dp, 600.dp) else Modifier.fillMaxSize(),
+                                modifier = if (viewport != null) Modifier.requiredSize(viewport) else Modifier.fillMaxSize(),
                                 backState = back,
                                 navigationHeight = if (bottomMode) 56.dp else 0.dp,
                             )
@@ -1387,27 +1388,68 @@ class PlayerSheetNavigationInstrumentedTest {
     @Test fun lyricsBackCollapsesInOneStepRatherThanReturningToCover() {
         show(forcePortrait = true)
         expand()
-        compose.onNodeWithTag("player-pages").performTouchInput { swipeLeft() }
-        compose.awaitStable("player-page-2")
+        navigateToPage(2)
         Espresso.pressBack()
         assertCollapsed()
+        expand()
+        compose.onNodeWithTag("player-page-2").assertIsDisplayed()
     }
 
-    @Test fun informationBackAlsoCollapsesInOneStep() {
+    @Test fun informationBackCollapsesInOneStepAndReopensOnCover() {
         show(forcePortrait = true)
         expand()
-        compose.onNodeWithTag("player-pages").performTouchInput { swipeRight() }
-        compose.awaitStable("player-page-0")
+        navigateToPage(0)
         Espresso.pressBack()
         assertCollapsed()
+        // 在点开迷你条之前就应完成复位，避免展开时才从信息页横滑到封面。
+        compose.onNodeWithTag("player-page-1", useUnmergedTree = true).assertExists()
+        expand()
+        compose.onNodeWithTag("player-page-1").assertIsDisplayed()
+        assertPagerSettledOn(1)
+    }
+
+    @Test fun informationDragResetsOnlyAfterReachingMini() {
+        show(forcePortrait = true, bottomMode = true)
+        expand()
+        navigateToPage(0)
+        val host = compose.onNodeWithTag("player-test-host")
+        host.performTouchInput {
+            down(Offset(center.x, height * 0.2f))
+            moveTo(Offset(center.x, height * 0.32f), delayMillis = 120)
+        }
+        compose.runOnIdle { assertTrue(back.sheet.offset > 0f) }
+        host.performTouchInput {
+            advanceEventTime(160)
+            up()
+        }
+        compose.awaitStable("player-page-0")
+        assertPagerSettledOn(0)
+        host.performTouchInput {
+            swipe(Offset(center.x, height * 0.2f), Offset(center.x, height * 0.85f), 650)
+        }
+        assertCollapsed()
+        expand()
+        compose.onNodeWithTag("player-page-1").assertIsDisplayed()
     }
 
     @Test fun expandedInformationBackDoesNotNavigateToHiddenLyricsFirst() {
-        show(wide = true)
+        assertInformationReopensOnLyrics(DpSize(900.dp, 600.dp), "player-page-tab-")
+    }
+
+    @Test fun compactInformationReopensOnLyricsWithMotionDisabled() {
+        motionScale.floatValue = 0f
+        assertInformationReopensOnLyrics(DpSize(720.dp, 360.dp), "player-compact-tab-")
+    }
+
+    private fun assertInformationReopensOnLyrics(viewport: DpSize, tabPrefix: String) {
+        show(viewport = viewport)
         expand()
-        compose.onNodeWithTag("player-page-tab-0").performClick()
+        compose.onNodeWithTag("${tabPrefix}0").performClick()
         compose.awaitStable("player-page-0")
         Espresso.pressBack()
         assertCollapsed()
+        expand()
+        compose.onNodeWithTag("${tabPrefix}2").assertIsSelected()
+        compose.onNodeWithTag("player-page-2").assertIsDisplayed()
     }
 }

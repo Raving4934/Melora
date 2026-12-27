@@ -452,7 +452,15 @@ internal fun FullPlayerPageContent(
                     .coerceIn(0f, 1f)
             }
         }
-        LaunchedEffect(coverPagerState) {
+        LaunchedEffect(coverPagerState, isCollapsed) {
+            if (isCollapsed) {
+                // 信息页只保留到完全收起。双栏左侧已有封面，右侧回到歌词，仍按封面页记忆。
+                if (selectedPage == 0 || pages[coverPagerState.targetPage] == 0) {
+                    selectedPage = 1
+                    coverPagerState.scrollToPage(coverPageIndex.coerceAtLeast(0))
+                }
+                return@LaunchedEffect
+            }
             // 横屏用歌词补齐缺失的封面页，沉浸态也有自己的初始页。只记住后续实际停稳的分页。
             if (!landscapeImmersivePager) snapshotFlow { coverPagerState.settledPage }.drop(1).collect { selectedPage = pages[it] }
         }
