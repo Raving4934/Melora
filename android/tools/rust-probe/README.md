@@ -38,3 +38,5 @@ adb -s "$ANDROID_SERIAL" uninstall "$pkg"
 安装后、卸载前执行 `adb -s "$ANDROID_SERIAL" shell am instrument -w -e only stream "$runner"`。在待比较的两个提交上分别运行，同一手机交替测试。每个版本都使用本身的 PcmPipeline，按 1024 帧切分一秒双声道 Float32 输入，三种输入采样率分别测三个位宽、1.5 倍速、1.5 倍速转 24 位和 0.75 倍速转 16 位。
 
 按场景先核对输出字节数及首轮 CRC32。预热三轮，记录随后八轮的线程 CPU 时间（含结尾排空，不含配置和 reset）及每块写入的 P95、P99 耗时，单位纳秒。PSS 在最后一次预热排空后、reset 之前采样，单位 KiB。该模式只在内存中消费 PCM，无法反映硬件播放欠载或整机功耗。成功时输出 `OK streams=18`。
+
+将上面的 `-e only stream` 换为 `-e only rate` 可比较实际重采样管线。共 7 组输入输出率，包括 44.1 与 48 kHz 双向转换、96 至 44.1 kHz、2/4/8 倍降至 48 kHz 和 768 至 384 kHz。每组分别测原速 Float32 与 1.5 倍速转 24 位。成功时输出 `OK streams=14`。同一输入输出率、位宽和速度的两版结果应先比对长度与 CRC32，再比较计时。

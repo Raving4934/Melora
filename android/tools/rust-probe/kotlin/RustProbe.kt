@@ -33,7 +33,7 @@ class RustProbe : Instrumentation() {
 
     override fun onStart() {
         val status = runCatching {
-            if (only == "stream") return@runCatching stream()
+            if (only == "stream" || only == "rate") return@runCatching stream()
             require(only in listOf("", "kt", "rs"))
             if (only != "kt") System.loadLibrary("probe")
             for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
@@ -52,14 +52,22 @@ class RustProbe : Instrumentation() {
 
     // 同一个入口分别在前后两个版本上运行。首轮校验不计时，后续只消费缓冲区。
     private fun stream() {
-        for (rate in listOf(44_100, 96_000, 384_000)) {
+        val resampling = only == "rate"
+        val routes = if (resampling) listOf(
+            44_100 to 48_000, 48_000 to 44_100, 96_000 to 44_100,
+            96_000 to 48_000, 192_000 to 48_000, 384_000 to 48_000, 768_000 to 384_000,
+        ) else listOf(44_100, 96_000, 384_000).map { it to it }
+        var cases = 0
+        for ((rate, target) in routes) {
             val input = signal(rate)
             val format = Format.Builder().setSampleRate(rate).setChannelCount(2)
                 .setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
-            for ((encoding, speed) in listOf(
+            val formats = if (resampling) listOf(C.ENCODING_PCM_FLOAT to 1f, C.ENCODING_PCM_24BIT to 1.5f)
+            else listOf(
                 C.ENCODING_PCM_16BIT to 1f, C.ENCODING_PCM_24BIT to 1f, C.ENCODING_PCM_32BIT to 1f,
                 C.ENCODING_PCM_FLOAT to 1.5f, C.ENCODING_PCM_24BIT to 1.5f, C.ENCODING_PCM_16BIT to 0.75f,
-            )) {
+            )
+            for ((encoding, speed) in formats) {
                 val cpu = LongArray(8)
                 val elapsed = LongArray(cpu.size * ((rate + 1023) / 1024))
                 val digest = java.util.zip.CRC32()
@@ -68,7 +76,7 @@ class RustProbe : Instrumentation() {
                 var pss = 0L
                 val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor())
                 for (round in -3 until cpu.size) {
-                    val pipe = PcmPipeline(format, null, encoding, true, speed != 1f, PlaybackParameters(speed), chain)
+                    val pipe = PcmPipeline(format, null, encoding, true, speed != 1f, PlaybackParameters(speed), chain, target)
                     var written = 0
                     val sink: (ByteBuffer) -> Boolean = {
                         written += it.remaining()
@@ -96,11 +104,13 @@ class RustProbe : Instrumentation() {
                 }
                 check(count == elapsed.size)
                 elapsed.sort()
-                report.appendLine("stream $rate/$encoding/$speed bytes=$bytes crc=${digest.value} cpuNs=${cpu.joinToString(",")} " +
+                val route = if (resampling) "$rate-$target" else "$rate"
+                cases++
+                report.appendLine("stream $route/$encoding/$speed bytes=$bytes crc=${digest.value} cpuNs=${cpu.joinToString(",")} " +
                     "p95Ns=${elapsed[count * 95 / 100]} p99Ns=${elapsed[count * 99 / 100]} pssKiB=$pss")
             }
         }
-        report.appendLine("OK streams=18")
+        report.appendLine("OK streams=$cases")
     }
 
     // 一秒双声道信号，周期分量叠加确定性噪声。

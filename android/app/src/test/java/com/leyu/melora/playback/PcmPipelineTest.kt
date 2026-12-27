@@ -119,6 +119,65 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun resamplingMatchesLegacyWindowAcrossThreeChannels() {
+        // 从 fe33cecc 的 Kotlin 播放管线采样。覆盖窗首、流中和补零排空后的最后一帧。
+        val cases = listOf(
+            Triple(44_100, 567, floatArrayOf(
+                -0.40696368f, -0.19539897f, -0.076580815f,
+                0.11944563f, -0.02345966f, 0.17524919f,
+                -0.038181208f, -0.24992064f, 0.11771339f,
+                -0.28071275f, -0.050360736f, 0.11686641f,
+            )),
+            Triple(384_000, 65, floatArrayOf(
+                -0.06469979f, 0.037552435f, -0.06752131f,
+                0.019787915f, -0.017479574f, 0.013726596f,
+                -0.034599733f, 0.034625854f, -0.034809656f,
+                0.031440537f, -0.047133762f, 0.030007642f,
+            )),
+            Triple(44_117, 567, floatArrayOf(
+                -0.40696368f, -0.19539897f, -0.076580815f,
+                0.08727816f, 0.006188427f, 0.2088794f,
+                0.024478326f, -0.34904474f, 0.06782837f,
+                -0.2994476f, -0.1212047f, 0.15177214f,
+            )),
+        )
+        val channels = 3
+        val stride = channels * Float.SIZE_BYTES
+        val input = data(1 + 521 * stride).put(3)
+        repeat(521) { frame ->
+            repeat(channels) { channel ->
+                input.putFloat(((frame * 17 + channel * 7) % 31 - 15) / 32f)
+            }
+        }
+        input.flip()
+        for ((source, frames, expected) in cases) {
+            val output = render(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_FLOAT,
+                input.apply { position(1) }, rate = source, outputRate = 48_000, channels = channels,
+                chunkFrames = 7, maxWrite = 11)
+            assertEquals("$source Hz", frames * stride, output.remaining())
+            val positions = listOf(0, frames / 3, 2 * frames / 3, frames - 1)
+            val actual = FloatArray(expected.size) {
+                output.getFloat(positions[it / channels] * stride + it % channels * Float.SIZE_BYTES)
+            }
+            assertArrayEquals("$source Hz", expected, actual, 2e-7f)
+        }
+    }
+
+    @Test fun resampledSeekDiscardsThePreviousFilterWindow() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val format = playback.config.format.buildUpon().setSampleRate(768_000).build()
+            val sink = playback.sink
+            sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+            playback.write(data(129 * 2).putShort(128 * 2, 16_384), 0)
+            val cut = playback.bytes.size()
+            assertTrue(cut > 0)
+            sink.flush()
+            playback.write(data(131 * 2), 500_000)
+            playback.finish()
+            assertArrayEquals(ByteArray(132), playback.bytes.toByteArray().copyOfRange(cut, playback.bytes.size()))
+        }
+    }
+
     @Test fun systemPcmNegotiatesTheHighestProcessableRateInTheSourceFamily() {
         for (rate in listOf(352_800, 384_000, 705_600, 768_000)) {
             RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
