@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricParser
 import com.leyu.melora.playback.PlaybackCandidateProbe
 import com.leyu.melora.playback.isPreviewDuration
@@ -942,8 +943,11 @@ object SourceResolver {
      * 歌词：由内置目录模块提供（音源脚本只负责播放解析）。
      * 当前平台无词时按同曲匹配换平台再取内置歌词。
      */
-    suspend fun lyric(context: Context, song: OnlineSong, background: Boolean = false, preferWordTimings: Boolean = false, force: Boolean = false): OnlineLyric? =
-        lyric(song, preferWordTimings, force, search = { source, keyword -> searchMatches(context, source, keyword, background) }) { target ->
+    suspend fun lyric(
+        context: Context, song: OnlineSong, background: Boolean = false,
+        preferWordTimings: Boolean = false, force: Boolean = false, localLines: List<LyricLine> = emptyList(),
+    ): OnlineLyric? =
+        lyric(song, preferWordTimings, force, localLines, search = { source, keyword -> searchMatches(context, source, keyword, background) }) { target ->
             OnlineRepository.lyric(context, target.source, target, background)
         }
 
@@ -951,6 +955,7 @@ object SourceResolver {
         song: OnlineSong,
         preferWordTimings: Boolean,
         force: Boolean = false,
+        localLines: List<LyricLine> = emptyList(),
         search: suspend (String, String) -> List<OnlineSong>,
         loadLyrics: suspend (OnlineSong) -> OnlineLyric,
     ): OnlineLyric? {
@@ -959,7 +964,8 @@ object SourceResolver {
             val base = if (song.source == LOCAL_SOURCE) {
                 findLocalMatches(song, force = force, search = search).firstOrNull()
             } else song
-            var fallback: OnlineLyric? = null
+            var plain: OnlineLyric? = null
+            var unaligned: OnlineLyric? = null
             suspend fun fetch(target: OnlineSong): OnlineLyric? {
                 val result = attempt {
                     OnlineCache.refresh("$LYRIC_LOOKUP_PREFIX${target.audioUid}", 30 * 60_000L, force = force, cancelWhenUnobserved = true) {
@@ -969,8 +975,11 @@ object SourceResolver {
                 if (!preferWordTimings) return result
                 // 空壳、错版和损坏的逐字轨不能阻止后续候选；普通歌词仍可兜底。
                 val lines = LyricParser.parse(result.lyric, wordByWord = result.lxlyric)
-                if (lines.any { it.words.isNotEmpty() }) return result
-                if (fallback == null && lines.isNotEmpty()) fallback = result
+                if (lines.any { it.words.isNotEmpty() }) {
+                    if (localLines.isEmpty() || LyricParser.enrich(localLines, lines) != localLines) return result
+                    // 不能补本地正文的逐字仍可供手选，但不能挡住后面能补缺行的候选。
+                    if (unaligned == null) unaligned = result
+                } else if (plain == null && lines.isNotEmpty()) plain = result
                 return null
             }
             if (generation != cacheGeneration) return null
@@ -981,7 +990,7 @@ object SourceResolver {
                 if (generation != cacheGeneration) return null
                 fetch(candidate)?.let { return it }
             }
-            fallback
+            unaligned ?: plain
         } catch (_: FlightFencedException) {
             // 清理歌词缓存只终止本轮查询，等待可选歌词的仍在运行的任务可以继续。
             currentCoroutineContext().ensureActive()

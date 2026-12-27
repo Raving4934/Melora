@@ -724,6 +724,10 @@ class LocalTagReaderTest {
                 val filled = requireNotNull(LocalMediaStore.find(local.id))
                 val saved = requireNotNull(filled.libraryLyricText(context))
                 assertFalse(saved.contains('<'))
+                // 首个平台现在有完整逐字，但与刚保存的本地正文不符，仍须查找能对齐的候选。
+                val wrong = OnlineSong(JSONObject(local.toOnlineSong().raw.toString()).put("source", "kw"))
+                OnlineCache.put(SourceResolver.LYRIC_LOOKUP_PREFIX + wrong.audioUid,
+                    OnlineLyric("[00:01.00]<0,600>错版", source = "kw", song = wrong))
                 for (enabled in listOf(false, true, false)) {
                     MeloraSettings.localFillWordLyrics.value = enabled
                     val lyric = requireNotNull(LyricRepository.observe(context, track, playback).last())

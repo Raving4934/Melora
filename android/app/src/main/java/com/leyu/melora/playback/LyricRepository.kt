@@ -91,7 +91,8 @@ object LyricRepository {
             return@flow
         }
         if (snapshot?.fresh == true) return@flow
-        val matched = loadCandidate(app, track, local, version, preferWords, force = false, background = background || localLyric != null)
+        val matched = loadCandidate(app, track, local, version, preferWords, force = false,
+            background = background || localLyric != null, localLines = localLyric?.lines.orEmpty())
         val resolved = localLyric.withTimingsFrom(matched ?: cached)
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
@@ -113,7 +114,7 @@ object LyricRepository {
 
     private suspend fun loadCandidate(
         app: Context, track: UiTrack, local: LocalPlaybackFile?, version: String,
-        preferWords: Boolean, force: Boolean, background: Boolean,
+        preferWords: Boolean, force: Boolean, background: Boolean, localLines: List<LyricLine> = emptyList(),
     ): PlayerLyric? {
         val directory = cacheDirectory(app)
         while (true) {
@@ -124,7 +125,7 @@ object LyricRepository {
                         // 下载文件只提供内嵌歌词，听书章节仍按目录身份查询，不能转为本地歌曲匹配。
                         val song = local?.song?.takeUnless { track.isBookChapter }
                             ?.toOnlineSong() ?: OnlineSong.from(track.raw)
-                        val remote = song?.let { SourceResolver.lyric(app, it, background, preferWordTimings = preferWords, force = force) }
+                        val remote = song?.let { SourceResolver.lyric(app, it, background, preferWords, force, localLines) }
                         val lines = remote?.let { LyricParser.parse(it.lyric, it.tlyric, it.rlyric, wordByWord = it.lxlyric) }.orEmpty()
                         if (lines.isEmpty()) null else PlayerLyric(track.audioUid,
                             remote?.song?.name ?: track.title, remote?.song?.singer ?: track.artist, lines, remote!!.source)

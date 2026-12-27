@@ -1,5 +1,6 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlatformSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -463,6 +464,21 @@ class SourceResolverMatchingTest {
             listOf(first)
         }) { enhanced })
         assertEquals(listOf("kw"), requested.toList())
+    }
+
+    @Test fun realWordsMustFitTheLocalTextBeforeEndingAutomaticLookup() = runBlocking {
+        val local = song(source = "local")
+        val first = local.copyRaw(source = "kw")
+        val next = local.copyRaw(source = "kg")
+        val wrong = OnlineLyric("[00:00.000]<0,400>另一个版本", source = first.source, song = first)
+        suspend fun resolve(text: String) = SourceResolver.lyric(local, preferWordTimings = true,
+            localLines = listOf(LyricLine(0, text)), search = { source, _ ->
+                listOf(first, next).filter { it.source == source }
+            }) { if (it == first) wrong else timedLyric(next) }
+
+        assertEquals(timedLyric(next), resolve("海边的风"))
+        // 没有任何一条能补本地时，保留首份有效候选供手选；不改动本地原文。
+        assertEquals(wrong, resolve("我的原文"))
     }
 
     @Test
