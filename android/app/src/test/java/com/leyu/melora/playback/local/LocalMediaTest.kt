@@ -83,7 +83,7 @@ class LocalMediaTest {
         val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
         val previousContext = contextField.get(LocalMediaStore)
         val previousSongs = LocalMediaStore.snapshot()
-        val baseline = (1..4).map { localSong(id = "staged-$it", sampleRate = 0, bitrate = 0) }
+        val baseline = (1..4).map { localSong(id = "staged-$it", sampleRate = 0, bitrate = 0, title = "曲目\n\"$it\" 🎧") }
         val firstMeasured = baseline[0].copy(sampleRate = 48_000, bitrate = 192_000)
         val secondMeasured = baseline[1].copy(sampleRate = 48_000, bitrate = 192_000)
 
@@ -91,6 +91,10 @@ class LocalMediaTest {
             LocalMediaStore.init(IndexFilesContext(filesDir))
             LocalMediaStore.replaceAll(baseline)
             val originalBytes = target.readText()
+            val savedIndex = JSONObject(originalBytes)
+            assertEquals(1, savedIndex.getInt("version"))
+            assertTrue(savedIndex.getLong("savedAt") > 0)
+            assertEquals(baseline.map { it.title }, List(baseline.size) { savedIndex.getJSONArray("songs").getJSONObject(it).getString("title") })
 
             LocalMediaStore.publishScannedSpecifications(baseline, listOf(firstMeasured) + baseline.drop(1))
             assertEquals(firstMeasured, LocalMediaStore.songs.value.first())

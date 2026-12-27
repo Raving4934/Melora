@@ -10,7 +10,7 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sha256Hex
-import com.leyu.melora.playback.writeTextAtomically
+import com.leyu.melora.playback.writeFileAtomically
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -400,7 +400,7 @@ object LocalMediaStore {
     private fun readIndex(file: File): List<LocalSong> {
         if (!file.isFile) return emptyList()
         return runCatching {
-            val array = JSONObject(file.readText()).optJSONArray("songs") ?: JSONArray()
+            val array = JSONObject(file.readBytes().decodeToString()).optJSONArray("songs") ?: JSONArray()
             buildList {
                 for (index in 0 until array.length()) {
                     LocalSong.fromJson(array.optJSONObject(index) ?: continue)?.let(::add)
@@ -510,14 +510,12 @@ object LocalMediaStore {
 
     private fun persist(snapshot: List<LocalSong>) {
         val context = appContext ?: return
-        val array = JSONArray()
-        snapshot.forEach { array.put(it.toJson()) }
-        val payload = JSONObject().apply {
-            put("version", 1)
-            put("savedAt", System.currentTimeMillis())
-            put("songs", array)
-        }.toString()
-        writeTextAtomically(File(context.filesDir, FILE_NAME), payload)
+        writeFileAtomically(File(context.filesDir, FILE_NAME)) { output ->
+            val writer = output.bufferedWriter()
+            val header = """{"version":1,"savedAt":${System.currentTimeMillis()},"songs":["""
+            snapshot.joinTo(writer, separator = ",", prefix = header, postfix = "]}") { it.toJson().toString() }
+            writer.flush()
+        }
     }
 
     private data class PreparedIndex(
