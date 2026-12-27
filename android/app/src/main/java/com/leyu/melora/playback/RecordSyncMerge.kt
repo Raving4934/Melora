@@ -100,7 +100,7 @@ internal object RecordSyncMerge {
             if (audio && entries.any { it.optBoolean("isBookChapter") }) PortableChapterIds().projectRows(rows)
             shared.put(field, rows)
         }
-        copyClearTime(library, shared)
+        shared.put(HISTORY_CLEARED_AT, library.opt(HISTORY_CLEARED_AT))
         val sharedBooks = (0 until books.length()).mapNotNull { index ->
             val record = books.getJSONObject(index)
             val song = record.getJSONObject("song")
@@ -181,21 +181,23 @@ internal object RecordSyncMerge {
         return result to choices.conflicts
     }
 
+    /** 只深复制保留的元数据。即将替换的数组用 null 占住原键位，避免整库编解码。 */
+    private inline fun JSONObject.copyMetadata(replace: (String) -> Boolean): JSONObject {
+        val fields = JSONObject()
+        for (key in keys()) fields.put(key, if (replace(key)) JSONObject.NULL else get(key))
+        return JSONObject(fields.toString())
+    }
+
     fun applyLibrary(current: JSONObject, merged: JSONObject): JSONObject {
         val shared = merged.getJSONObject("library")
-        return JSONObject(current.toString()).apply {
-            for (field in libraryFields) {
-                val localEntries = current.entries(field)
-                val sharedEntries = shared.entries(field)
-                val rows = if (field == "playlists") {
-                    applyPlaylists(localEntries, sharedEntries)
-                } else {
-                    restoreDeviceEntries(field, localEntries, sharedEntries)
-                }
-                put(field, JSONArray(rows))
-            }
-            copyClearTime(shared, this)
+        val result = current.copyMetadata { it in libraryFields || it == HISTORY_CLEARED_AT }
+        for (field in libraryFields) {
+            val local = current.entries(field)
+            val remote = shared.entries(field)
+            val rows = if (field == "playlists") applyPlaylists(local, remote) else restoreDeviceEntries(field, local, remote)
+            result.put(field, JSONArray(rows))
         }
+        return result.put(HISTORY_CLEARED_AT, shared.opt(HISTORY_CLEARED_AT))
     }
 
     /** JSON 对象的键顺序不构成记录变更。数组顺序会影响歌单曲目及列表显示。 */
@@ -451,11 +453,11 @@ internal object RecordSyncMerge {
     private fun applyPlaylists(current: List<JSONObject>, shared: List<JSONObject>): List<JSONObject> {
         val byId = current.associateBy { it.getString("id") }
         val sharedIds = shared.mapTo(hashSetOf()) { it.getString("id") }
-        val reservedIds = (byId.keys + sharedIds).toMutableSet()
+        val reservedIds = byId.keys.toMutableSet().apply { addAll(sharedIds) }
         val result = shared.map { playlist ->
             val existing = byId[playlist.getString("id")] ?: return@map playlist
             val songs = restoreDeviceEntries(PLAYLIST_SONGS, existing.entries(PLAYLIST_SONGS), playlist.entries(PLAYLIST_SONGS))
-            JSONObject(playlist.toString()).put(PLAYLIST_SONGS, JSONArray(songs)).apply {
+            playlist.copyMetadata { it == PLAYLIST_SONGS }.put(PLAYLIST_SONGS, JSONArray(songs)).apply {
                 if (has(IMPORT_SOURCE)) {
                     val localUids = songs.filter(::isLocal).map { rowKey(PLAYLIST_SONGS, it) }
                     if (localUids.isNotEmpty()) {
@@ -779,11 +781,6 @@ internal object RecordSyncMerge {
         optJSONArray(field)?.let { array -> List(array.length(), array::getJSONObject) }.orEmpty()
 
     private fun JSONArray.stringSet(): Set<String> = (0 until length()).mapTo(linkedSetOf(), ::getString)
-
-    private fun copyClearTime(from: JSONObject, to: JSONObject) {
-        if (from.has(HISTORY_CLEARED_AT)) to.put(HISTORY_CLEARED_AT, from.get(HISTORY_CLEARED_AT))
-        else to.remove(HISTORY_CLEARED_AT)
-    }
 
     private fun isLocal(row: JSONObject): Boolean = row.optString("source") == LocalSong.SOURCE
     private fun isLocalUid(uid: String): Boolean = uid.startsWith("${LocalSong.SOURCE}_")

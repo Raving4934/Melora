@@ -37,6 +37,34 @@ class RecordSyncMergeTest {
         assertTrue(RecordSyncMerge.contentEquals(project(applied), shared))
     }
 
+    @Test fun applyingRecordsIsolatesMetadataAndReplacesTheHistoryMarker() {
+        val local = JSONObject()
+            .put("historyClearedAt", 100L)
+            .put("searchHistory", JSONArray().put("原关键词"))
+            .put("extra", JSONObject().put("unknown", JSONObject.NULL))
+            .put("playlists", JSONArray().put(playlist("p", "旧歌单", song("a"))))
+        val shared = playlistSnapshot(playlist("p", "新歌单", song("b"), song("a")))
+        shared.playlist().put("extension", JSONObject().put("tags", JSONArray().put("原标签")))
+        val savedLocal = local.toString()
+        val savedShared = shared.toString()
+
+        val applied = RecordSyncMerge.applyLibrary(local, shared)
+        assertFalse(applied.has("historyClearedAt"))
+        assertTrue(applied.getJSONObject("extra").has("unknown"))
+        val list = applied.getJSONArray("playlists").getJSONObject(0)
+        assertEquals(listOf("b", "a"), trackIds(list.getJSONArray("songs")))
+        applied.getJSONArray("searchHistory").put("新关键词")
+        applied.getJSONObject("extra").put("unknown", "修改")
+        list.getJSONObject("extension").getJSONArray("tags").put("新标签")
+        assertEquals(savedLocal, local.toString())
+        assertEquals(savedShared, shared.toString())
+
+        shared.library().put("historyClearedAt", 200L)
+        val again = RecordSyncMerge.applyLibrary(local, shared)
+        assertEquals(200L, again.getLong("historyClearedAt"))
+        assertTrue(RecordSyncMerge.contentEquals(again, RecordSyncMerge.applyLibrary(again, shared)))
+    }
+
     @Test fun sameRidChaptersGetIndependentWireSlotsWithoutRenamingOtherFields() {
         fun chapter(book: String, mid: String = "123") = song(mid, "kw").put("isBookChapter", true).put("albumId", book)
         val a = chapter("11")
