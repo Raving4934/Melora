@@ -172,6 +172,11 @@ export function useDrawerSwipe(
       const width = header.getBoundingClientRect().width || fallbackDrawerWidth
       const position = gesture?.position ?? (animation ? measure() : { width, offset: previous ? width : 0 })
       reset()
+      if (!document.documentElement.hasAttribute('data-pointer-input')) {
+        stop()
+        track.style.removeProperty('transform')
+        return
+      }
       settle(position, next)
     }
 

@@ -109,6 +109,10 @@
     scale 160ms ease-out;
 }
 
+:root:not([data-pointer-input]) .player-appearance-card {
+  transition: none;
+}
+
 .player-appearance-card:first-child {
   --card-turn: -3deg;
 }

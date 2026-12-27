@@ -529,9 +529,10 @@ export function Modal({
       dialog.close()
       document.body.style.overflow = previous
       if (
-        mobileSheet &&
         opener instanceof HTMLElement &&
         opener.isConnected &&
+        !opener.matches(':disabled') &&
+        !opener.closest('[hidden], [inert], [aria-hidden="true"]') &&
         (document.activeElement === document.body || dialog.contains(document.activeElement))
       )
         opener.focus({ preventScroll: true })

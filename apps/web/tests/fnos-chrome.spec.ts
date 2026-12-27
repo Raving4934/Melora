@@ -258,6 +258,22 @@ test('飞牛播放器、队列和沉浸模式避开系统控件', async ({ page,
   await player.getByRole('button', { name: '播放队列', exact: true }).click()
   const queue = player.getByRole('region', { name: '播放队列' })
   await expectCapsuleClear(page, queue.locator('.queue-heading button'))
+  const original = page.viewportSize()!
+  for (const [width, height, size] of [
+    [300, 220, 150],
+    [670, 511, 170],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate((scale) => {
+      document.documentElement.style.fontSize = scale + '%'
+    }, size)
+    await expectCapsuleClear(page, queue.locator('.queue-heading button'))
+    await expect
+      .poll(() => queue.locator('.queue-list').evaluate((list) => list.clientHeight))
+      .toBeGreaterThanOrEqual(44)
+  }
+  await page.evaluate(() => document.documentElement.style.removeProperty('font-size'))
+  await page.setViewportSize(original)
   await queue.getByRole('button', { name: '收起播放队列' }).click()
   await page.setViewportSize({ width: 640, height: 360 })
   await expect(player).toHaveAttribute('data-wide', 'true')

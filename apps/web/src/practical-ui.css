@@ -112,14 +112,26 @@
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.18);
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    border-color 0.18s ease;
 }
-.collection-play-btn:hover {
-  transform: scale(1.12);
-  background: var(--blue, #3567e8);
-  color: #ffffff;
-  border-color: transparent;
-  box-shadow: 0 5px 16px rgba(53, 103, 232, 0.45);
+@media (hover: hover) and (pointer: fine) {
+  .collection-play-btn:hover {
+    background: var(--blue, #3567e8);
+    color: #ffffff;
+    border-color: transparent;
+    box-shadow: 0 5px 16px rgba(53, 103, 232, 0.45);
+  }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .collection-play-btn:hover {
+    transform: scale(1.12);
+  }
+  .collection-play-btn {
+    transition-property: background-color, color, border-color, transform;
+  }
 }
 .collection-play-btn.is-playing {
   background: var(--blue, #3567e8);

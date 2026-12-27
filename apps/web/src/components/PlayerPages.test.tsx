@@ -3,6 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, Link, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient, idPath } from '../lib/api'
+import { activateDataIdentity } from '../lib/data-identity'
 import { qualityName } from '../lib/format'
 import { getPreferences, setPreference } from '../lib/preferences'
 import type { Lyrics, Track } from '../lib/types'
@@ -576,4 +577,51 @@ it('从宽屏队列的封面进入沉浸时，收起队列并定位封面歌词'
   expect(screen.queryByRole('region', { name: '播放队列' })).toBeNull()
   expect(view.container.querySelector('.now-playing-page')).toHaveAttribute('data-immersed', 'true')
   expect(window.location.search).toBe('')
+})
+
+it('倍速菜单转入窄屏后关闭并还焦音频选项，键盘翻页不平移', () => {
+  const media = viewport(1024, 720)
+  const view = mount()
+  fireEvent.click(screen.getByRole('button', { name: /播放倍速/ }))
+  expect(screen.getByRole('menu', { name: '播放倍速' })).toBeInTheDocument()
+  act(() => {
+    media.matches = false
+    media.dispatchEvent(new Event('change'))
+  })
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(screen.getByRole('button', { name: '音频选项' })).toHaveFocus()
+  fireEvent.keyDown(document, { key: 'ArrowRight' })
+  expect(window.location.search).toBe('?view=lyrics')
+  expect(view.container.querySelector('[data-paging]')).toBeNull()
+  act(() => {
+    media.matches = true
+    media.dispatchEvent(new Event('change'))
+  })
+  expect(screen.queryByRole('menu')).toBeNull()
+})
+
+it('定时菜单优先处理键盘，避免后台翻页', () => {
+  mount()
+  const timer = screen.getByRole('button', { name: '定时停止' })
+  fireEvent.click(timer)
+  const first = screen.getByRole('menuitem', { name: '15 分钟' })
+  expect(first).toHaveFocus()
+  fireEvent.keyDown(first, { key: 'ArrowRight' })
+  expect(window.location.search).toBe('')
+  fireEvent.keyDown(first, { key: 'ArrowDown' })
+  expect(screen.getByRole('menuitem', { name: '30 分钟' })).toHaveFocus()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(timer).toHaveFocus()
+})
+
+it('定时在退出播放页后仍归属原资料库，切库时不能暂停新播放', () => {
+  vi.useFakeTimers()
+  const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+  const view = mount()
+  fireEvent.click(screen.getByRole('button', { name: '定时停止' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '15 分钟' }))
+  view.unmount()
+  activateDataIdentity({ generation: 'a'.repeat(32), resetLegacy: true })
+  act(() => vi.advanceTimersByTime(15 * 60000))
+  expect(pause).not.toHaveBeenCalled()
 })

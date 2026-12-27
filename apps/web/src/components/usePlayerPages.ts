@@ -47,9 +47,9 @@ export function usePlayerPages() {
     setShowControls(false)
     return () => window.clearTimeout(timer.current)
   }, [immersive, page])
-  function select(next: PlayerPage) {
+  function select(next: PlayerPage, animate = true) {
     if (next === page && !queue) return
-    strip.current?.setAttribute('data-paging', '')
+    strip.current?.toggleAttribute('data-paging', animate)
     const updated = new URLSearchParams(params)
     updated.delete('queue')
     if (next === 'cover') updated.delete('view')
@@ -68,7 +68,7 @@ export function usePlayerPages() {
   const settling = useRef<HTMLElement | null>(null)
   function flip(forward: boolean) {
     const next = order[slot + (forward ? 1 : -1)]
-    if (!queue && next) select(next)
+    if (!queue && next) select(next, false)
   }
   const drag = useRef<{
     id: number

@@ -5,11 +5,11 @@ import './PWAUpdatePrompt.css'
 
 export function PWAUpdatePrompt() {
   const update = useSyncExternalStore(subscribePWAUpdate, getPWAUpdate)
-  const [later, setLater] = useState(false)
+  const [later, setLater] = useState<typeof update>()
   if (!update.available) return null
-  if (later && !update.applying && !update.error) {
+  if (later === update && !update.applying) {
     return (
-      <button className="pwa-update-chip" onClick={() => setLater(false)}>
+      <button className="pwa-update-chip" onClick={() => setLater(undefined)}>
         有新版本
       </button>
     )
@@ -19,7 +19,7 @@ export function PWAUpdatePrompt() {
       <strong>新版本已准备好</strong>
       <p>{update.error ?? '更新页面会暂停播放并保存当前进度，也可以稍后更新。'}</p>
       <div>
-        <button disabled={update.applying} onClick={() => setLater(true)}>
+        <button disabled={update.applying} onClick={() => setLater(update)}>
           稍后
         </button>
         <button

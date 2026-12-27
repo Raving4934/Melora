@@ -156,6 +156,15 @@
     min-height: 48px;
   }
 
+  @media (max-height: 510px) {
+    .player-immersive[data-wide='false'] .queue-heading {
+      padding-right: var(--fnos-menu-width);
+    }
+    .player-immersive[data-wide='false'] .player-queue-back {
+      margin-right: 0;
+    }
+  }
+
   .now-playing-page[data-immersed='true'] {
     padding-top: var(--fnos-menu-bottom);
   }
