@@ -389,6 +389,7 @@ class PlaylistUpdateSheetTest {
             read = { result.copy(songs = newSongs, memberUids = newSongs.map { it.uid }, reportedTotal = newSongs.size) },
         )
         clickRead()
+        compose.onNodeWithTag("playlist-sync-content").performScrollToKey("playlist")
         waitPreview()
         val added = compose.onNodeWithText("新增 1000 首")
         val removed = compose.onNodeWithText("移除 1000 首")

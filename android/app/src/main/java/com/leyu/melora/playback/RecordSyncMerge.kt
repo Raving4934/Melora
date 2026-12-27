@@ -33,15 +33,19 @@ internal object RecordSyncMerge {
     )
 
     /** 从现有用户库格式提取可跨设备使用的记录。 */
-    fun project(library: JSONObject, books: JSONArray): JSONObject {
+    fun project(library: JSONObject, books: JSONArray, preserveWireKeys: Boolean = false): JSONObject {
         val shared = JSONObject()
         for (field in libraryFields) {
             val entries = if (field == "playlists") {
-                library.entries(field).mapNotNull(::projectPlaylist)
+                library.entries(field).mapNotNull { projectPlaylist(it, preserveWireKeys) }
             } else {
                 library.entries(field).filterNot(::isLocal).map { portable(it, field) }
             }
-            shared.put(field, JSONArray(entries.distinctBy { rowKey(field, it) }))
+            val audio = !preserveWireKeys && (field == "favorites" || field == "recents")
+            val rows = JSONArray(entries.distinctBy { if (audio) OnlineSong(it).audioUid else rowKey(field, it) })
+            // DAV 各字段独立记账。不能因为别的歌单、最近或收藏占用了同一编号便更名历史行。
+            if (audio && entries.any { it.optBoolean("isBookChapter") }) PortableChapterIds().projectRows(rows)
+            shared.put(field, rows)
         }
         copyClearTime(library, shared)
         val sharedBooks = (0 until books.length()).mapNotNull { index ->
@@ -63,7 +67,7 @@ internal object RecordSyncMerge {
 
     fun validateRemote(root: JSONObject): JSONObject {
         validate(root)
-        require(contentEquals(root, project(root.getJSONObject("library"), root.getJSONArray("books")))) {
+        require(contentEquals(root, project(root.getJSONObject("library"), root.getJSONArray("books"), preserveWireKeys = true))) {
             "同步文件包含设备专属数据、重复条目或未知字段"
         }
         return root
@@ -175,16 +179,22 @@ internal object RecordSyncMerge {
         }
     }
 
-    private fun projectPlaylist(row: JSONObject): JSONObject? {
+    private fun projectPlaylist(row: JSONObject, preserveWireKeys: Boolean = false): JSONObject? {
         val metadata = playlistSyncMetadata(row)
         val songs = row.entries(PLAYLIST_SONGS).filterNot(::isLocal)
             .map { portable(it, PLAYLIST_SONGS) }
-            .distinctBy { rowKey(PLAYLIST_SONGS, it) }
+            .distinctBy { if (preserveWireKeys) rowKey(PLAYLIST_SONGS, it) else OnlineSong(it).audioUid }
         if (row.getString("id").startsWith(LOCAL_PLAYLIST_PREFIX) && songs.isEmpty() && metadata == null) return null
+        val rows = JSONArray(songs)
+        if (!preserveWireKeys && songs.any { it.optBoolean("isBookChapter") }) {
+            val ids = PortableChapterIds()
+            if (metadata != null) ids.reservePlaylist(metadata, songs.map(::OnlineSong))
+            ids.projectRows(rows)
+        }
         return JSONObject()
             .put("id", row.getString("id"))
             .put("name", row.getString("name"))
-            .put(PLAYLIST_SONGS, JSONArray(songs))
+            .put(PLAYLIST_SONGS, rows)
             .apply {
                 metadata?.source?.let { source ->
                     put(IMPORT_SOURCE, JSONObject().put("source", source.source).put("value", source.value))
@@ -263,9 +273,9 @@ internal object RecordSyncMerge {
             originalSongs, leftSongs, rightSongs, identify = { rowKey(PLAYLIST_SONGS, it) },
         ) { uid, before, ours, theirs ->
             // 同步协议按平台编号定位，歌曲和章节不能按普通元数据变化静默覆盖。
-            val localKind = (ours ?: before)?.optBoolean("isBookChapter")
-            val remoteKind = (theirs ?: before)?.optBoolean("isBookChapter")
-            if (uid !in excluded && localKind != remoteKind) {
+            val localAudio = OnlineSong.from(ours ?: before)?.audioUid
+            val remoteAudio = OnlineSong.from(theirs ?: before)?.audioUid
+            if (uid !in excluded && localAudio != remoteAudio) {
                 choices.pick(
                     "playlists", id, "media:$uid", "歌单 · $title", ours, theirs,
                     fingerprint = { it?.let { song -> OnlineSong(song).audioUid } },
@@ -499,7 +509,7 @@ internal object RecordSyncMerge {
     }
 
     private fun sameVersion(field: String, left: JSONObject, right: JSONObject) = when (field) {
-        "favorites", "recents" -> OnlineSong(left).isBookChapter == OnlineSong(right).isBookChapter
+        "favorites", "recents" -> OnlineSong(left).audioUid == OnlineSong(right).audioUid
         "playlists" -> playlistEdits(left) == playlistEdits(right)
         "books" -> sameBookPoint(left, right)
         else -> true
@@ -517,7 +527,7 @@ internal object RecordSyncMerge {
         bookChapter(first) == bookChapter(second) &&
             first.getBoolean("completed") == second.getBoolean("completed") && bookPosition(first) == bookPosition(second)
 
-    fun bookChapter(row: JSONObject): String = rowKey(PLAYLIST_SONGS, row.getJSONObject("song"))
+    fun bookChapter(row: JSONObject): String = OnlineSong(row.getJSONObject("song")).audioUid
 
     fun bookPosition(row: JSONObject): Long =
         if (row.getBoolean("completed")) Long.MAX_VALUE else row.getLong("positionMs")
@@ -601,7 +611,9 @@ internal object RecordSyncMerge {
 
     private fun audioLabel(row: JSONObject): String {
         val song = OnlineSong(row)
-        return (if (song.isBookChapter) "章节" else "歌曲") + " · " + rowName(row, song.uid)
+        val album = BookListeningProgress.bookIdentity(song)?.second
+        val kind = if (!song.isBookChapter) "歌曲" else if (album == null) "章节" else "章节 · 专辑 $album"
+        return "$kind · " + rowName(row, song.uid)
     }
 
     private fun playlistLabel(row: JSONObject): String =
@@ -628,7 +640,7 @@ internal object RecordSyncMerge {
             val leftName = rowName(leftSong, rowKey(PLAYLIST_SONGS, leftSong))
             val rightName = rowName(rightSong, rowKey(PLAYLIST_SONGS, rightSong))
             val start = "$ours · 第 ${difference + 1} 首"
-            if (OnlineSong(leftSong).isBookChapter != OnlineSong(rightSong).isBookChapter) {
+            if (OnlineSong(leftSong).isBookChapter || OnlineSong(rightSong).isBookChapter) {
                 return "$start ${audioLabel(leftSong)}" to "$start ${audioLabel(rightSong)}"
             }
             return if (leftName != rightName) "$start $leftName" to "$start $rightName"

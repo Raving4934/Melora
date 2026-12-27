@@ -1153,13 +1153,14 @@ class PlayerSheetNavigationInstrumentedTest {
         expand()
         openQueue()
         val host = compose.onNodeWithTag("player-test-host")
-        host.performTouchInput {
-            swipe(Offset(width * 0.4f, height * 0.85f), Offset(width * 0.4f, height * 0.4f), 700)
-        }
-        compose.onNodeWithText("收起播放队列").assertIsDisplayed()
         val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher("80-row queue") {
             it.config.getOrNull(SemanticsProperties.CollectionInfo)?.rowCount == 80
         })
+        compose.awaitStable(list)
+        list.performTouchInput {
+            swipe(Offset(width * 0.4f, height * 0.85f), Offset(width * 0.4f, height * 0.2f), 700)
+        }
+        compose.onNodeWithText("收起播放队列").assertIsDisplayed()
         assertTrue("queue list must actually scroll", list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() > 0f)
         list.performScrollToIndex(0)
         compose.waitForIdle()

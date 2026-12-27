@@ -402,6 +402,37 @@ class SearchScreenInstrumentedTest {
         compose.awaitStable(compose.onNodeWithText("下一页匹配歌曲"))
     }
 
+    @Test fun clearingTheFieldReturnsToIdleAndForgetsSubmittedResultsOnRestore() {
+        cachePage(1, "清空前的歌曲", allPages = 1)
+        restoration.setContent {
+            MeloraTheme {
+                SongListStateProvider {
+                    SearchScreen(SearchCategory.Song, {}, {}, initialQuery = keyword)
+                }
+            }
+        }
+        val result = compose.onNodeWithText("清空前的歌曲")
+        compose.awaitStable(result)
+        compose.onNode(hasSetTextAction()).performTextReplacement("")
+        compose.awaitStable(compose.onNodeWithText(keyword))
+        result.assertDoesNotExist()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable(compose.onNodeWithText(keyword))
+        result.assertDoesNotExist()
+    }
+
+    @Test fun clickingTheEmptySongFooterContinuesAfterAFilteredPage() {
+        cachePage(1, allPages = 3)
+        cachePage(2, allPages = 3)
+        cachePage(3, "第三页匹配歌曲", allPages = 3)
+        openSearch()
+        val more = compose.onNode(hasText("当前页暂无匹配内容，上滑继续查找") and hasClickAction())
+        compose.awaitStable(more)
+        more.performClick()
+        compose.awaitStable(compose.onNodeWithText("第三页匹配歌曲"))
+        more.assertDoesNotExist()
+    }
+
     @Test fun swipingPastConsecutiveFilteredPagesFindsTheNextMatch() {
         cachePage(1, allPages = 3)
         cachePage(2, allPages = 3)

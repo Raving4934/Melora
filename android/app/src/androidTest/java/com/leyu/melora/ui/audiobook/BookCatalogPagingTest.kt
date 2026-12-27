@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookAvailability
+import com.leyu.melora.playback.sdk.KwBookUnavailableException
+import kotlinx.coroutines.runBlocking
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
@@ -63,6 +66,30 @@ class BookCatalogPagingTest {
                 }
             }
         }
+    }
+
+    @Test fun unavailableKuwoAlbumDisappearsFromTheCatalogWithoutChangingItsSnapshot() {
+        val original = page(1, 2, hasMore = false, total = 2)
+        show { original }
+        val first = compose.onNodeWithText("测试作品 1")
+        val second = compose.onNodeWithText("测试作品 2")
+        val before = compose.awaitStable(first)
+        second.assertIsDisplayed()
+        try {
+            runBlocking {
+                runCatching { KwBookAvailability.load("fixture_2") { throw KwBookUnavailableException(false) } }
+            }
+            compose.waitForIdle()
+            second.assertDoesNotExist()
+            assertEquals(before, compose.awaitStable(first))
+            val snapshot = checkNotNull(OnlineCache.peek<BookCatalogSnapshot>(key))
+            assertEquals(1, snapshot.page)
+            assertEquals(original.items, snapshot.items)
+        } finally {
+            KwBookAvailability.clear()
+        }
+        compose.awaitStable(second)
+        assertEquals(listOf(1), calls.toList())
     }
 
     @Test fun shortPagesFillTheViewportAndStopWhenTheCatalogEnds() {

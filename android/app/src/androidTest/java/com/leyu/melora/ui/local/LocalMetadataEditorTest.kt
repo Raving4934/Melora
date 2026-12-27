@@ -167,7 +167,7 @@ class LocalMetadataEditorTest {
             compose.waitUntil(5_000) { LocalMediaStore.find(local.id)?.title == "写回测试" }
             assertEquals("写回测试", LocalTagReader.read(context, local.uri)?.title)
         } finally {
-            LocalMediaStore.replaceAll(emptyList())
+            LocalMediaStore.init(context)
             file.delete()
             directory.deleteRecursively()
         }

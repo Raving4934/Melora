@@ -137,6 +137,7 @@ import com.leyu.melora.playback.sdk.songPageCodec
 import com.leyu.melora.ui.audiobook.BookCatalogContent
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.common.BrandBlue
+import com.leyu.melora.ui.common.bookAlbumDetailSaver
 import com.leyu.melora.ui.common.CardPlayButton
 import com.leyu.melora.ui.common.CoverPlayButton
 import com.leyu.melora.ui.common.CardWhite
@@ -710,7 +711,7 @@ internal fun BoardBookDetailContent(
 ) = key(platform.id, board.bangid) {
     val context = LocalContext.current
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
-    var opened by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    var opened by rememberSaveable(stateSaver = bookAlbumDetailSaver) { mutableStateOf<OnlinePlaylist?>(null) }
     BackHandler(enabled = opened == null, onBack = onBack)
     DetailPageHost(
         target = opened,
@@ -923,7 +924,7 @@ internal fun BoardDetailContent(
                         }
                     }
                     if (snapshot.isNotEmpty() && results.isEmpty()) item { EmptyState("没有匹配的歌曲") }
-                    itemsIndexed(results, key = { _, song -> song.uid }) { resultIndex, song ->
+                    itemsIndexed(results, key = { _, song -> song.audioUid }) { resultIndex, song ->
                         val index = filtered.sourceIndex(resultIndex)
                         OnlineSongRow(
                             song = song,
@@ -931,13 +932,13 @@ internal fun BoardDetailContent(
                             leadingIndex = if (tablet) index + 1 else null,
                             ranked = tablet,
                             selectionMode = selection.active,
-                            selected = song.uid in selection.selectedUids,
+                            selected = song.audioUid in selection.selectedUids,
                             highlightContainer = wide,
-                            isFavorite = song.uid in favoriteUids,
+                            isFavorite = song.audioUid in favoriteUids,
                             onMore = { moreSong = song },
                             onClick = play@{
                                 if (selection.active) {
-                                    selection.toggle(song.uid)
+                                    selection.toggle(song.audioUid)
                                     return@play
                                 }
                                 PlaybackController.playFromCollection(

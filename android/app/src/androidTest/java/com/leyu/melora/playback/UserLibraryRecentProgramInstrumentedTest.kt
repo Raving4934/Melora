@@ -97,7 +97,7 @@ class UserLibraryRecentProgramInstrumentedTest {
         assertEquals(90_000L, progressPrefs.getLong("duration:${target.uid}", 0L))
         assertTrue(progressPrefs.getBoolean("completed:${target.uid}", false))
         assertEquals(progressSnapshot, progressPrefs.all.filterKeys { it !in existingProgressKeys })
-        assertTrue("移除历史不能改变收藏", UserLibrary.isFavorite(target.uid))
+        assertTrue("移除历史不能改变收藏", UserLibrary.isFavorite(target.audioUid))
     }
 
     @Test

@@ -34,6 +34,31 @@ class DownloadCenterTest {
     }
 
     @Test
+    fun oldChapterTasksKeepEveryFileAndNeverExposeTheAliasAsMusic() = withRestartableStorage { storage, restart ->
+        fun chapter(album: String, mid: String = "123") = OnlineSong(songJson(null).put("isBookChapter", true)
+            .put("songmid", mid).put("albumId", album))
+        val first = chapter("11")
+        val alias = chapter("11", "MUSIC_123")
+        val second = chapter("22")
+        val entries = listOf("book:kw_123" to first, alias.uid to alias, second.uid to second, "custom" to second)
+        storage.writeText(JSONArray(entries.mapIndexed { i, (id, song) ->
+            recordJson(song.raw).put("id", id).put("savedUri", "content://fixture/$i")
+        }).toString())
+        repeat(2) {
+            restart()
+            val rows = DownloadCenter.records.value
+            assertEquals(4, rows.map { it.id }.toSet().size)
+            assertEquals(entries.indices.map { "content://fixture/$it" }, rows.map { it.savedUri })
+            assertEquals("content://fixture/0", DownloadCenter.saved(alias.audioUid)?.savedUri)
+            assertEquals("content://fixture/2", DownloadCenter.saved(second.audioUid)?.savedUri)
+            assertEquals("content://fixture/3", DownloadCenter.saved("custom")?.savedUri)
+            assertNull(DownloadCenter.saved("kw_123"))
+            assertNull(DownloadCenter.saved("kw_MUSIC_123"))
+            storage.writeText(JSONArray(rows.map(DownloadCenter::recordToJson)).toString())
+        }
+    }
+
+    @Test
     fun missingOrCorruptPrimaryRecoversPausedBatchAndLegacySavedResource() = withRestartableStorage { storage, restart ->
         val pendingIds = (0 until 205).map { "kw_batch-$it" }
         val legacy = JSONArray().apply {
@@ -266,6 +291,24 @@ class DownloadCenterTest {
         } finally { DownloadCenter.remove(taskId) }
     }
 
+    @Test fun rejectedUpgradeAndCancellationKeepRecoveredFileAddressAndMeasuredSpec() {
+        val id = "upgrade-address-recovery"
+        val song = OnlineSong(songJson(null))
+        val spec = AudioSpecification("audio/flac", 48_000, -1, 24)
+        try {
+            for (cancel in listOf(false, true)) {
+                DownloadCenter.start(song, "下载", id = id)
+                DownloadCenter.done(id, "完成", "old.flac", "file:///fixture/old.flac")
+                val old = requireNotNull(DownloadCenter.saved(id))
+                DownloadCenter.start(song, "升级中", id = id)
+                DownloadCenter.rememberSavedResource(old, "content://fixture/recovered", spec)
+                if (cancel) DownloadCenter.cancelTask(id, old) else DownloadCenter.restoreRecord(id, old)
+                assertEquals(old.copy(savedUri = "content://fixture/recovered", audioSpec = spec),
+                    DownloadCenter.saved(id))
+            }
+        } finally { DownloadCenter.remove(id) }
+    }
+
     @Test fun rejectedUpgradeRestoresOldResourceWithoutRemovingOtherRecords() {
         val id = "upgrade-restore-test"
         val otherId = "upgrade-restore-other"
@@ -278,6 +321,11 @@ class DownloadCenterTest {
             DownloadCenter.restoreRecord(id, old)
             assertEquals(old, DownloadCenter.records.value.first { it.id == id })
             assertTrue(DownloadCenter.records.value.any { it.id == otherId })
+            DownloadCenter.start(OnlineSong(songJson(null)), "升级期间删除旧文件", id = id)
+            DownloadCenter.clearSaved(id, expectedUri = old.savedUri)
+            DownloadCenter.restoreRecord(id, old)
+            assertNull(DownloadCenter.saved(id))
+            DownloadCenter.start(OnlineSong(songJson(null)), "无旧记录", id = id)
             DownloadCenter.restoreRecord(id, null)
             assertFalse(DownloadCenter.records.value.any { it.id == id })
             assertTrue(DownloadCenter.records.value.any { it.id == otherId })

@@ -263,11 +263,10 @@ internal fun LocalSongsPage(
                 scrollToTop()
             }
         }
-        BackHandler(enabled = compactSearch, onBack = closeSearch)
-        BackHandler(enabled = !compactSearch && (selection.active || hasQuery || onBack != null)) {
+        BackHandler(enabled = selection.active || compactSearch || hasQuery || onBack != null) {
             when {
                 selection.active -> selection.finish()
-                hasQuery -> closeSearch()
+                compactSearch || hasQuery -> closeSearch()
                 else -> onBack?.invoke()
             }
         }

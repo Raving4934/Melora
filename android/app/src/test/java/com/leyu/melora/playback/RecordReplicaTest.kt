@@ -80,6 +80,37 @@ class RecordReplicaTest {
     }
 
     @Test
+    fun aliasDeduplicationLeavesWireKeysAndTombstonesIntactWhileDifferentBooksNeedAChoice() {
+        fun favorite(mid: String, book: String) = RecordSyncMerge.project(
+            JSONObject().put("favorites", JSONArray().put(JSONObject().put("name", "同名章节").put("source", "kw")
+                .put("songmid", mid).put("albumId", book).put("isBookChapter", true))), JSONArray())
+        val empty = RecordHeads(emptyList())
+        val first = empty.edit(RecordReplica(phone), recordDocument(), favorite("123", "11"))
+        val second = empty.edit(RecordReplica(tablet), recordDocument(), favorite("123", "22"))
+        val concurrent = RecordHeads(listOf(first, second))
+        val choice = concurrent.view(first, emptyMap()).conflicts.single()
+        assertTrue(choice.localLabel.contains("11"))
+        assertTrue(choice.remoteLabel.contains("22"))
+        val settled = roundTrip(concurrent.view(first, mapOf(choice.key to false)).decided)
+        assertTrue(RecordSyncMerge.contentEquals(favorite("123", "22"),
+            RecordHeads(listOf(settled, second)).view(settled, emptyMap()).records))
+
+        val alias = empty.edit(RecordReplica(tablet), recordDocument(), favorite("MUSIC_123", "11"))
+        val linked = RecordHeads(listOf(first, alias))
+        val previous = linked.view(first, emptyMap()).records
+        val current = RecordSyncMerge.project(previous.getJSONObject("library"), JSONArray())
+        assertEquals(1, current.getJSONObject("library").getJSONArray("favorites").length())
+        val cleaned = roundTrip(linked.edit(first, previous, current))
+        val reconciled = RecordHeads(listOf(cleaned, alias))
+        assertTrue(RecordSyncMerge.contentEquals(current, reconciled.view(cleaned, emptyMap()).records))
+        val removed = roundTrip(reconciled.edit(cleaned, current, recordDocument()))
+        assertEquals(setOf("kw_123", "kw_MUSIC_123"), removed.edits.keys.map { it.id }.toSet())
+        assertTrue(removed.edits.values.all { it.value == null })
+        assertTrue(RecordSyncMerge.contentEquals(recordDocument(),
+            RecordHeads(listOf(removed, alias)).view(removed, emptyMap()).records))
+    }
+
+    @Test
     fun sameDeviceRewindSurvivesLaterProgressUntilEveryCandidateHasSeenIt() {
         val baseline = bookAt(100_000, 1)
         val started = RecordHeads(emptyList()).edit(RecordReplica(phone), recordDocument(), baseline)

@@ -95,6 +95,42 @@ class SkeletonViewportInstrumentedTest {
         placeholder.assertDoesNotExist()
     }
 
+    @Test fun sectionWaitsWithATrueSizePlaceholderAndNeverExposesAnEarlyEmptyState() {
+        val loading = mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            Box(Modifier.testTag("section")) {
+                SkeletonCrossfade(
+                    loading = loading.value,
+                    skeleton = { Box(Modifier.height(64.dp).fillMaxSize().testTag("skeleton-frame")) },
+                ) {
+                    Box(Modifier.height(64.dp).fillMaxSize().testTag("actual-frame"))
+                }
+            }
+        }
+        val section = compose.onNodeWithTag("section")
+        val skeleton = compose.onNodeWithTag("skeleton-frame")
+        val actual = compose.onNodeWithTag("actual-frame")
+        compose.mainClock.advanceTimeBy(80)
+        val before = section.fetchSemanticsNode().boundsInRoot
+        assertTrue(before.height > 0)
+        actual.assertDoesNotExist()
+        skeleton.assertDoesNotExist()
+        loading.value = false
+        compose.mainClock.advanceTimeBy(80)
+        skeleton.assertDoesNotExist()
+        assertEquals(before, actual.fetchSemanticsNode().boundsInRoot)
+        loading.value = true
+        compose.mainClock.advanceTimeBy(260)
+        assertEquals(before, skeleton.fetchSemanticsNode().boundsInRoot)
+        loading.value = false
+        compose.mainClock.advanceTimeByFrame()
+        skeleton.assertExists()
+        compose.mainClock.advanceTimeBy(750)
+        skeleton.assertDoesNotExist()
+        assertEquals(before, actual.fetchSemanticsNode().boundsInRoot)
+    }
+
     @Test fun portraitSongListAddsRowsWithTheSameCoverSize() {
         show(348.dp, 510.dp) { SkeletonSongList(Modifier.fillMaxSize()) }
         readFrame("songs-light") { frame ->

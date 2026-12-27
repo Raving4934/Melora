@@ -260,6 +260,11 @@ class MainActivity : ComponentActivity() {
             observeFirstAppFrame()
             if (BuildConfig.DEBUG) runDebugActions()
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                // 备份作业也能启动进程。仅在启动屏障通过且界面仍在前台时请求自动恢复。
+                runPlaybackMaintenance("前台连接播放服务") { PlaybackController.init(this@MainActivity) }
+                PlaybackController.checkLocalQueue(this@MainActivity)
+                PlaylistAutoUpdate.onForeground(this@MainActivity)
+                WebDavSync.onForeground(this@MainActivity)
                 if (MeloraSettings.showDesktopLyrics.value) DesktopLyricService.setEnabled(this@MainActivity)
                 launch {
                     appUpdater.state.collect { state ->
@@ -369,14 +374,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resetRootBackConfirmation()
-        lifecycleScope.launch {
-            (application as MeloraApplication).awaitStartup()
-            // 进程可能仍在而播放服务已退出；重进界面也必须走同一个队列恢复入口。
-            runPlaybackMaintenance("前台连接播放服务") { PlaybackController.init(this@MainActivity) }
-            PlaybackController.checkLocalQueue(this@MainActivity)
-            PlaylistAutoUpdate.onForeground(this@MainActivity)
-            WebDavSync.onForeground(this@MainActivity)
-        }
     }
 
     private fun observeFirstAppFrame() {

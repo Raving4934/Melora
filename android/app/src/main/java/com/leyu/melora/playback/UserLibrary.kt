@@ -126,7 +126,7 @@ object UserLibrary {
         var favorites: List<OnlineSong> = UserLibrary.favorites.value
             set(value) {
                 field = value
-                favoriteUids = value.mapTo(linkedSetOf()) { it.uid }
+                favoriteUids = value.mapTo(linkedSetOf()) { it.audioUid }
             }
         var recents: List<OnlineSong> = recordedRecents
         var playlists: List<UserPlaylist> = UserLibrary.playlists.value
@@ -246,8 +246,11 @@ object UserLibrary {
     private fun applyRoot(root: JSONObject, sync: Boolean = true) {
         val snapshot = Snapshot()
         snapshot.historyClearedAt = root.optLong("historyClearedAt").coerceIn(0L, MAX_LIBRARY_TIMESTAMP)
-        snapshot.favorites = parseSongs(root.optJSONArray("favorites"))
-        snapshot.recents = parseSongs(root.optJSONArray("recents"))
+        snapshot.favorites = parseSongs(root.optJSONArray("favorites")).distinctBy(OnlineSong::audioUid)
+        val recentChapters = hashSetOf<String>()
+        snapshot.recents = parseSongs(root.optJSONArray("recents")).filter {
+            !it.isBookChapter || recentChapters.add(it.audioUid)
+        }
         snapshot.favoritePlaylists = root.optJSONArray("favoritePlaylists")?.let { array ->
             (0 until array.length()).mapNotNull { OnlinePlaylist.from(array.optJSONObject(it)) }
         }.orEmpty().distinctBy { "${it.source}_${it.id}" }
@@ -366,7 +369,7 @@ object UserLibrary {
     fun isFavorite(uid: String): Boolean = uid in favoriteUids.value
 
     fun toggleFavorite(song: OnlineSong) {
-        BackupStateLock.write { setFavorites(listOf(song), favorite = !isFavorite(song.uid)) }
+        BackupStateLock.write { setFavorites(listOf(song), favorite = !isFavorite(song.audioUid)) }
     }
 
     /** 批量设置而非逐首反转，一次持久化；重复取消不会意外重新收藏。 */
@@ -378,8 +381,14 @@ object UserLibrary {
     }
 
     fun markPlayed(song: OnlineSong) = record {
-        val recent = OnlineSong(JSONObject(song.raw.toString()).put("playedAt", playbackTimestamp()))
-        recents = (listOf(recent) + recents.filterNot { it.uid == song.uid }).retainHistory(MAX_RECENTS, OnlineSong::source)
+        val identity = song.audioUid
+        // 目录可能返回裸编号，仍沿用已同步的本章槽位，避免重播变成「删除旧行并新增同号行」。
+        val previous = if (song.isBookChapter) recents.firstOrNull { it.audioUid == identity } else null
+        val recent = OnlineSong(JSONObject(song.raw.toString()).apply {
+            put("playedAt", playbackTimestamp())
+            if (previous != null && previous.uid != song.uid) put("songmid", previous.songmid)
+        })
+        recents = (listOf(recent) + recents.filterNot { it.audioUid == identity }).retainHistory(MAX_RECENTS, OnlineSong::source)
         true
     }
 
@@ -387,7 +396,7 @@ object UserLibrary {
     fun removeRecentProgram(song: OnlineSong) {
         if (!song.isBookChapter) return
         mutate(shouldPersist = { it }) {
-            val nextRecents = recents.filterNot { it.isBookChapter && it.uid == song.uid }
+            val nextRecents = recents.filterNot { it.isBookChapter && it.audioUid == song.audioUid }
             if (nextRecents.size == recents.size) return@mutate false
             recents = nextRecents
             true
@@ -583,7 +592,7 @@ object UserLibrary {
         val playlist = draft.copy(
             id = "pl_${UUID.randomUUID()}",
             name = draft.name.ifBlank { "新建歌单" },
-            songs = draft.songs.distinctBy { it.uid },
+            songs = draft.songs.distinctBy { it.audioUid },
         )
         playlists = playlists + playlist
         playlist
@@ -633,32 +642,25 @@ object UserLibrary {
         shouldPersist = { it != null && it > 0 },
     ) {
         val playlist = playlists.firstOrNull { it.id == id } ?: return@mutate null
-        val knownUids = playlist.songs.mapTo(hashSetOf()) { it.uid }
-        val additions = songs.filter { knownUids.add(it.uid) }
-        if (additions.isEmpty()) return@mutate 0
+        val knownUids = playlist.songs.mapTo(hashSetOf()) { it.audioUid }
+        val selected = songs.filter { knownUids.add(it.audioUid) }
+        if (selected.isEmpty()) return@mutate 0
 
-        val addedUids = additions.mapTo(linkedSetOf()) { it.uid }
-        val localAdditions = if (playlist.importSource == null) emptySet() else {
-            // 只有撤销明确的手动移除才恢复源管理；原先缺详情的成员由用户补入时属于本地添加。
-            val restoredSourceSongs = playlist.lastSyncedUids.orEmpty() intersect playlist.excludedImportedUids
-            playlist.locallyAddedUids + (addedUids - restoredSourceSongs)
-        }
-        val updated = playlist.copy(songs = playlist.songs + additions,
-            excludedImportedUids = playlist.excludedImportedUids - addedUids, locallyAddedUids = localAdditions)
+        val updated = playlist.withAddedSongs(selected)
         playlists = playlists.map { if (it.id == id) updated else it }
-        additions.size
+        selected.size
     }
 
     fun removeFromPlaylist(id: String, uid: String) {
         mutate(shouldPersist = { it }) {
             val playlist = playlists.firstOrNull { it.id == id } ?: return@mutate false
-            val songs = playlist.songs.filterNot { it.uid == uid }
-            if (songs.size == playlist.songs.size) return@mutate false
-            val exclusions = if (uid in playlist.lastSyncedUids.orEmpty()) {
-                playlist.excludedImportedUids + uid
+            val stored = playlist.songs.firstOrNull { it.audioUid == uid } ?: return@mutate false
+            val songs = playlist.songs.filterNot { it.audioUid == uid }
+            val exclusions = if (stored.uid in playlist.lastSyncedUids.orEmpty()) {
+                playlist.excludedImportedUids + stored.uid
             } else playlist.excludedImportedUids
             val updated = playlist.copy(songs = songs, excludedImportedUids = exclusions,
-                locallyAddedUids = playlist.locallyAddedUids - uid)
+                locallyAddedUids = playlist.locallyAddedUids - stored.uid)
             playlists = playlists.map { if (it.id == id) updated else it }
             true
         }
@@ -678,9 +680,9 @@ internal fun updatedFavoriteSongs(
     favorite: Boolean,
 ): List<OnlineSong> {
     if (!favorite) {
-        val removed = selected.mapTo(hashSetOf()) { it.uid }
-        return current.filterNot { it.uid in removed }
+        val removed = selected.mapTo(hashSetOf()) { it.audioUid }
+        return current.filterNot { it.audioUid in removed }
     }
-    val existing = current.mapTo(hashSetOf()) { it.uid }
-    return selected.filter { existing.add(it.uid) }.asReversed() + current
+    val existing = current.mapTo(hashSetOf()) { it.audioUid }
+    return selected.filter { existing.add(it.audioUid) }.asReversed() + current
 }

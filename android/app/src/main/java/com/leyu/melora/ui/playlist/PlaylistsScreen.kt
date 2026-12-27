@@ -58,7 +58,6 @@ import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SkeletonGrid
-import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.FastScrollToTopEffect
@@ -188,17 +187,17 @@ fun PlaylistsScreen(
                     OnlineCache.replaceIfSame(pageKey, previous, snapshot)
                     0L
                 } else {
-                    OnlineCache.putPageIfCurrent(requestToken, pageKey, snapshot.takeIf { it.list.isNotEmpty() })
+                    OnlineCache.putPageIfCurrent(requestToken, pageKey, snapshot.takeIf { it.list.isNotEmpty() || it.hasMore })
                         ?: return@onSuccess
                 }
                 catalog = snapshot
                 loading = false
-                if (writtenAtMs > 0L) {
+                if (writtenAtMs > 0L && snapshot.list.isNotEmpty()) {
                     OnlineCache.persistPlaylistFirstPage(context, pageKey, snapshot, requestToken, writtenAtMs)
                 }
             }.onFailure {
                 if (!requests.isCurrent(request)) return@onFailure
-                if (catalog.list.isEmpty()) error = it.catalogMessage("歌单加载失败")
+                if (catalog.list.isEmpty() && kind != PlaylistLoad.More) error = it.catalogMessage("歌单加载失败")
                 else PlaybackController.postMessage(context, it.catalogMessage("歌单同步失败"))
             }
         } finally {
@@ -252,10 +251,8 @@ fun PlaylistsScreen(
                         .padding(top = 8.dp),
                 ) {
                     val columns = responsiveGridColumns(maxWidth, horizontalSpacing = CatalogGridSpacing)
-                    val skeleton = rememberSkeletonVisible(pageKey, loading)
-                    if (loading && !skeleton) return@BoxWithConstraints
                     SkeletonCrossfade(
-                        visible = skeleton,
+                        loading = loading,
                         modifier = Modifier.fillMaxSize(),
                         skeleton = {
                             SkeletonGrid(
@@ -293,26 +290,28 @@ fun PlaylistsScreen(
                                 ),
                             ) {
                                 // 空态同样由滚动列表接手手势，留在当前分类即可下拉重试。
-                                if (playlists.isEmpty()) {
+                                if (playlists.isEmpty() && !hasMore) {
                                     item(key = "empty") {
                                         EmptyState("该分类暂无歌单", Modifier.fillParentMaxSize())
                                     }
-                                } else {
+                                } else if (playlists.isNotEmpty()) {
                                     playlistGridItems(playlists, columns, spacing = CatalogGridSpacing) { openedPlaylist = it }
                                 }
                                 if (hasMore) {
                                     item(key = footerKey) {
                                         Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 16.dp),
+                                            modifier = Modifier.fillMaxWidth(),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                if (loadingMore) "正在加载…" else "上滑加载更多",
+                                                when {
+                                                    loadingMore -> "正在加载…"
+                                                    playlists.isEmpty() -> "当前页暂无可显示的歌单，点击继续查找"
+                                                    else -> "上滑加载更多"
+                                                },
                                                 fontSize = 13.sp,
                                                 color = BrandBlue,
-                                                modifier = Modifier.clickable(enabled = !loadingMore) { loadMore() },
+                                                modifier = Modifier.clickable(enabled = !loadingMore) { loadMore() }.padding(vertical = 16.dp),
                                             )
                                         }
                                     }

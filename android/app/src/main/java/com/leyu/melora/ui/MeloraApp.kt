@@ -11,6 +11,7 @@ import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -408,7 +409,7 @@ internal fun drawerTarget(offset: Float, width: Float, velocity: Float): Float =
 private fun Modifier.drawerSwipeable(
     drawerOffset: Animatable<Float, AnimationVector1D>,
     drawerWidthPx: Float,
-    drawerSpring: AnimationSpec<Float>,
+    drawerMotion: AnimationSpec<Float>,
     scope: CoroutineScope,
 ): Modifier = draggable(
     state = rememberDraggableState { delta ->
@@ -422,7 +423,7 @@ private fun Modifier.drawerSwipeable(
     onDragStopped = { velocity ->
         drawerOffset.animateTo(
             drawerTarget(drawerOffset.value, drawerWidthPx, velocity),
-            drawerSpring,
+            drawerMotion,
             initialVelocity = velocity,
         )
     },
@@ -513,11 +514,12 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         derivedStateOf { canOpenDrawer && drawerOffset.value > 0.5f }
     }
     // 临界阻尼：侧栏推页不来回弹（0.85 会过冲，表现为页面左右"皮筋"）
-    val drawerSpring = spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
+    val drawerMotion: AnimationSpec<Float> = if (MeloraAppearance.isEInk) snap()
+        else spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
     var pendingDrawerTab by remember { mutableStateOf<Int?>(null) }
     fun closeDrawer() {
         pendingDrawerTab = null
-        scope.launch { drawerOffset.animateTo(0f, drawerSpring) }
+        scope.launch { drawerOffset.animateTo(0f, drawerMotion) }
     }
     androidx.compose.runtime.LaunchedEffect(canOpenDrawer) {
         if (!canOpenDrawer) {
@@ -534,7 +536,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
         }
     }
     val openDrawer: (() -> Unit)? = if (!canOpenDrawer) null else {
-        { scope.launch { drawerOffset.animateTo(drawerWidthPx, drawerSpring) } }
+        { scope.launch { drawerOffset.animateTo(drawerWidthPx, drawerMotion) } }
     }
 
     // 与播放层使用同一状态，清空后同时撤销底栏占位和所有旧曲目展示。
@@ -582,7 +584,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     if (!canOpenDrawer) Modifier else Modifier.drawerSwipeable(
                         drawerOffset = drawerOffset,
                         drawerWidthPx = drawerWidthPx,
-                        drawerSpring = drawerSpring,
+                        drawerMotion = drawerMotion,
                         scope = scope,
                     ),
                 )
@@ -718,7 +720,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                         if (!canOpenDrawer) Modifier else Modifier.drawerSwipeable(
                             drawerOffset = drawerOffset,
                             drawerWidthPx = drawerWidthPx,
-                            drawerSpring = drawerSpring,
+                            drawerMotion = drawerMotion,
                             scope = scope,
                         ),
                     ),
@@ -885,7 +887,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     .drawerSwipeable(
                         drawerOffset = drawerOffset,
                         drawerWidthPx = drawerWidthPx,
-                        drawerSpring = drawerSpring,
+                        drawerMotion = drawerMotion,
                         scope = scope,
                     ),
             )

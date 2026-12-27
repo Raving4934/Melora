@@ -560,7 +560,7 @@ internal fun PlaylistUpdateContent(
                 item("added-heading") {
                     UpdateGroupHeading("新增 · ${preview.added.size} 首", palette.brand, palette)
                 }
-                itemsIndexed(preview.added, key = { _, song -> "add:${song.uid}" }) { index, song ->
+                itemsIndexed(preview.added, key = { _, song -> "add:${song.audioUid}" }) { index, song ->
                     UpdateDiffSongRow(
                         prefix = "+",
                         song = song,
@@ -573,7 +573,7 @@ internal fun PlaylistUpdateContent(
                 item("removed-heading") {
                     UpdateGroupHeading("移除 · ${preview.removed.size} 首", palette.accent, palette)
                 }
-                itemsIndexed(preview.removed, key = { _, song -> "remove:${song.uid}" }) { index, song ->
+                itemsIndexed(preview.removed, key = { _, song -> "remove:${song.audioUid}" }) { index, song ->
                     UpdateDiffSongRow(
                         prefix = "−",
                         song = song,

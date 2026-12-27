@@ -185,7 +185,9 @@ class PlayerCoverPickerTest {
     @Test
     fun lighterPlayerPickerHasOnlyItsScrimInBothAppThemes() {
         val originalDark = MeloraAppearance.isDark
+        val originalInk = MeloraAppearance.isEInk
         try {
+            compose.runOnUiThread { MeloraAppearance.isEInk = false }
             compose.setContent {
                 PlayerAppearanceProvider(dark = false) {
                     PlayerCoverPicker(
@@ -210,7 +212,10 @@ class PlayerCoverPickerTest {
                 assertEquals("Picker background alpha when appDark=$appDark", 0.94f, pixel.alpha, 0.02f)
             }
         } finally {
-            compose.runOnIdle { MeloraAppearance.isDark = originalDark }
+            compose.runOnIdle {
+                MeloraAppearance.isDark = originalDark
+                MeloraAppearance.isEInk = originalInk
+            }
         }
     }
 

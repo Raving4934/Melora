@@ -554,11 +554,24 @@ internal fun FullPlayerControls(
     }
 
     if (shared) {
-        Row(Modifier.fillMaxWidth().testTag("player-compact-shared-transport"), verticalAlignment = Alignment.CenterVertically) {
-            val slot = Modifier.weight(1f).height(48.dp)
-            PlaybackOptions(slot)
-            Primary(slot, slot)
-            QueueAndMore(slot)
+        Layout(
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("player-compact-shared-transport"),
+            content = {
+                PlaybackOptions(Modifier)
+                Primary(Modifier, Modifier)
+                QueueAndMore(Modifier)
+            },
+        ) { buttons, constraints ->
+            // 按边界取整，避免等权分配把所有余数像素堆到主键同一侧。
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            fun edge(index: Int) = (width.toFloat() * index / buttons.size).roundToInt()
+            val slots = buttons.mapIndexed { index, button ->
+                button.measure(Constraints.fixed(edge(index + 1) - edge(index), height))
+            }
+            layout(width, height) {
+                slots.forEachIndexed { index, slot -> slot.placeRelative(edge(index), 0) }
+            }
         }
     } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {

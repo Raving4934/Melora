@@ -36,6 +36,7 @@ import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.BookShelfTitles
 import com.leyu.melora.playback.sdk.bookCatalogTtlMs
 import com.leyu.melora.playback.sdk.KwBookApi
+import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.common.*
@@ -232,6 +233,9 @@ internal fun BookCatalogContent(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var snapshot by remember { mutableStateOf(OnlineCache.peek<BookCatalogSnapshot>(cacheKey) ?: BookCatalogSnapshot()) }
+    // 同一份原始快照负责续页和缓存。打开目录后才确认失效的作品只从可见卡片中移除。
+    val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
+    val visibleBooks = remember(snapshot, exclusions) { KwBookAvailability.visible(snapshot.items, exclusions) }
     var loadState by remember { mutableStateOf(if (snapshot.page == 0) BookLoad.Initial else BookLoad.Idle) }
     var error by remember { mutableStateOf<String?>(null) }
     var firstPageGeneration by remember { mutableIntStateOf(0) }
@@ -270,6 +274,7 @@ internal fun BookCatalogContent(
         scope.launch { load(snapshot.page + 1) }
     }
     LaunchedEffect(Unit) {
+        KwBookAvailability.prune()
         if (snapshot.page == 0) {
             OnlineCache.hydrateBookPage(context, cacheKey)?.let {
                 snapshot = it
@@ -292,7 +297,7 @@ internal fun BookCatalogContent(
             refreshing = loadState == BookLoad.Refresh,
             onRefresh = ::refresh,
         ) {
-            BookGrid(listState, snapshot.items, loadState == BookLoad.Initial || loadState == BookLoad.Refresh, error, snapshot.hasMore, loadState == BookLoad.More,
+            BookGrid(listState, visibleBooks, loadState == BookLoad.Initial || loadState == BookLoad.Refresh, error, snapshot.hasMore, loadState == BookLoad.More,
                 ::refresh, ::loadMore, onOpen, firstPageGeneration, pullEnabled, padding = padding, emptyMessage = emptyMessage)
         }
     }
@@ -482,7 +487,7 @@ private fun BookGrid(
             }
             if (hasMore) item(footerKey) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                    if (loadingMore) CircularProgressIndicator(Modifier.size(18.dp), color = BrandBlue, strokeWidth = 1.7.dp)
+                    if (loadingMore) MeloraWaitingIndicator(Modifier.size(18.dp), color = BrandBlue, strokeWidth = 1.7.dp)
                     else Text("点击加载更多", fontSize = 13.sp, color = BrandBlue, modifier = Modifier.clickable(onClick = onLoadMore).padding(8.dp))
                 }
             } else if (playlists.isNotEmpty() && !loading) item("end") {

@@ -154,6 +154,27 @@ class SourceResolverPolicyTest {
     }
 
     @Test
+    fun knownChapterAliasesUseTheOriginalCatalogObjectAndIsolateBooks() {
+        fun chapter(mid: String, album: String) = OnlineSong(JSONObject().put("source", "kw")
+            .put("songmid", mid).put("albumId", album).put("isBookChapter", true))
+        val original = chapter("123", "11")
+        val alias = chapter("MUSIC_123", "kw:book_album_11")
+        val other = chapter("123", "22")
+        fun resolve(track: OnlineSong, metadata: OnlineSong) = SourceResolver.scriptResolution(track,
+            LxScriptPool.ScriptResult("128k", "fixture", JSONObject().put("url", "https://example.test/fixture")
+                .put("musicInfo", metadata.raw).put("resourceId", "same-file")))
+        val accepted = requireNotNull(resolve(original, alias))
+        assertTrue(accepted.song === original)
+        assertEquals(accepted.resourceId, resolve(alias, original)?.resourceId)
+        assertNotEquals(accepted.resourceId, resolve(other, other)?.resourceId)
+        assertNull(resolve(original, other))
+        assertNull(resolve(original, chapter("123", "null")))
+        assertNull(resolve(original, chapter("MUSIC_123", "")))
+        assertNull(resolve(original, chapter("MUSIC_00123", "11")))
+        assertEquals("123", original.songmid)
+    }
+
+    @Test
     fun chapterResponsesPreserveCatalogIdentityAndRejectContradictoryMetadata() {
         val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "rid-526")
             .put("name", "孤独患者").put("albumId", "book-a").put("bookOrdinal", 526).put("isBookChapter", true))

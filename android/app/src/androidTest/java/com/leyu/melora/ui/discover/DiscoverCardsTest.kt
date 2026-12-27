@@ -15,6 +15,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -56,10 +57,10 @@ class DiscoverCardsTest {
                         DiscoverHeader(
                             availableWidth = 288.dp,
                             daily = DiscoverRecommendation(
-                                RecommendationSongs.Daily, null, null, loading = true, failed = false,
+                                RecommendationSongs.Daily, emptyList(), null, loading = true, failed = false,
                                 date = DiscoverDateInfo("31", "Dec"),
                             ),
-                            guess = DiscoverRecommendation(RecommendationSongs.Guess, null, null, loading = false, failed = true),
+                            guess = DiscoverRecommendation(RecommendationSongs.Guess, emptyList(), null, loading = false, failed = true),
                             onOpen = { actions += it.kind }, onPlay = { actions += "play" },
                             onShortcut = { actions += it.name },
                         )
@@ -106,15 +107,17 @@ class DiscoverCardsTest {
                         )
                         DiscoverTabletRecommendations(
                             daily = DiscoverRecommendation(
-                                RecommendationSongs.Daily, null, null, loading = true, failed = false,
+                                RecommendationSongs.Daily, emptyList(), null, loading = true, failed = false,
                             ),
                             guess = DiscoverRecommendation(
-                                RecommendationSongs.Guess, songs.first().takeIf { loaded.value }, null,
+                                RecommendationSongs.Guess, if (loaded.value) songs else emptyList(), null,
                                 loading = !loaded.value, failed = false,
                             ),
-                            guessSongs = if (loaded.value) songs else emptyList(),
                             onOpen = { actions += it.kind },
-                            onPlay = { actions += "play_${it.kind}" },
+                            onPlay = {
+                                assertEquals(songs, it.songs)
+                                actions += "play_${it.type.kind}"
+                            },
                             onPlayGuessSong = { actions += "song_${it.songmid}" },
                             onToggleFavorite = { actions += "favorite_${it.songmid}" },
                         )
@@ -133,13 +136,14 @@ class DiscoverCardsTest {
         compose.onNodeWithContentDescription("搜索").performClick()
         compose.onNodeWithText("每日推荐").performClick()
         compose.onNodeWithText("猜你喜欢").performClick()
+        compose.onAllNodesWithText("播放全部")[1].assertIsDisplayed().performClick()
         compose.onNodeWithText("推荐歌曲 2", substring = true).assertHasClickAction().performClick()
         compose.onAllNodesWithContentDescription("收藏到我的列表")[1].performClick()
         compose.onNodeWithText("推荐歌曲 3", substring = true).assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(
                 listOf("Million", "New", "Playlists", "Charts", "search", "daily", "guess",
-                    "song_test_discover_2", "favorite_test_discover_2"),
+                    "play_guess", "song_test_discover_2", "favorite_test_discover_2"),
                 actions,
             )
         }

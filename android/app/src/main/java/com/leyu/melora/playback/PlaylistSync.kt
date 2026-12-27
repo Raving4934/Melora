@@ -25,10 +25,10 @@ internal class PlaylistSyncPreview(
     private val updatedSnapshot = candidate.toJson().toString()
     val updated: UserLibrary.UserPlaylist = playlistFromJson(JSONObject(updatedSnapshot))
     private val oldSongs = playlistFromJson(JSONObject(expectedSnapshot)).songs
-    private val oldUids = oldSongs.mapTo(hashSetOf()) { it.uid }
-    private val newUids = updated.songs.mapTo(hashSetOf()) { it.uid }
-    val added: List<OnlineSong> = updated.songs.filterNot { it.uid in oldUids }
-    val removed: List<OnlineSong> = oldSongs.filterNot { it.uid in newUids }.distinctBy { it.uid }
+    private val oldUids = oldSongs.mapTo(hashSetOf()) { it.audioUid }
+    private val newUids = updated.songs.mapTo(hashSetOf()) { it.audioUid }
+    val added: List<OnlineSong> = updated.songs.filterNot { it.audioUid in oldUids }
+    val removed: List<OnlineSong> = oldSongs.filterNot { it.audioUid in newUids }.distinctBy { it.audioUid }
     val firstBinding: Boolean = expected.importSource == null || expected.lastSyncedUids == null
     val hasChanges: Boolean = expectedSnapshot != updatedSnapshot
     fun snapshotForCommit(): UserLibrary.UserPlaylist = playlistFromJson(JSONObject(updatedSnapshot))
@@ -48,31 +48,37 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
     val remoteUids = (memberUids + details.keys).toCollection(linkedSetOf())
     require(remoteUids.isNotEmpty()) { "原歌单为空、私密或不可访问，为避免误删，未更新本地歌单。" }
     val baseline = before.lastSyncedUids.orEmpty()
-    val localSongs = before.songs.filter {
+    // 自建歌单首次绑定前允许同平台编号共存。先分配可独立增删的来源编号，再比较远端成员。
+    val stored = if (before.importSource == null && before.songs.any { it.isBookChapter }) {
+        val ids = PortableChapterIds()
+        for (song in before.songs) if (!song.isBookChapter) ids.reserve(song.uid)
+        before.songs.map { it.withChapterUid(ids.assign(it.uid, it.audioUid)) }
+    } else before.songs
+    val localSongs = stored.filter {
         it.uid !in before.excludedImportedUids && (it.uid !in baseline || it.uid in before.locallyAddedUids)
     }
     // 来源成员只有平台编号。同号的章节和歌曲不能互相刷新，也不能因以后来源移除而丢失。
     val conflicts = mutableSetOf<String>()
-    for (song in before.songs) {
+    for (song in stored) {
         val uid = song.uid
         if (uid in before.excludedImportedUids || uid !in remoteUids) continue
         val incoming = details[uid]
-        if (incoming != null && incoming.isBookChapter != song.isBookChapter) {
+        if (incoming != null && incoming.audioUid != song.audioUid) {
             conflicts += uid
             details[uid] = song
         }
     }
     val songs = (if (sourceOrderApplied) {
-        val oldDetails = before.songs.associateBy { it.uid }
+        val oldDetails = stored.associateBy { it.uid }
         // 顺序已确认不代表所有歌曲身份都已确认；部分更新仍保留本次无法确认的旧歌。
         val retained = if (complete) localSongs
-            else before.songs.filterNot { it.uid in before.excludedImportedUids }
+            else stored.filterNot { it.uid in before.excludedImportedUids }
         memberUids.filterNot { it in before.excludedImportedUids }
             .mapNotNull { details[it] ?: oldDetails[it] } + retained
     } else {
-        before.songs.filterNot { it.uid in before.excludedImportedUids }
-            .map { details[it.uid] ?: it } + remote.songs.filterNot { it.uid in before.excludedImportedUids }
-    }).distinctBy { it.uid }
+        stored.filterNot { it.uid in before.excludedImportedUids }
+            .map { details[it.uid] ?: it } + details.values.filterNot { it.uid in before.excludedImportedUids }
+    }).distinctBy { it.audioUid }
     val localAdditions = localSongs.mapTo(linkedSetOf()) { it.uid }
     // 首次绑定时将重合曲目交给原歌单管理，已有绑定则记住用户添加的曲目。
     if (before.lastSyncedUids == null) {
@@ -84,7 +90,7 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
     localAdditions.addAll(conflicts)
     val unavailable = maxOf(remote.unavailableCount, memberUids.count { it !in details })
     val warnings = remote.readWarnings + listOfNotNull(
-        "有 ${conflicts.size} 项歌曲与听书章节编号相同，已保留本地内容。".takeIf { conflicts.isNotEmpty() },
+        "有 ${conflicts.size} 项与本地曲目编号相同但内容不同，已保留本地内容。".takeIf { conflicts.isNotEmpty() },
         "歌曲详情与原歌单成员身份不一致，本次不移除现有歌曲。".takeUnless { identitiesAgree },
     )
     return PlaylistSyncPreview(before, before.copy(songs = songs, importSource = source,
@@ -93,6 +99,31 @@ internal fun previewPlaylistSync(before: UserLibrary.UserPlaylist, remote: Playl
         deletionsDeferred = !complete,
         warning = remote.copy(unavailableCount = unavailable, readWarnings = warnings).warning,
         sourceOrderApplied = sourceOrderApplied)
+}
+
+/** 来源绑定只记录旧平台编号。普通歌和来源成员不改号，手工加入的章节需要时换用另一别名。 */
+internal fun UserLibrary.UserPlaylist.withAddedSongs(selected: List<OnlineSong>): UserLibrary.UserPlaylist {
+    if (importSource == null) return copy(songs = songs + selected)
+    val ids = PortableChapterIds()
+    val present = songs.mapTo(hashSetOf()) { it.uid }
+    for (id in lastSyncedUids.orEmpty() + excludedImportedUids) if (id !in present) ids.reserve(id)
+    for (member in songs) {
+        if (!member.isBookChapter || member.uid !in locallyAddedUids) ids.reserve(member.uid, member.audioUid)
+    }
+    for (song in selected) if (!song.isBookChapter) ids.reserve(song.uid)
+    val local = locallyAddedUids.toMutableSet()
+    fun assign(song: OnlineSong) = song.withChapterUid(ids.assign(song.uid, song.audioUid))
+    val existing = songs.map { song ->
+        val stored = assign(song)
+        if (stored.uid != song.uid && local.remove(song.uid)) local.add(stored.uid)
+        stored
+    }
+    val additions = selected.map(::assign)
+    val addedUids = additions.mapTo(linkedSetOf()) { it.uid }
+    // 只有撤销明确的手动移除才恢复源管理；原先缺详情的成员由用户补入时属于本地添加。
+    val restored = lastSyncedUids.orEmpty() intersect excludedImportedUids
+    return copy(songs = existing + additions, excludedImportedUids = excludedImportedUids - addedUids,
+        locallyAddedUids = local + (addedUids - restored))
 }
 
 internal fun UserLibrary.UserPlaylist.toJson(): JSONObject = JSONObject()
@@ -147,7 +178,9 @@ internal fun playlistFromJson(node: JSONObject): UserLibrary.UserPlaylist {
     // 单份本地旧/损坏元数据降级为未绑定，绝不据此推断远端删除。
     val metadata = runCatching { playlistSyncMetadata(node) }.getOrNull()
     val songs = node.optJSONArray("songs")?.let { array ->
+        val chapters = hashSetOf<String>()
         (0 until array.length()).mapNotNull { OnlineSong.from(array.optJSONObject(it)) }
+            .filter { !it.isBookChapter || chapters.add(it.audioUid) }
     }.orEmpty()
     if (metadata == null) return UserLibrary.UserPlaylist(node.optString("id"), node.optString("name"), songs)
     // 旧版已绑定歌单按歌曲差集迁移手动增删记录。

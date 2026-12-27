@@ -128,7 +128,10 @@ fun SearchScreen(
     }) { mutableStateOf<OnlinePlaylist?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
 
-    val searching = submitted.isNotBlank()
+    val queryEmpty = queryState.text.isBlank()
+    // 键盘删除、剪切和清除按钮使用同一个空查询状态。重新输入仍需显式提交。
+    LaunchedEffect(queryEmpty) { if (queryEmpty) submitted = "" }
+    val searching = !queryEmpty && submitted.isNotBlank()
     val searchKey = Triple(submitted, category, selectedPlatform)
     var results by remember(searchKey) { mutableStateOf(SearchResults()) }
     // 过滤发生在显示层，缓存与分页游标仍对应上游原始页。
@@ -321,10 +324,7 @@ fun SearchScreen(
                             platformMenuExpanded = platformMenuExpanded,
                             suggestions = suggestions,
                             onSubmit = { submit(it) },
-                            onClear = {
-                                queryState.clearText()
-                                submitted = ""
-                            },
+                            onClear = { queryState.clearText() },
                             onPlatformMenuExpandedChange = { platformMenuExpanded = it },
                             onPlatformChange = { platform ->
                                 MeloraSettings.updateSearchPlatform(platform.id)

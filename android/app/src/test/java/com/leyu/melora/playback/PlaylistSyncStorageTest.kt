@@ -78,17 +78,92 @@ class PlaylistSyncStorageTest {
         assertEquals(first.excludedImportedUids, UserLibrary.playlists.value.first().excludedImportedUids)
     }
 
+    @Test fun catalogActionsResolveTheStoredAliasWithoutTouchingOtherBooksOrSongExclusions() = isolated {
+        fun chapter(book: String, mid: String = "123") = OnlineSong(song(mid).raw.put("source", "kw")
+            .put("albumId", book).put("isBookChapter", true))
+        val a = chapter("11")
+        val b = chapter("22")
+        val alias = chapter("kw:book_album_22", "MUSIC_123")
+        val music = OnlineSong(song("123").raw.put("source", "kw"))
+        UserLibrary.setFavorites(listOf(music, a, alias), true)
+        UserLibrary.toggleFavorite(b)
+        assertEquals(setOf(music.uid, a.audioUid), UserLibrary.favoriteUids.value)
+        listOf(music, a, alias, b).forEach(UserLibrary::markPlayed)
+        assertEquals(listOf(b.audioUid, a.audioUid, music.uid), UserLibrary.recents.value.map { it.audioUid })
+        assertEquals(alias.uid, UserLibrary.recents.value.first().uid)
+        UserLibrary.removeRecentProgram(alias)
+        assertEquals(listOf(a.audioUid, music.uid), UserLibrary.recents.value.map { it.audioUid })
+
+        val source = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/123")
+        val imported = PlaylistImportResult("酷我音乐", "榜单", null, listOf(music), 1, 0, true, source)
+        val id = UserLibrary.createImportedPlaylist("绑定歌单", imported).id
+        UserLibrary.removeFromPlaylist(id, music.uid)
+        assertEquals(1, UserLibrary.addToPlaylist(id, listOf(b)))
+        assertEquals(0, UserLibrary.addToPlaylist(id, listOf(alias)))
+        fun current() = UserLibrary.playlists.value.single { it.id == id }
+        assertEquals(setOf(alias.uid), current().locallyAddedUids)
+        assertEquals(setOf(music.uid), current().excludedImportedUids)
+        assertEquals(alias.uid, current().songs.single().uid)
+        UserLibrary.removeFromPlaylist(id, b.audioUid)
+        assertTrue(current().songs.isEmpty())
+        assertTrue(current().locallyAddedUids.isEmpty())
+        assertEquals(setOf(music.uid), current().excludedImportedUids)
+    }
+
+    @Test fun addingMusicAfterAManualChapterMovesOnlyTheLocalChapterAlias() = isolated {
+        val source = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/123")
+        fun music(mid: String) = OnlineSong(song(mid).raw.put("source", "kw"))
+        val chapter = OnlineSong(music("123").raw.put("albumId", "11").put("isBookChapter", true))
+        val remote = PlaylistImportResult("酷我音乐", "榜单", null, listOf(music("1")), 1, 0, true, source)
+        val id = UserLibrary.createImportedPlaylist("绑定歌单", remote).id
+        assertEquals(1, UserLibrary.addToPlaylist(id, listOf(chapter)))
+        assertEquals(1, UserLibrary.addToPlaylist(id, listOf(music("123"))))
+        val stored = UserLibrary.playlists.value.single { it.id == id }
+        assertEquals(setOf("kw_1"), stored.lastSyncedUids)
+        assertEquals(setOf("kw_MUSIC_123", "kw_123"), stored.locallyAddedUids)
+        assertEquals(listOf("kw_1", "kw_MUSIC_123", "kw_123"), stored.songs.map { it.uid })
+        assertEquals("123", chapter.songmid)
+        assertEquals(stored.songs.map { it.audioUid }, previewPlaylistSync(stored, remote).updated.songs.map { it.audioUid })
+    }
+
+    @Test fun firstBindingOfAMixedLocalPlaylistKeepsTheSongAfterRemovingItsSameNumberChapter() = isolated {
+        val source = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/123")
+        val music = OnlineSong(song("123").raw.put("source", "kw"))
+        val chapter = OnlineSong(song("123").raw.put("source", "kw").put("albumId", "11").put("isBookChapter", true))
+        val remote = PlaylistImportResult("酷我音乐", "榜单", null, listOf(music), 1, 0, true, source)
+        for (items in listOf(listOf(music, chapter), listOf(chapter, music))) {
+            for (complete in listOf(true, false)) {
+                val original = UserLibrary.createPlaylist("混合歌单", items)
+                val preview = previewPlaylistSync(original, remote.copy(membershipComplete = complete))
+                assertTrue(preview.added.isEmpty() && preview.removed.isEmpty())
+                assertEquals(setOf("kw_MUSIC_123"), preview.updated.locallyAddedUids)
+                assertEquals(setOf("kw_123", "kw_MUSIC_123"), preview.updated.songs.map { it.uid }.toSet())
+                assertEquals("123", chapter.songmid)
+                kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
+                UserLibrary.removeFromPlaylist(original.id, chapter.audioUid)
+                val remaining = UserLibrary.playlists.value.single { it.id == original.id }
+                assertTrue(remaining.excludedImportedUids.isEmpty() && remaining.locallyAddedUids.isEmpty())
+                assertEquals(music.audioUid, previewPlaylistSync(remaining, remote).updated.songs.single().audioUid)
+            }
+        }
+    }
+
     @Test fun sourceRefreshNeverReplacesALocalChapterWithASameNumberSong() = isolated {
         val source = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/123")
         fun music(id: String) = OnlineSong(song(id).raw.put("source", "kw"))
         val chapter = OnlineSong(music("7").raw.put("isBookChapter", true).put("albumId", "8").put("name", "第七章"))
         val incoming = PlaylistImportResult("酷我音乐", "榜单", null, listOf(music("7"), music("9")), 2, 0, true, source)
         val original = UserLibrary.createPlaylist("混合歌单", listOf(chapter))
-        for (complete in listOf(true, false)) {
-            val result = incoming.copy(membershipComplete = complete)
+        for (result in listOf(
+            incoming,
+            incoming.copy(membershipComplete = false),
+            incoming.copy(membershipComplete = false, memberOrderComplete = true),
+        )) {
             val preview = previewPlaylistSync(original, result)
             assertEquals(listOf(chapter.audioUid, "kw_9"), preview.updated.songs.map { it.audioUid })
             assertEquals(setOf(chapter.uid), preview.updated.locallyAddedUids)
+            assertEquals(listOf("kw_9"), preview.added.map { it.uid })
+            assertTrue(preview.removed.isEmpty())
             assertTrue(preview.isPartial)
             assertFalse(preview.warning.isNullOrBlank())
         }

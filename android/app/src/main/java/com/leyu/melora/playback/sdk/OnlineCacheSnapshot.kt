@@ -64,7 +64,10 @@ internal fun PlaylistPage.toCatalogSnapshot(requestedPage: Int, previous: Cached
         total > 0 -> requestedPage.toLong() * pageSize < total
         else -> rawCount >= pageSize
     }
-    return CachedPlaylistPage(merged, requestedPage, more && merged.size > old.size, total)
+    // 只有上游明确翻到了目标页且仍有后续时，整页无效条目才可以推进游标。
+    // 空响应、重复有效卡片或反复返回上一页仍需止损。
+    val filteredPage = hasMore == true && page == requestedPage && rawCount > 0 && list.isEmpty()
+    return CachedPlaylistPage(merged, requestedPage, more && (merged.size > old.size || filteredPage), total)
 }
 
 internal data class OnlineCacheSnapshotMetadata(

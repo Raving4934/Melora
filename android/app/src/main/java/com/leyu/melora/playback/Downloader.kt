@@ -475,12 +475,22 @@ object Downloader {
                 finish(verified, "已跳过（已有相同音频）$note")
             }
         }
+        fun noUpgrade(message: String = "当前可用音源暂无更优音质版本"): String {
+            updateCurrent(recordId, token) { active ->
+                if (active.recordStarted) {
+                    DownloadCenter.restoreRecord(recordId, active.previousRecord)
+                    active.recordStarted = false
+                    DownloadNotifications.cancel(context, notificationId)
+                }
+            }
+            return message
+        }
         val tempDir = File(context.cacheDir, TEMP_DIRECTORY).apply { mkdirs() }
         val transfer = when (val result = downloadAudioTransfer(
             context, song, recordId, request, token, upgradeBaseline, tempDir, baseName, notificationId,
             reuseMaster = if (existingMasterTargets.isEmpty()) null else ::reuseMaster,
         )) {
-            null -> return "当前可用音源暂无更优音质版本"
+            null -> return noUpgrade()
             is DownloadTransfer.Reused -> return result.description
             is DownloadTransfer.Copied -> result
         }
@@ -488,12 +498,7 @@ object Downloader {
         try {
             ensureCurrent(recordId, token)
             if (upgradeBaseline != null && isBetterDownloadQuality(audio.spec, upgradeBaseline, request.prefersMaster) != true) {
-                updateCurrent(recordId, token) { active ->
-                    DownloadCenter.restoreRecord(recordId, active.previousRecord)
-                    active.recordStarted = false
-                    DownloadNotifications.cancel(context, notificationId)
-                }
-                return if (audio.spec.verifiedQuality == null) "无法确认实际音质提升，原文件未修改" else "当前可用音源暂无更优音质版本"
+                return if (audio.spec.verifiedQuality == null) noUpgrade("无法确认实际音质提升，原文件未修改") else noUpgrade()
             }
             val extension = detectAudioExtension(temp) ?: audioExtensionFromContentType(audio.spec.mimeType)
                 ?: error("无法识别实际音频格式，原文件未修改")

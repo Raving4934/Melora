@@ -10,6 +10,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalQueueCleanupTest {
+    @Test fun onlyTheTwoExternalAudioMediaStoreFormsAreAliases() {
+        val external = "content://media/external/audio/media/42"
+        val primary = "content://media/external_primary/audio/media/42"
+        val unrelated = setOf("content://media/internal/audio/media/42", "content://media/external/video/media/42",
+            "content://media/external/audio/media/42/extra", "content://other/external/audio/media/42")
+        assertEquals(setOf(external, primary), setOf(external).withMediaStoreAliases())
+        assertEquals(setOf(external, primary), setOf(primary).withMediaStoreAliases())
+        assertEquals(unrelated, unrelated.withMediaStoreAliases())
+    }
+
     @Test fun deletionUsesLocalIdentityNotTitleOrOnlineSongId() {
         val deleted = DeletedLocalFiles(setOf("a"), setOf("file:///fixture/128.mp3"))
         assertTrue(deleted.matches(local("a")))

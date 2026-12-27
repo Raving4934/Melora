@@ -36,12 +36,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -173,14 +175,21 @@ fun ShimmerTextLine(
     }
 }
 
-/** 骨架↔内容切换：统一短淡入淡出，消除硬切造成的视觉跳动。 */
+/** 快速请求只测量占位，避免闪现空态或骨架。慢请求与其他列表共用延迟及最短显示时间。 */
 @Composable
 fun SkeletonCrossfade(
-    visible: Boolean,
+    loading: Boolean,
     modifier: Modifier = Modifier,
     skeleton: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val visible = rememberSkeletonVisible(Unit, loading)
+    if (loading && !visible) {
+        Box(modifier.clearAndSetSemantics {}.drawWithContent {}) {
+            CompositionLocalProvider(LocalSkeletonPulse provides remember { mutableFloatStateOf(0f) }, content = skeleton)
+        }
+        return
+    }
     Crossfade(
         targetState = visible,
         animationSpec = if (MeloraAppearance.isEInk) snap() else tween(durationMillis = 220),

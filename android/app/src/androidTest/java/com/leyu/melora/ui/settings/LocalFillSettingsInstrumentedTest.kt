@@ -186,6 +186,7 @@ class LocalFillSettingsInstrumentedTest {
                     MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark && !ink)
                 }
                 page.performScrollToKey("local-lyrics-preference")
+                toggle.performScrollTo()
                 val bounds = compose.awaitStable(toggle)
                 val expected = !MeloraSettings.localFillWordLyrics.value
                 toggle.assertIsEnabled().performClick()

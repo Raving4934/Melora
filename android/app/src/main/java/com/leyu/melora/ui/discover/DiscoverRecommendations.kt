@@ -23,7 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
+import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -54,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
-import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.pageLink
@@ -67,6 +66,7 @@ import com.leyu.melora.ui.common.RecommendationSongs
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.common.rememberOnlineSongCover
+import com.leyu.melora.ui.common.playCardQueue
 import com.leyu.melora.ui.common.rememberQueuePlayback
 import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -87,18 +87,20 @@ internal enum class DiscoverShortcut(val label: String, val icon: ImageVector, v
 
 internal data class DiscoverRecommendation(
     val type: RecommendationSongs,
-    val song: OnlineSong?,
+    val songs: List<OnlineSong>,
     val artwork: String?,
     val loading: Boolean,
     val failed: Boolean,
     val date: DiscoverDateInfo? = null,
 ) {
     val description: String
-        get() = when {
-            song != null -> listOf(song.name, song.singer).filter(String::isNotBlank).joinToString(" · ")
-            loading -> "加载中…"
-            failed -> "加载失败，点开重试"
-            else -> "暂无推荐，点开重试"
+        get() = when (val song = songs.firstOrNull()) {
+            null -> when {
+                loading -> "加载中…"
+                failed -> "加载失败，点开重试"
+                else -> "暂无推荐，点开重试"
+            }
+            else -> listOf(song.name, song.singer).filter(String::isNotBlank).joinToString(" · ")
         }
 }
 
@@ -153,7 +155,7 @@ internal fun DiscoverHeader(
     daily: DiscoverRecommendation,
     guess: DiscoverRecommendation,
     onOpen: (RecommendationSongs) -> Unit,
-    onPlay: (RecommendationSongs) -> Unit,
+    onPlay: (DiscoverRecommendation) -> Unit,
     onShortcut: (DiscoverShortcut) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -215,9 +217,8 @@ internal fun DiscoverHeader(
 internal fun DiscoverTabletRecommendations(
     daily: DiscoverRecommendation,
     guess: DiscoverRecommendation,
-    guessSongs: List<OnlineSong>,
     onOpen: (RecommendationSongs) -> Unit,
-    onPlay: (RecommendationSongs) -> Unit,
+    onPlay: (DiscoverRecommendation) -> Unit,
     onPlayGuessSong: (OnlineSong) -> Unit,
     onToggleFavorite: (OnlineSong) -> Unit,
 ) {
@@ -254,9 +255,9 @@ internal fun DiscoverTabletRecommendations(
                             color = TextMain, fontSize = 16.sp, lineHeight = 22.sp,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        RecommendationPlayAction(guess.type, emphasized = false, onPlay = onPlay)
+                        RecommendationPlayAction(guess, emphasized = false, onPlay = onPlay)
                     }
-                    if (guessSongs.isEmpty()) {
+                    if (guess.songs.isEmpty()) {
                         // 空、失败和加载态保留两行高度，首次取数和刷新时下面的歌单不跳位。
                         Box(
                             Modifier.fillMaxWidth().height(rowHeight * 2).clip(RoundedCornerShape(10.dp))
@@ -267,11 +268,11 @@ internal fun DiscoverTabletRecommendations(
                                 overflow = TextOverflow.Ellipsis)
                         }
                     } else {
-                        guessSongs.take(2).forEach { song ->
-                            key(song.uid) {
+                        guess.songs.take(2).forEach { song ->
+                            key(song.audioUid) {
                                 GuessSongRow(
                                     song,
-                                    favorite = song.uid in favoriteUids,
+                                    favorite = song.audioUid in favoriteUids,
                                     showDuration = showDuration,
                                     height = rowHeight,
                                     onPlay = { onPlayGuessSong(song) },
@@ -279,7 +280,7 @@ internal fun DiscoverTabletRecommendations(
                                 )
                             }
                         }
-                        if (guessSongs.size == 1) Spacer(Modifier.height(rowHeight))
+                        if (guess.songs.size == 1) Spacer(Modifier.height(rowHeight))
                     }
                 }
             }
@@ -292,7 +293,7 @@ private fun DailyRecommendationPanel(
     daily: DiscoverRecommendation,
     modifier: Modifier,
     onOpen: (RecommendationSongs) -> Unit,
-    onPlay: (RecommendationSongs) -> Unit,
+    onPlay: (DiscoverRecommendation) -> Unit,
 ) {
     val tint = when {
         MeloraAppearance.isEInk -> Color.Transparent
@@ -322,7 +323,7 @@ private fun DailyRecommendationPanel(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                RecommendationPlayAction(daily.type, emphasized = true, onPlay = onPlay)
+                RecommendationPlayAction(daily, emphasized = true, onPlay = onPlay)
             }
             DailyRecord(daily.artwork, sleeveSize)
         }
@@ -364,17 +365,18 @@ private fun DailyRecord(artwork: String?, sleeveSize: Dp) {
 
 @Composable
 private fun RecommendationPlayAction(
-    type: RecommendationSongs,
+    card: DiscoverRecommendation,
     emphasized: Boolean,
-    onPlay: (RecommendationSongs) -> Unit,
+    onPlay: (DiscoverRecommendation) -> Unit,
 ) {
-    val (active, playing, loading) = rememberQueuePlayback(type.queueId)
+    val type = card.type
+    val (_, playing, loading) = rememberQueuePlayback(type.queueId)
     val color = if (emphasized && !MeloraAppearance.isDark) Color.White else TextMain
     val background = if (emphasized) {
         if (MeloraAppearance.isDark) MeloraAppearance.softFill else TextMain
     } else Color.Transparent
     Surface(
-        onClick = { if (active) PlaybackController.toggle() else onPlay(type) },
+        onClick = { playCardQueue(type.queueId, card.songs) { onPlay(card) } },
         enabled = !loading,
         shape = CircleShape,
         color = background,
@@ -385,7 +387,7 @@ private fun RecommendationPlayAction(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (loading) {
-                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = color)
+                MeloraWaitingIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp, color = color)
             } else {
                 Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = null,
                     modifier = Modifier.size(15.dp), tint = color)
@@ -445,7 +447,7 @@ private fun GuessSongRow(
 private fun RecommendationCard(
     card: DiscoverRecommendation,
     onOpen: (RecommendationSongs) -> Unit,
-    onPlay: (RecommendationSongs) -> Unit,
+    onPlay: (DiscoverRecommendation) -> Unit,
     modifier: Modifier,
 ) {
     val (recommendation, _, artwork, _, _, date) = card
@@ -486,7 +488,7 @@ private fun RecommendationCard(
                 )
             }
             CardPlayButton(
-                queueId = recommendation.queueId, onPlay = { onPlay(recommendation) },
+                queueId = recommendation.queueId, songs = card.songs, onPlay = { onPlay(card) },
                 modifier = Modifier.align(Alignment.BottomEnd),
                 faceModifier = Modifier.size(48.dp).wrapContentSize(Alignment.BottomEnd).padding(10.dp),
                 size = 26.dp, iconSize = 16.dp, background = Color.White.copy(alpha = 0.22f),

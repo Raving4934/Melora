@@ -575,7 +575,7 @@ object KwBookApi {
         val seen = mutableSetOf<String>()
         for (i in 0 until rows.length()) {
             val song = chapter(rows.optJSONObject(i) ?: continue, albumTitle, resolvedAlbumId, metadata) ?: continue
-            if (!seen.add(song.uid)) continue
+            if (!seen.add(song.audioUid)) continue
             song.raw.put("bookOrdinal", (page - 1) * BOOK_CATALOG_PAGE_SIZE + i + 1)
             items += song
         }

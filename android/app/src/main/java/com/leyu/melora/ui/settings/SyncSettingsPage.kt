@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +68,7 @@ import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -197,6 +199,8 @@ internal fun SyncSettingsSubPage(split: Boolean) {
         pendingDirectoryTarget = null
         pendingAutomatic = false
         if (uri != null) runAction("正在设置备份目录…", if (automatic) FeedbackArea.PREFERENCES else FeedbackArea.BACKUPS) {
+            // 系统目录选择器可能跨越 Activity 重建。双份备份须等这一页的配置回读完成。
+            if (target?.network == true) snapshotFlow { ready }.first { it }
             BackupSchedule.chooseDirectory(context, uri)
             if (target == null) "已设置本地备份目录" else applyTarget(target, automatic)
         }

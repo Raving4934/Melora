@@ -17,6 +17,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -332,6 +334,36 @@ class LocalSongsNavigationInstrumentedTest {
         compose.onNodeWithText("已选中 0 项").assertIsDisplayed()
         compose.onNodeWithText("取消").assertIsDisplayed()
         input.assertIsDisplayed()
+    }
+
+    @Test
+    fun compactSearchBackLeavesBatchBeforeClearingTheQuery() {
+        val ready = sortLocalSongs(songs.value, LocalSortField.FileName, ascending = true)
+        lateinit var dispatcher: OnBackPressedDispatcher
+        compose.setContent {
+            val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+            SideEffect { dispatcher = owner.onBackPressedDispatcher }
+            LocalLibraryViewport(ready, DpSize(360.dp, 680.dp), onOpenDrawer = {})
+        }
+        val search = compose.onNodeWithContentDescription("搜索本地歌曲")
+        compose.awaitStable(search)
+        search.performClick()
+        val input = compose.onNode(hasSetTextAction())
+        compose.awaitStable(input)
+        val query = "z SONG 2"
+        input.performTextInput(query)
+        val result = compose.onNodeWithText("Z song 2")
+        val batch = compose.onNodeWithContentDescription("批量管理")
+        compose.awaitStable(batch)
+        batch.performClick()
+        compose.awaitStable(compose.onNodeWithText("已选中 0 项"))
+        compose.runOnIdle { dispatcher.onBackPressed() }
+        compose.awaitStable(batch)
+        input.assertTextContains(query)
+        result.assertIsDisplayed()
+        compose.runOnIdle { dispatcher.onBackPressed() }
+        compose.awaitStable(search)
+        input.assertDoesNotExist()
     }
 
     @Test

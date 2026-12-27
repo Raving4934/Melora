@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -45,7 +46,8 @@ private val ShiftPath = listOf(
 
 internal class PlayerScreenProtection(
     val dimmed: Boolean,
-    val modifier: Modifier,
+    val touches: Channel<Boolean>,
+    val shade: State<Float>,
     val contentShift: State<Offset>,
 )
 
@@ -94,27 +96,33 @@ internal fun rememberPlayerScreenProtection(keepAwake: Boolean, dimWhenIdle: Boo
         animationSpec = tween(if (shiftTarget == Offset.Zero) RestoreMs else 1_200),
         label = "playerPixelShift",
     )
-    val modifier = remember(touches, shade) {
-        Modifier.pointerInput(touches) {
-            awaitPointerEventScope {
-                while (true) {
-                    // 在子控件消费前观察，按住时暂停计时，首个点击或拖动仍交给原控件。
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    when (event.type) {
-                        PointerEventType.Press, PointerEventType.Release, PointerEventType.Scroll ->
-                            touches.trySend(event.changes.any { it.pressed })
-                    }
+    val dimmed = target > 0f
+    return remember(dimmed, touches, shade, contentShift) {
+        PlayerScreenProtection(dimmed, touches, shade, contentShift)
+    }
+}
+
+// 手指离开展开端点时护屏立即停用。卸载父级 pointerInput 会同时取消信息页和 Pager 的拖动，
+// 因此只切换事件接收端，按住、抬起和滚轮都在原命中路径上透传。
+@Composable
+internal fun Modifier.playerScreenProtection(protection: PlayerScreenProtection?): Modifier {
+    val current by rememberUpdatedState(protection)
+    return pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                when (event.type) {
+                    PointerEventType.Press, PointerEventType.Release, PointerEventType.Scroll ->
+                        current?.touches?.trySend(event.changes.any { it.pressed })
                 }
             }
-        }.onPreviewKeyEvent {
-            touches.trySend(false)
-            false
-        }.drawWithContent {
-            drawContent()
-            // 仅在播放层绘制，保留歌词对比度，不改变窗口亮度或布局。
-            if (shade.value > 0f) drawRect(Color.Black, alpha = shade.value)
         }
+    }.onPreviewKeyEvent {
+        current?.touches?.trySend(false)
+        false
+    }.drawWithContent {
+        drawContent()
+        val alpha = current?.shade?.value ?: 0f
+        if (alpha > 0f) drawRect(Color.Black, alpha = alpha)
     }
-    val dimmed = target > 0f
-    return remember(dimmed, modifier, contentShift) { PlayerScreenProtection(dimmed, modifier, contentShift) }
 }

@@ -6,6 +6,9 @@ import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.glassPanel
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -33,7 +36,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
+import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
@@ -384,15 +387,20 @@ internal fun PlaylistCategoryList(tagInfo: TagInfo?, selectedTagId: String, onSe
             slowLoad = true
         }
     }
-    val alpha = animateFloatAsState(if (loading) 0f else 1f, tween(160), label = "playlistTags")
+    val eInk = MeloraAppearance.isEInk
+    val alpha = animateFloatAsState(if (loading) 0f else 1f, if (eInk) snap() else tween(160), label = "playlistTags")
     val reveal = Modifier.graphicsLayer { this.alpha = alpha.value }
     Column(
         modifier = Modifier.fillMaxWidth().height(440.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         CategoryGroupSection("热门推荐", headingEnd = {
-            AnimatedVisibility(slowLoad, enter = fadeIn(), exit = fadeOut(tween(120))) {
-                CircularProgressIndicator(
+            AnimatedVisibility(
+                slowLoad,
+                enter = if (eInk) EnterTransition.None else fadeIn(),
+                exit = if (eInk) ExitTransition.None else fadeOut(tween(120)),
+            ) {
+                MeloraWaitingIndicator(
                     modifier = Modifier.padding(start = 8.dp).size(12.dp)
                         .semantics { contentDescription = "正在加载分类" },
                     color = MeloraAppearance.textSub, strokeWidth = 1.5.dp,

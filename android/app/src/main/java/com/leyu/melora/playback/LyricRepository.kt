@@ -54,11 +54,17 @@ object LyricRepository {
     internal suspend fun chooseSource(context: Context, uid: String, mode: LyricSourceMode, selected: PlayerLyric? = null) =
         withContext(Dispatchers.IO) { choices(context.applicationContext).write(uid, mode, selected) }
 
-    fun observe(context: Context, track: UiTrack, local: LocalPlaybackFile?, background: Boolean = false): Flow<PlayerLyric?> = flow {
+    internal fun observe(
+        context: Context,
+        track: UiTrack,
+        local: LocalPlaybackFile?,
+        background: Boolean = false,
+        source: LyricChoice? = null,
+    ): Flow<PlayerLyric?> = flow {
         val app = context.applicationContext
         val song = local?.song?.takeUnless { track.isBookChapter || it.cue != null }
         val preferWords = preferWordTimings(track, local)
-        val choice = if (local == null) LyricChoice() else sourceChoice(app, track.audioUid)
+        val choice = source ?: if (local == null) LyricChoice() else sourceChoice(app, track.audioUid)
         val localLyric = local?.let { file ->
             choice.selectLocal(preferWords, sidecar = {
                 if (track.isBookChapter) null else readSidecarLyrics(app, file)
@@ -406,6 +412,14 @@ internal class LyricCacheStore(
         val CACHE_FILE = Regex("[a-f0-9]{64}\\.json")
     }
 }
+
+/** 一次生效的歌词快照。确认写入时按对象身份核对，避免同词换源复用旧授权。 */
+internal class LyricPublication(
+    val uid: String,
+    val localFile: LocalPlaybackFile?,
+    val choice: LyricChoice,
+    val lyric: PlayerLyric?,
+)
 
 /** 用户确认的歌词是持久化选择，不随自动缓存过期、重查或清理而被替换。 */
 internal data class LyricChoice(val mode: LyricSourceMode = LyricSourceMode.Auto, val lyric: PlayerLyric? = null) {

@@ -136,7 +136,7 @@ internal data class BookCatalogState(
     val pages: Map<Int, KwBookApi.BookChapters> = emptyMap(),
     val requestGeneration: Long = 0L,
 ) {
-    val items get() = pages.toSortedMap().values.flatMap { it.items }.distinctBy { it.uid }
+    val items get() = pages.toSortedMap().values.flatMap { it.items }.distinctBy { it.audioUid }
 
     fun nextPage(descending: Boolean): Int? = if (descending) {
         pages.keys.minOrNull()?.minus(1)?.takeIf { it > 0 }
@@ -187,8 +187,8 @@ internal data class BookCatalogState(
         }
         // 接口重复返回上一页不能无限续载；不丢掉已经显示的行。
         val existingUids = retained.filterKeys { it != requestedPage }.values
-            .flatMap { it.items }.mapTo(hashSetOf()) { it.uid }
-        if (append && response.items.all { it.uid in existingUids }) return this
+            .flatMap { it.items }.mapTo(hashSetOf()) { it.audioUid }
+        if (append && response.items.all { it.audioUid in existingUids }) return this
         return copy(pages = retained + (requestedPage to response.copy(page = requestedPage)))
     }
 }
@@ -501,7 +501,7 @@ internal fun BookChapterPicker(
                 if (searchByTitle) {
                     Box(Modifier.fillMaxWidth().height(bodyHeight).testTag("book-picker-body")) {
                         LazyColumn(Modifier.fillMaxWidth().fillMaxHeight().testTag("book-chapter-search-results")) {
-                            items(progress.matches, key = { it.song.uid }) { match ->
+                            items(progress.matches, key = { it.song.audioUid }) { match ->
                                 Surface(onClick = { closeSheet { onSelectChapter(match); onDismiss() } }, color = Color.Transparent,
                                     shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     val title = match.song.name

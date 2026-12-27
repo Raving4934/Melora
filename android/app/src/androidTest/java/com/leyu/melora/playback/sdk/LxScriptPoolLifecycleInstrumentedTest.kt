@@ -84,6 +84,7 @@ class LxScriptPoolLifecycleInstrumentedTest {
     }
 
     @Test(timeout = 10_000) fun sameVersionOverwriteWithoutRefreshCannotWinRaceWithTheOldEngine() = runBlocking {
+        val previousGeneration = SourceResolver.cacheGeneration
         val page = async(Dispatchers.IO) {
             store.import("a.js", script("new"))
             currentCoroutineContext().cancel() // 内容已提交，页面在refresh获得调度前取消。
@@ -91,10 +92,23 @@ class LxScriptPoolLifecycleInstrumentedTest {
         }
         page.join()
         assertTrue(page.isCancelled)
+        assertNotEquals("旧解析任务必须随文件提交失效", previousGeneration, SourceResolver.cacheGeneration)
         val winner = LxScriptPool.race(context, "kw", LxScriptPool.ScriptScope.ENABLED, 3_000,
             request = { source, _ -> LxScriptPool.ScriptRequest("fixture", source.id, "kw", "musicUrl", JSONObject(), 2_000) },
             accept = { LxScriptPool.CandidateVerdict.Accepted(it) })
         assertEquals("https://example.test/new.mp3", winner?.data)
+    }
+
+    @Test fun disabledFallbackUpdatesAndSelectionChangesAlsoInvalidateResolution() {
+        val initial = SourceResolver.cacheGeneration
+        store.import("b.js", script("new"))
+        val updated = SourceResolver.cacheGeneration
+        assertNotEquals(initial, updated)
+        store.setEnabled("b.js", true)
+        val selected = SourceResolver.cacheGeneration
+        assertNotEquals(updated, selected)
+        store.remove("b.js")
+        assertNotEquals(selected, SourceResolver.cacheGeneration)
     }
 
     @Test(timeout = 10_000) fun directResolveReconcilesSameVersionOverwrite() = runBlocking {
