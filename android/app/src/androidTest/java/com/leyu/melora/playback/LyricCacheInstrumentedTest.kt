@@ -15,6 +15,7 @@ import java.io.File
 import org.json.JSONObject
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import org.junit.After
 import org.junit.Before
 import org.junit.Assert.*
@@ -78,15 +79,19 @@ class LyricCacheInstrumentedTest {
         val local = LocalPlaybackFile(Uri.fromFile(file).toString(), null)
         val previous = MeloraSettings.localFillWordLyrics.value
         try {
-            suspend fun ends() = LyricRepository.observe(context, track, local).first()!!.lines.map { it.words.lastOrNull()?.endMs }
+            suspend fun updates() = LyricRepository.observe(context, track, local).toList().map { lyric ->
+                requireNotNull(lyric).lines.map { it.words.lastOrNull()?.endMs }
+            }
+            val sidecar = listOf(1300L, null)
+            val enriched = listOf(1300L, 2700L)
             MeloraSettings.localFillWordLyrics.value = false
-            assertEquals(listOf(1300L, null), ends())
+            assertEquals(listOf(sidecar), updates())
             MeloraSettings.localFillWordLyrics.value = true
-            assertEquals(listOf(1300L, 2700L), ends())
+            assertEquals(listOf(sidecar, enriched), updates())
             LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Embedded)
-            assertEquals(listOf(1600L, 2700L), ends())
+            assertEquals(listOf(listOf(1600L, 2700L)), updates())
             LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Auto)
-            assertEquals(listOf(1300L, 2700L), ends())
+            assertEquals(listOf(sidecar, enriched), updates())
             assertArrayEquals(bytes, file.readBytes())
         } finally {
             MeloraSettings.localFillWordLyrics.value = previous

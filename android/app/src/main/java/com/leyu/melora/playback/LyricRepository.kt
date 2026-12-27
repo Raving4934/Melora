@@ -64,6 +64,8 @@ object LyricRepository {
                 if (track.isBookChapter) null else readSidecarLyrics(app, file)
                     ?.let { file.cue?.relativeLyrics(it) ?: it }?.takeIf { it.isNotEmpty() }
                     ?.let { PlayerLyric(track.audioUid, track.title, track.artist, it, "外挂歌词") }
+                    // SAF 音频流可能仍在等待读锁。先显示已经可用的外挂正文。
+                    ?.also { if (it.needsLyrics(preferWords)) emit(it) }
             }, embedded = { readEmbedded(app, track, file) }, library = {
                 song?.let { LocalMediaStore.find(it.id)?.takeIf(it::sameTagVersion) ?: it }
                     ?.libraryLyricText(app)?.let { LyricParser.parse(it) }?.takeIf { it.isNotEmpty() }

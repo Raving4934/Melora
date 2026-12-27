@@ -17,6 +17,13 @@ class LyricTimelineTest {
         val playing = PlayerUiState(current = UiTrack("a", "歌", "", ""), positionAdvancing = true, durationMs = 5000)
         val samples = MutableStateFlow(playing)
         fun pending() = async(start = CoroutineStart.UNDISPATCHED) { samples.awaitLyricHandoff(old, incoming) { 1000L } }
+        val duet = LyricLine(0, "合唱", words = listOf(LyricWord("合唱", 0, 3000)))
+        val overlap = async(start = CoroutineStart.UNDISPATCHED) {
+            samples.awaitLyricHandoff(old.copy(lines = listOf(old.lines[0], duet)),
+                incoming.copy(lines = listOf(incoming.lines[0], duet))) { 1000L }
+        }
+        assertFalse(overlap.isCompleted)
+        overlap.cancelAndJoin()
         for (next in listOf(playing.copy(positionAdvancing = false), playing.copy(positionMs = 3500),
             playing.copy(current = UiTrack("b", "", "", "")), playing.copy(durationMs = 999))) {
             samples.value = playing

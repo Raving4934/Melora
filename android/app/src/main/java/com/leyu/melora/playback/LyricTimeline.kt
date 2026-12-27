@@ -69,7 +69,7 @@ internal suspend fun StateFlow<PlayerUiState>.awaitLyricHandoff(
     val index = lyricIndexAt(old.lines, lyricPositionAt(sample, clock()))
     val line = old.lines.getOrNull(index) ?: return
     val next = incoming.lines.getOrNull(index) ?: return
-    if (line.startMs != next.startMs || line.text != next.text || line.words.isNotEmpty() && line == next) return
+    if (line.startMs != next.startMs || line.text != next.text) return
     val nextStart = nextLeadStart(old.lines, index)
     while (sample.lyricClockRunning && sample.current?.audioUid == old.uid) {
         val now = clock()
