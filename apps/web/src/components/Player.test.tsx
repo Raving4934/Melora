@@ -1,7 +1,7 @@
 import { CLIENT_DATA_KEYS, removeClientData, readClientData } from '../lib/data-identity'
 import { setPreference } from '../lib/preferences'
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MiniPlayer, NowPlaying } from './Player'
@@ -1597,4 +1597,83 @@ it('逐字匹配请求失败时继续使用普通本地歌词', async () => {
   )
   expect(page).toHaveTextContent('仍然可见')
   expect(page).not.toHaveTextContent('远端普通歌词')
+})
+
+it.each(['/', '/now-playing'])('队列收起后还焦到 %s 的真实触发按钮', async (path) => {
+  mount(path)
+  const trigger = screen.getByRole('button', { name: '播放队列' })
+  trigger.focus()
+  fireEvent.click(trigger)
+  expect(screen.getByRole('button', { name: '收起播放队列' })).toHaveFocus()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await waitFor(() => expect(screen.getByRole('button', { name: '播放队列' })).toHaveFocus())
+  expect(screen.queryByRole('button', { name: '收起播放队列' })).toBeNull()
+})
+
+it('倍速和音质菜单定位当前选项，支持方向键、选择、Escape 还焦和外部点击', () => {
+  const rate = vi.spyOn(player, 'setRate').mockImplementation(() => {})
+  mount()
+  const speed = screen.getByRole('button', { name: /播放倍速/ })
+  const quality = screen.getByRole('button', { name: /音质切换/ })
+  fireEvent.click(speed)
+  const current = screen.getByRole('menuitem', { current: true })
+  expect(current).toHaveFocus()
+  fireEvent.keyDown(current, { key: 'ArrowDown' })
+  const next = screen.getByRole('menuitem', { name: '1.25×' })
+  expect(next).toHaveFocus()
+  fireEvent.click(next)
+  expect(rate).toHaveBeenCalledWith(1.25)
+  expect(speed).toHaveFocus()
+  fireEvent.click(quality)
+  expect(screen.getByRole('menuitem', { current: true })).toHaveFocus()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(quality).toHaveFocus()
+  fireEvent.click(speed)
+  act(() => quality.focus())
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(quality).toHaveFocus()
+})
+
+it('焦点在末行歌词时暂停跟随，切出后恢复', async () => {
+  const view = mount('/now-playing?view=lyrics')
+  const first = await screen.findByRole('button', { name: '第一行测试歌词' })
+  const last = screen.getByRole('button', { name: '第三行测试歌词' })
+  const scroll = view.container.querySelector('.player-lyrics-scroll')
+  vi.useFakeTimers()
+  act(() => first.focus())
+  fireEvent.keyDown(first, { key: 'End' })
+  expect(last).toHaveFocus()
+  act(() => vi.advanceTimersByTime(3600))
+  expect(scroll).toHaveAttribute('data-following', 'false')
+  act(() => last.blur())
+  expect(scroll).toHaveAttribute('data-following', 'true')
+})
+
+it.each([true, false])('歌词搜索区分离线和请求失败，不误报空结果，离线 %s', async (offline) => {
+  usePlayer.setState({ track: localFile, queue: [localFile] })
+  queryClient.setQueryData(['/local-music/settings'], { enabled: true, autoComplete: false })
+  queryClient.setQueryData([localPath + '/lyrics?prefer=words'], { lines: [] })
+  queryClient.setQueryData([localPath + '/match?purpose=lyrics'], null)
+  if (!offline) {
+    queryClient.setQueryData(
+      ['/search?q=' + encodeURIComponent(localFile.title) + '&type=track&source=all&page=1'],
+      { tracks: [onlineMatch] },
+    )
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      String(input).endsWith('?match=words')
+        ? Response.json({ error: { message: '逐字请求中断' } }, { status: 502 })
+        : Response.json(String(input).includes('/lyrics') ? { lines: [] } : []),
+    )
+  }
+  try {
+    if (offline) onlineManager.setOnline(false)
+    mount('/now-playing?view=lyrics')
+    fireEvent.click(await screen.findByRole('button', { name: '搜索歌词' }))
+    clickButton('手动搜索')
+    if (!offline) fireEvent.click(screen.getByRole('button', { name: /新专辑/ }))
+    expect(await screen.findByText(offline ? /正在等待联网/ : /逐字请求中断/)).toBeVisible()
+    expect(screen.queryByText(/没有找到匹配的歌曲|没有可用歌词/)).toBeNull()
+  } finally {
+    onlineManager.setOnline(true)
+  }
 })

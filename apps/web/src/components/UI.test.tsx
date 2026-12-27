@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
-import type { ReactNode } from 'react'
+import { StrictMode, type ReactNode } from 'react'
 import type { Collection, Track } from '../lib/types'
 import { setPreference } from '../lib/preferences'
 import { PlaylistsPage } from '../pages/Playlists'
@@ -16,7 +16,7 @@ import {
 } from '../pages/Browse'
 import { player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
-import { CollectionGrid, Cover, IconButton, PageHeader, QueryState, Toast } from './UI'
+import { CollectionGrid, Cover, IconButton, Modal, PageHeader, QueryState, Toast } from './UI'
 import { SourceSetupDialog } from './SourceSetupDialog'
 
 const clients: QueryClient[] = []
@@ -37,6 +37,34 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+it.each([{}, { mobileSheet: true }, { playerTheme: true }])(
+  '关闭弹窗后恢复原入口，尊重新接管的焦点 %j',
+  (props) => {
+    const layout = (open: boolean) => (
+      <StrictMode>
+        <button>触发入口</button>
+        <button>其他操作</button>
+        {open && (
+          <Modal title="对话框" onClose={vi.fn()} {...props}>
+            <input aria-label="弹窗内容" />
+          </Modal>
+        )}
+      </StrictMode>
+    )
+    const { rerender } = render(layout(false))
+    const opener = screen.getByText('触发入口')
+    opener.focus()
+    rerender(layout(true))
+    screen.getByLabelText('弹窗内容').focus()
+    rerender(layout(false))
+    expect(opener).toHaveFocus()
+    rerender(layout(true))
+    screen.getByText('其他操作').focus()
+    rerender(layout(false))
+    expect(screen.getByText('其他操作')).toHaveFocus()
+  },
+)
+
 describe('稳定基础组件', () => {
   it.each([
     ['info', 'status'],

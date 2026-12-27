@@ -5,7 +5,12 @@ import type { SourcesState } from '../lib/source-types'
 import { queryClient } from '../lib/api'
 import { useUI } from './ui'
 import { listenSessionEdits, PLAYER_SESSION_KEYS, readPlayerSession } from '../lib/player-session'
-import { activateDataIdentity, readClientData, writeClientData } from '../lib/data-identity'
+import {
+  activateDataIdentity,
+  currentDataSignal,
+  readClientData,
+  writeClientData,
+} from '../lib/data-identity'
 import { setPreference } from '../lib/preferences'
 import { setAudioTransport } from '../lib/audio-transport'
 import { downloadLocalMusic } from '../lib/local-music'
@@ -1978,6 +1983,111 @@ it('切换音质失败后恢复旧Audio再次抛出undefined也不会漏出拒�
   expect(playedRequests()).toHaveLength(requestCount)
 })
 
+it('从 BFCache 返回不重复报告跳过，冻结时间不计入收听', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  try {
+    await player.play(track, [track, { ...track, id: 'demo:b' }])
+    await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
+    now.mockReturnValue(12000)
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    expect(pendingPlayOutcomesForTest()).toHaveLength(0)
+    now.mockReturnValue(22000)
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    now.mockReturnValue(110000)
+    currentAudio!.end()
+    const outcomes = () => requests.filter(({ url }) => url.pathname.endsWith('/outcome'))
+    await vi.waitFor(() => expect(outcomes()).toHaveLength(1))
+    expect(JSON.parse(String(outcomes()[0].init?.body))).toMatchObject({ completed: true, playedMs: 90000 })
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it.each(['POST', 'DELETE'])('历史 %s 超时也能解除清空期间的写入等待，保留新曲实际代际', async (stalled) => {
+  const original = vi.mocked(fetch).getMockImplementation()!
+  const next = { ...track, id: 'demo:two' }
+  const requests: string[] = []
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (!String(input).endsWith('/library/history')) return original(input, init)
+    const id = init?.method === 'POST' ? JSON.parse(String(init.body)).trackId : undefined
+    requests.push(id ?? 'DELETE')
+    const signal = init?.signal
+    if (signal && init?.method === stalled && id !== next.id)
+      return new Promise<Response>((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      )
+    return json({ historyGeneration: id === next.id ? 2 : 1 })
+  })
+  vi.useFakeTimers()
+  try {
+    await player.play(track, [track, next])
+    await vi.advanceTimersByTimeAsync(1)
+    const cache = vi.fn(async () => {})
+    const result = player.clearHistory(currentDataSignal(), cache).then(
+      () => true,
+      () => false,
+    )
+    currentAudio!.end()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(usePlayer.getState().track?.id).toBe(next.id)
+    expect(requests).not.toContain(next.id)
+    await vi.advanceTimersByTimeAsync(15100)
+    expect(await result).toBe(stalled === 'POST')
+    expect(cache).toHaveBeenCalledTimes(stalled === 'POST' ? 1 : 0)
+    expect(usePlayer.getState()).toMatchObject({
+      track: next,
+      playing: true,
+      historyRecorded: true,
+      historyGeneration: 2,
+    })
+    expect(requests).toEqual([track.id, 'DELETE', next.id])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('清空历史的回调未完成时离开页面，保留随后播放的曲目并绑定新代际', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  const original = vi.mocked(fetch).getMockImplementation()!
+  const next = { ...track, id: 'demo:next' }
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (String(input).endsWith('/library/history') && init?.method === 'POST') {
+      const id = JSON.parse(String(init.body)).trackId
+      return json({ historyGeneration: id === next.id ? 3 : 2 })
+    }
+    return original(input, init)
+  })
+  let release!: () => void
+  try {
+    await player.play(track, [track, next])
+    await vi.waitFor(() => expect(usePlayer.getState().historyGeneration).toBe(2))
+    const clear = player.clearHistory(
+      currentDataSignal(),
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    await player.next()
+    expect(usePlayer.getState()).toMatchObject({ track: next, playing: true, historyRecorded: false })
+    now.mockReturnValue(12500)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(pendingPlayOutcomesForTest()).toMatchObject([{ trackId: next.id, playedMs: 2500 }])
+    release()
+    await clear
+    const outcomes = () => requests.filter(({ url }) => url.pathname.endsWith('/outcome'))
+    await vi.waitFor(() => expect(outcomes()).toHaveLength(1))
+    expect(JSON.parse(String(outcomes()[0].init?.body))).toMatchObject({
+      historyGeneration: 3,
+      playedMs: 2500,
+    })
+    expect(pendingPlayOutcomesForTest()).toEqual([])
+  } finally {
+    now.mockRestore()
+  }
+})
+
 it('页面离开时若历史写入仍在途，补发使用那次写入实际返回的代际', async () => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(10_000)
   const fetchFixture = vi.mocked(fetch).getMockImplementation()!
@@ -2396,7 +2506,7 @@ it('播放结局等待对应历史写入成功后再上报', async () => {
 it('清空历史会丢弃当前会话的旧统计，不在结束时复活记录', async () => {
   await player.play(track)
   await vi.waitFor(() => expect(usePlayer.getState().historyRecorded).toBe(true))
-  player.historyCleared()
+  await player.clearHistory(currentDataSignal(), async () => {})
   expect(usePlayer.getState().historyRecorded).toBe(false)
   usePlayer.setState({ queue: [] })
   currentAudio!.dispatchEvent(new Event('ended'))
@@ -4295,4 +4405,177 @@ describe('当前标签刷新续播', () => {
     expect(app.usePlayer.getState()).toMatchObject({ track: null, playing: false })
     expect(playedRequests()).toHaveLength(1)
   })
+})
+
+it.each([true, false])(
+  '清空等待旧 POST，解除清空后才发送期间真实出声的新会话，删除成功 %s',
+  async (success) => {
+    const next = { ...track, id: 'demo:second' }
+    const original = vi.mocked(fetch).getMockImplementation()!
+    const order: string[] = []
+    let finishOld!: () => void
+    let finishDelete!: () => void
+    let finishCache!: () => void
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/library/history')) return original(input, init)
+      if (init?.method === 'DELETE') {
+        order.push('delete')
+        return new Promise<Response>((resolve) => {
+          finishDelete = () =>
+            resolve(success ? json({ ok: true }) : json({ error: { message: '删除失败' } }, 503))
+        })
+      }
+      const id = JSON.parse(String(init?.body)).trackId
+      order.push(id)
+      if (id === track.id)
+        return new Promise<Response>((resolve) => {
+          finishOld = () => resolve(json({ ok: true, historyGeneration: 1 }))
+        })
+      return json({ ok: true, historyGeneration: success ? 2 : 1 })
+    })
+    await player.play(track, [track, next])
+    await vi.waitFor(() => expect(order).toEqual([track.id]))
+    const clearing = player.clearHistory(
+      currentDataSignal(),
+      () =>
+        new Promise<void>((resolve) => {
+          order.push('cache')
+          finishCache = resolve
+        }),
+    )
+    await Promise.resolve()
+    expect(order).toEqual([track.id])
+    finishOld()
+    await vi.waitFor(() => expect(order).toEqual([track.id, 'delete']))
+    currentAudio!.end()
+    await vi.waitFor(() => expect(usePlayer.getState()).toMatchObject({ track: next, playing: true }))
+    expect(order).toEqual([track.id, 'delete'])
+    finishDelete()
+    if (success) {
+      await vi.waitFor(() => expect(order).toEqual([track.id, 'delete', 'cache']))
+      finishCache()
+      await clearing
+    } else await expect(clearing).rejects.toThrow('删除失败')
+    await vi.waitFor(() =>
+      expect(usePlayer.getState()).toMatchObject({
+        historyRecorded: true,
+        historyGeneration: success ? 2 : 1,
+      }),
+    )
+    expect(order).toEqual([track.id, 'delete', ...(success ? ['cache'] : []), next.id])
+    expect(pendingPlayOutcomesForTest()).toEqual([])
+    expect(requests.filter(({ url }) => url.pathname.endsWith('/outcome'))).toHaveLength(success ? 0 : 1)
+  },
+)
+
+it('切音质时系统暂停，迟到的解析不再自行播放', async () => {
+  await player.play(track)
+  let finish!: (info: PlayInfo) => void
+  resolve = () =>
+    new Promise<PlayInfo>((done) => {
+      finish = done
+    })
+  const pending = player.setQuality('flac')
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  currentAudio!.pause()
+  finish({ ...info, quality: 'flac', url: 'https://media.example.org/hi.ogg' })
+  await pending
+  expect(currentAudio!.paused).toBe(true)
+  expect(usePlayer.getState()).toMatchObject({ playing: false, loading: false })
+})
+
+it('自然播完遇到下一首缺源时停止播放状态', async () => {
+  queryClient.setQueryData(
+    ['/providers'],
+    [{ ...liveProvider, capabilities: { ...liveProvider.capabilities, play: false } }],
+  )
+  await player.play(track, [track, liveTrack])
+  currentAudio!.end()
+  await vi.waitFor(() => expect(useUI.getState().sourceGate).toBe('play'))
+  expect(usePlayer.getState()).toMatchObject({ playing: false, loading: false, recovering: false })
+})
+
+it.each(['list', 'shuffle'] as const)('连续手动下一首跳过在途候选，迟到回执不回退，模式 %s', async (mode) => {
+  const following = ['b', 'c', 'd'].map((id) => ({ ...track, id: 'demo:' + id }))
+  await player.play(track, [track, ...following])
+  usePlayer.setState({ mode })
+  if (mode === 'shuffle') for (const next of [...following].reverse()) player.enqueueNext(next)
+  const releases: Array<() => void> = []
+  resolve = (url) =>
+    new Promise<PlayInfo>((done) =>
+      releases.push(() => done({ ...info, trackId: decodeURIComponent(url.pathname.split('/').at(-2)!) })),
+    )
+  const pending = []
+  for (const next of following) {
+    pending.push(player.next())
+    await vi.waitFor(() => expect(releases).toHaveLength(pending.length))
+    expect(usePlayer.getState().track).toEqual(next)
+  }
+  releases.reverse().forEach((release) => release())
+  await Promise.all(pending)
+  expect(usePlayer.getState()).toMatchObject({ track: following[2], playing: true })
+})
+
+it.each([true, false])('切换音质期间自然播完不等待迟到回执，成功 %s', async (success) => {
+  const next = { ...track, id: 'demo:two' }
+  await player.play(track, [track, next])
+  let finish!: (value: PlayInfo | Response) => void
+  resolve = () =>
+    new Promise<PlayInfo | Response>((done) => {
+      finish = done
+    })
+  const pending = player.setQuality('flac')
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  resolve = () => ({ ...info, trackId: next.id })
+  currentAudio!.currentTime = 90
+  currentAudio!.end()
+  await vi.waitFor(() => expect(usePlayer.getState()).toMatchObject({ track: next, playing: true }))
+  finish(
+    success
+      ? { ...info, quality: 'flac', url: 'https://media.example.org/hi.ogg' }
+      : json({ error: { message: '不可用' } }, 400),
+  )
+  await pending
+  expect(usePlayer.getState()).toMatchObject({ track: next, playing: true, error: null })
+  expect(requests.filter(({ url }) => url.pathname.endsWith('/outcome'))).toHaveLength(1)
+})
+
+it.each([true, false])('系统旧曲定位不影响候选同号章节，网页主动定位 %s', async (manual) => {
+  const actions = new Map<string, MediaSessionActionHandler>()
+  const session = {
+    metadata: null,
+    playbackState: 'none',
+    setActionHandler(action: string, fn: MediaSessionActionHandler) {
+      actions.set(action, fn)
+    },
+  }
+  vi.stubGlobal('navigator', { mediaSession: session })
+  vi.stubGlobal(
+    'MediaMetadata',
+    class {
+      constructor(input: MediaMetadataInit) {
+        Object.assign(this, input)
+      }
+    },
+  )
+  const a = { ...track, id: 'kw:81', providerId: 'kw', bookAlbumId: '11', title: '章节甲' }
+  const b = { ...a, bookAlbumId: '22', title: '章节乙' }
+  const album = 'kw:book_album_22'
+  recordSyncedBookProgress(b, album, 66, 90)
+  resolve = () => ({ ...info, trackId: 'kw:81@11' })
+  await player.play(a, [a, b])
+  let finish!: (value: PlayInfo) => void
+  resolve = () =>
+    new Promise<PlayInfo>((done) => {
+      finish = done
+    })
+  const pending = player.next()
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  expect(session.metadata).toMatchObject({ title: a.title })
+  actions.get('seekto')!({ action: 'seekto', seekTime: 7 })
+  if (manual) player.seek(16)
+  finish({ ...info, trackId: 'kw:81@22', url: 'https://media.example.org/b.ogg' })
+  await pending
+  expect(currentAudio!.currentTime).toBe(manual ? 16 : 66)
+  expect(readSyncedBookProgress(b.id, album)).toBe(manual ? 16 : 66)
 })

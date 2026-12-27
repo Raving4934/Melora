@@ -204,29 +204,71 @@ function point(
 
 const checkpointKey = (item: BookCheckpoint) => item.contextId + '\u0000' + item.track.id
 
+export function bookPointer(key: string, item: AndroidProgress[string]) {
+  if (!key.startsWith('book:') || typeof item !== 'string') return
+  try {
+    const { uid, raw } = JSON.parse(item)
+    const song = parseAndroidSong(raw)
+    const track = toWebTrack(song)
+    if (
+      !track?.bookAlbumId ||
+      key !== 'book:2:kw:' + track.bookAlbumId ||
+      uid !== song.source + '_' + song.songmid
+    )
+      return
+    return song
+  } catch {
+    return
+  }
+}
+
+// 当前书指针优先。旧章没有 raw 元数据，只有确实存在的断点才能用 owner 判定归属。
+export const chapterOwnerKey = /^chapter:owner:kw:([1-9]\d{0,18}):(kw_(?:MUSIC_)?[1-9]\d{0,18})$/
+export function chapterOwners(progress: AndroidProgress) {
+  const owners = new Map<string, string>()
+  for (const [field, value] of Object.entries(progress)) {
+    const song = bookPointer(field, value)
+    if (song) {
+      const uid = song.source + '_' + song.songmid
+      const album = field.slice('book:2:kw:'.length)
+      owners.set(uid, owners.has(uid) ? '' : album)
+    }
+  }
+  const current = new Set(owners.keys())
+  for (const [field, value] of Object.entries(progress)) {
+    if (value !== 1) continue
+    const match = chapterOwnerKey.exec(field)
+    if (!match) continue
+    const [, album, uid] = match
+    if (!uid || !album || current.has(uid)) continue
+    const key = progress['kind:' + uid] === 1 ? 'chapter:' + uid : uid
+    if (
+      Object.hasOwn(progress, key) ||
+      Object.hasOwn(progress, 'duration:' + key) ||
+      progress['completed:' + uid] === true
+    )
+      owners.set(uid, owners.has(uid) ? '' : album)
+  }
+  return owners
+}
+
 export function unpackBookProgress(progress: AndroidProgress, songs: AndroidSong[]) {
+  const owners = chapterOwners(progress)
+  const owned = (song: AndroidSong) => {
+    const album = owners.get(song.source + '_' + song.songmid)
+    return album === undefined || toWebBookId(song.source, song.albumId) === 'kw:book_album_' + album
+  }
   const result = new Map<string, BookCheckpoint>()
   let unsupported = 0
   for (const [key, item] of Object.entries(progress)) {
     if (!key.startsWith('book:')) continue
-    try {
-      if (typeof item !== 'string') throw new Error()
-      const record = JSON.parse(item)
-      const song = parseAndroidSong(record.raw)
-      const entry = point(song, progress, true)
-      if (
-        !entry ||
-        key !== 'book:2:kw:' + entry.contextId.slice('kw:book_album_'.length) ||
-        record.uid !== song.source + '_' + song.songmid
-      )
-        throw new Error()
-      result.set(checkpointKey(entry), entry)
-    } catch {
-      unsupported++
-    }
+    const song = bookPointer(key, item)
+    const entry = song && owned(song) && point(song, progress, true)
+    if (entry) result.set(checkpointKey(entry), entry)
+    else unsupported++
   }
   for (const song of songs) {
-    const entry = point(song, progress)
+    const entry = owned(song) && point(song, progress)
     if (entry && !result.has(checkpointKey(entry))) result.set(checkpointKey(entry), entry)
   }
   return { checkpoints: [...result.values()], unsupported }
@@ -308,8 +350,7 @@ export function exportBookProgress(uidFor: AndroidUidFor = androidUidAssignment(
     if (!Object.hasOwn(result, bookKey)) {
       result[bookKey] = JSON.stringify({ uid, raw: song })
       result['updated:' + bookKey] = point.updatedAt
-    }
-    if (Object.hasOwn(result, uid)) continue
+    } else result['chapter:owner:kw:' + song.albumId + ':' + uid] = 1
     result['kind:' + uid] = 2
     result['duration:' + uid] = point.durationMs
     result[uid] = point.positionMs

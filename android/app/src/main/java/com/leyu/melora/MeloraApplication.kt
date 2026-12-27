@@ -34,7 +34,6 @@ import com.leyu.melora.playback.CrashLogger
 import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.LocalScanSettings
 import com.leyu.melora.playback.MeloraSettings
-import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlaylistAutoUpdate
 import com.leyu.melora.playback.StartupLogger
 import com.leyu.melora.playback.WebDavSync
@@ -98,9 +97,9 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
         }
         runStartupStep("听书断点迁移") {
             val migration = getSharedPreferences("melora-migration", MODE_PRIVATE)
-            if (!migration.getBoolean(KEY_CHAPTER_KINDS, false)) {
+            if (!migration.getBoolean(KEY_CHAPTER_OWNERS, false)) {
                 BookListeningProgress.migrateLegacyChapters(this)
-                migration.edit { putBoolean(KEY_CHAPTER_KINDS, true) }
+                migration.edit { putBoolean(KEY_CHAPTER_OWNERS, true) }
             }
         }
         if (startupReady.isCompleted) {
@@ -135,7 +134,6 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             runStartupStep("自动备份") { BackupSchedule.load(this) }
             runStartupStep("记录同步") { WebDavSync.init(this) }
             withContext(Dispatchers.Main.immediate) {
-                runStartupStep("播放控制器") { PlaybackController.init(this@MeloraApplication) }
                 runStartupStep("音源预热") { LxScriptPool.warmEnabled(this@MeloraApplication) }
             }
         } finally {
@@ -201,7 +199,7 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
 
     private companion object {
         const val TAG = "MeloraStartup"
-        const val KEY_CHAPTER_KINDS = "chapter-progress-kinds"
+        const val KEY_CHAPTER_OWNERS = "chapter-progress-owners"
         const val KEY_LEGACY_PRESETS_REMOVED = "legacy-preset-sources-removed"
         val LEGACY_PRESET_IDS = listOf("xinghai.js", "yuxi.js")
     }

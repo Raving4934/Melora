@@ -170,7 +170,8 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                         null
                     }
                 } finally {
-                    SourceResolver.clearCache()
+                    // 变更脚本时缓存由存储提交统一失效。手动重载即使失败也清理解析结果。
+                    if (reloadingAll) SourceResolver.clearCache()
                 }
                 store.list() to count
             }
@@ -284,7 +285,6 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
             val status = runCatchingCancellable {
                 sourceImporter.applyUpdate(update)
                 val refresh = withContext(Dispatchers.IO) {
-                    SourceResolver.clearCache()
                     runCatchingCancellable { LxScriptPool.refresh(context, setOf(id)) }
                 }
                 scripts = withContext(Dispatchers.IO) { store.list() }
@@ -386,9 +386,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                                         scope.launch {
                                             runCatchingCancellable {
                                                 withContext(Dispatchers.IO) {
-                                                    val enabledIds = store.setEnabled(script.id, enabled)
-                                                    SourceResolver.clearCache()
-                                                    enabledIds
+                                                    store.setEnabled(script.id, enabled)
                                                 }
                                             }.onSuccess { ids ->
                                                 scripts = scripts.map { it.copy(enabled = it.id in ids) }
@@ -413,7 +411,6 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                                     scope.launch(Dispatchers.IO) {
                                         val deleteResult = runCatchingCancellable {
                                             store.remove(script.id)
-                                            SourceResolver.clearCache()
                                         }
                                         val refreshResult = deleteResult
                                             .takeIf { it.isSuccess }

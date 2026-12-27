@@ -102,8 +102,8 @@ internal fun SongRowActions(
         val state = LocalSongListState.current
         // 双列曲库和听书沿用各自的完整菜单，避免收起快捷按钮后丢失操作。
         val usePopup = isWideSongListWindow() && !compactWithDuration
-        val favorite = isFavorite || item.uid in state.favorites.value
-        var open by remember(item.uid, local?.uri, selectionMode, usePopup, enabled) { mutableStateOf(false) }
+        val favorite = isFavorite || item.audioUid in state.favorites.value
+        var open by remember(item.audioUid, local?.uri, selectionMode, usePopup, enabled) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!selectionMode) {
                 beforeQuickActions?.invoke()

@@ -72,7 +72,8 @@ class UserLibraryRecentProgramInstrumentedTest {
             assertEquals(tracks, stored.getJSONArray("recents").length())
             assertEquals(lists, stored.getJSONArray("recentContainers").length())
             assertEquals(12L, stored.getLong("historyClearedAt"))
-            assertTrue(UserLibrary.isFavorite(program.uid))
+            assertTrue(UserLibrary.isFavorite(OnlineSong(music).audioUid))
+            assertFalse(UserLibrary.isFavorite(program.audioUid))
             val revision = UserLibrary.revisions.value
             assertFalse(UserLibrary.clearRecents(category))
             assertEquals(revision, UserLibrary.revisions.value)
@@ -124,7 +125,7 @@ class UserLibraryRecentProgramInstrumentedTest {
         assertEquals(90_000L, progressPrefs.getLong("duration:${target.uid}", 0L))
         assertTrue(progressPrefs.getBoolean("completed:${target.uid}", false))
         assertEquals(progressSnapshot, progressPrefs.all.filterKeys { it !in existingProgressKeys })
-        assertTrue("移除历史不能改变收藏", UserLibrary.isFavorite(target.uid))
+        assertTrue("移除历史不能改变收藏", UserLibrary.isFavorite(target.audioUid))
     }
 
     @Test

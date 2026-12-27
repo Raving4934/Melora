@@ -12,6 +12,7 @@ import android.os.Process
 import android.util.Log
 import androidx.test.filters.SdkSuppress
 import com.leyu.melora.playback.local.pcmHeader
+import com.leyu.melora.playback.sdk.OnlineSong
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -27,6 +28,7 @@ import com.leyu.melora.R
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import androidx.media3.session.SessionResult
 import org.json.JSONObject
 import org.junit.After
@@ -520,6 +522,53 @@ class PlaybackExitInstrumentedTest {
 
     private fun servicePlayer(): Player = PlaybackController.sleepTimer.run {
         javaClass.getDeclaredField("player").apply { isAccessible = true }.get(this) as Player
+    }
+
+    @Test fun permanentFocusLossRetiresTheDirectoryRequestButDoesNotBlockManualResume() {
+        val manager = checkNotNull(context.getSystemService(AudioManager::class.java))
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener { }.build()
+        val pause = MeloraSettings.pauseOnOtherAudio.value
+        val started = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            main {
+                MeloraSettings.pauseOnOtherAudio.value = true
+                controller().play()
+            }
+            await { controller().isPlaying }
+            main {
+                PlaybackController.requestQueue(context, "focus-test", null, songs = { song: OnlineSong -> listOf(song) }) {
+                    started.complete(Unit)
+                    try {
+                        release.await()
+                        OnlineSong(JSONObject().put("source", "local").put("songmid", "exit_first")
+                            .put("localUri", Uri.fromFile(audio).toString()))
+                    } finally {
+                        stopped.complete(Unit)
+                    }
+                }
+            }
+            await { started.isCompleted && PlaybackController.state.value.pendingQueueId == "focus-test" }
+            assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(focus))
+            try {
+                await { !controller().playWhenReady && stopped.isCompleted && PlaybackController.state.value.pendingQueueId == null }
+                release.complete(Unit)
+            } finally {
+                manager.abandonAudioFocusRequest(focus)
+            }
+            instrumentation.waitForIdleSync()
+            main {
+                assertFalse(controller().playWhenReady)
+                assertEquals("local_exit_selected", controller().currentMediaItem?.mediaId)
+                PlaybackController.toggle()
+            }
+            await { controller().isPlaying && controller().currentMediaItem?.mediaId == "local_exit_selected" }
+        } finally {
+            release.cancel()
+            main { MeloraSettings.pauseOnOtherAudio.value = pause }
+        }
     }
 
     @Test fun noisyRouteRetiresPendingPlaybackBeforeTheDirectoryReturns() {

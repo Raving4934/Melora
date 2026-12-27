@@ -27,6 +27,8 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.playback.sdk.OnlineSong
+import org.json.JSONObject
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.LocalSongListState
@@ -288,6 +290,33 @@ class PlayerTransportGestureInstrumentedTest {
         compose.runOnIdle { assertTrue("旧触点不能向新曲目提交 seek: $seeks", seeks.isEmpty()) }
         assertEquals(7_000f, sliderValue(), 1f)
         assertFreshSeekTargets(second)
+    }
+
+    private fun chapter(album: String, mid: String = "123") = UiTrack.fromOnline(OnlineSong(JSONObject()
+        .put("source", "kw").put("songmid", mid).put("albumId", album).put("isBookChapter", true)
+        .put("img", "file:///nonexistent/gesture-cover.jpg").put("name", "章节 $mid")))
+
+    @Test fun heldSeekKeepsTheSameBookAliasButCancelsOnAnotherBookWithTheSameChapterNumber() {
+        val original = chapter("11")
+        val alias = chapter("book_album_11", "MUSIC_123")
+        val other = chapter("22")
+        show(expanded = true)
+        fun switch(track: UiTrack) {
+            compose.runOnIdle {
+                state.value = playing(track, positionMs = 7_000).copy(currentIndex = 0, queue = listOf(track))
+            }
+        }
+        switch(original)
+        val preview = beginSeek()
+        switch(alias)
+        assertEquals("同书同章节别名应保留手势", preview, sliderValue(), 1f)
+        switch(original)
+        assertEquals(preview, sliderValue(), 1f)
+        switch(other)
+        assertEquals(7_000f, sliderValue(), 1f)
+        compose.onRoot().performTouchInput { moveBy(Offset(6f, 0f)); up() }
+        compose.runOnIdle { assertTrue(seeks.isEmpty()) }
+        assertFreshSeekTargets(other)
     }
 
     @Test fun seekTrackReplacementWithSameDurationCancelsGestureAndPreview() {

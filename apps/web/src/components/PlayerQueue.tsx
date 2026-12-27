@@ -1,6 +1,6 @@
 import { trackKey } from '../lib/track-key'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, Minus, Repeat, Repeat1, Shuffle } from 'lucide-react'
+import { ChevronLeft, Minus, Repeat, Repeat1, Shuffle } from 'lucide-react'
 import { player, usePlayer } from '../stores/player'
 import { Cover, Modal } from './UI'
 import { TrackTitle } from './TrackList'
@@ -50,10 +50,19 @@ export function PlayerQueue({
   useLayoutEffect(() => {
     const scroll = list.current
     const current = scroll?.querySelector<HTMLElement>('[aria-current="true"]')
-    if (followCurrent.current && scroll && current && scroll.scrollHeight > scroll.clientHeight) {
-      scroll.scrollTop += current.getBoundingClientRect().top - scroll.getBoundingClientRect().top
+    if (!scroll || !current) return
+    const reveal = () => {
+      if (followCurrent.current && scroll.scrollHeight > scroll.clientHeight) {
+        scroll.scrollTop += current.getBoundingClientRect().top - scroll.getBoundingClientRect().top
+      }
     }
-  }, [currentKey, page])
+    reveal()
+    if (typeof ResizeObserver === 'undefined') return
+    const resize = new ResizeObserver(reveal)
+    resize.observe(scroll)
+    resize.observe(current)
+    return () => resize.disconnect()
+  }, [currentKey, index, page])
 
   return (
     <section className="player-queue-page" aria-label="播放队列" data-beside-transport={besideTransport}>
@@ -62,10 +71,11 @@ export function PlayerQueue({
           className="player-queue-back"
           type="button"
           aria-label="收起播放队列"
+          title="收起播放队列"
           ref={close}
           onClick={onClose}
         >
-          <ChevronDown size={22} aria-hidden="true" />
+          <ChevronLeft size={22} aria-hidden="true" />
           <span>收起播放队列</span>
         </button>
 
@@ -102,6 +112,9 @@ export function PlayerQueue({
           ref={list}
           onWheel={pauseFollowing}
           onTouchMove={pauseFollowing}
+          onFocus={(event) => {
+            if (event.target.matches(':focus-visible')) pauseFollowing()
+          }}
           onKeyDown={(event) => {
             if (scrollKeys.has(event.key)) pauseFollowing()
           }}
@@ -163,9 +176,15 @@ export function PlayerQueue({
         }}
       />
       <footer className="queue-footer">
-        <button className="queue-mode" type="button" onClick={player.cycleMode}>
+        <button
+          className="queue-mode"
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={player.cycleMode}
+        >
           <Icon size={18} aria-hidden="true" />
-          {label}
+          <span>{label}</span>
         </button>
       </footer>
 

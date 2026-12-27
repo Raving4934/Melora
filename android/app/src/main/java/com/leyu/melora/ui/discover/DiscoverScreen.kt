@@ -287,8 +287,9 @@ fun DiscoverScreen(
         openedSongsPage = recommendation
     }
 
-    fun playSongs(recommendation: RecommendationSongs) {
-        val snapshot = displayedSongs(recommendation)
+    fun playSongs(card: DiscoverRecommendation) {
+        val recommendation = card.type
+        val snapshot = card.songs
         val container = recommendation.container()
         if (snapshot.isNotEmpty()) {
             PlaybackController.playQueue(
@@ -303,9 +304,8 @@ fun DiscoverScreen(
         }
     }
 
-    fun playGuessSong(song: OnlineSong) {
-        val snapshot = guessSongs
-        val index = snapshot.indexOfFirst { it.uid == song.uid }
+    fun playGuessSong(snapshot: List<OnlineSong>, song: OnlineSong) {
+        val index = snapshot.indexOfFirst { it.audioUid == song.audioUid }
         if (index < 0) return
         val recommendation = RecommendationSongs.Guess
         PlaybackController.playFromCollection(
@@ -426,19 +426,18 @@ fun DiscoverScreen(
                                     item {
                                         Box(Modifier.padding(horizontal = ShelfGutter)) {
                                             val daily = DiscoverRecommendation(
-                                                RecommendationSongs.Daily, dailySong, dailyArtwork, dailyLoading, dailyFailed, dateInfo,
+                                                RecommendationSongs.Daily, dailySongs, dailyArtwork, dailyLoading, dailyFailed, dateInfo,
                                             )
                                             val guess = DiscoverRecommendation(
-                                                RecommendationSongs.Guess, guessSong, guessArtwork, guessLoading, guessFailed,
+                                                RecommendationSongs.Guess, guessSongs, guessArtwork, guessLoading, guessFailed,
                                             )
                                             if (tabletHeader) {
                                                 DiscoverTabletRecommendations(
                                                     daily = daily,
                                                     guess = guess,
-                                                    guessSongs = guessSongs,
                                                     onOpen = ::openSongs,
                                                     onPlay = ::playSongs,
-                                                    onPlayGuessSong = ::playGuessSong,
+                                                    onPlayGuessSong = { playGuessSong(guess.songs, it) },
                                                     onToggleFavorite = { song ->
                                                         submitLibraryWrite { UserLibrary.toggleFavorite(song) }
                                                     },
@@ -490,7 +489,7 @@ fun DiscoverScreen(
                                             Spacer(Modifier.height(12.dp))
 
                                             SkeletonCrossfade(
-                                                visible = playlists.isEmpty() && playlistsLoading && !refreshing,
+                                                loading = playlists.isEmpty() && playlistsLoading && !refreshing,
                                                 skeleton = { DiscoverPlaylistRow(null, columns) {} },
                                             ) {
                                                 if (playlists.isEmpty()) {

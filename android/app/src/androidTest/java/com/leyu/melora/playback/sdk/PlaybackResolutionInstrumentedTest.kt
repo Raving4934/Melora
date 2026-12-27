@@ -64,6 +64,8 @@ class PlaybackResolutionInstrumentedTest {
         .put("name", "Fixture").put("singer", "Test Artist").put("_types", JSONObject().put("128k", JSONObject())))
 
     @Before fun setup() = runBlocking<Unit> {
+        // 前一组播放器测试可能仍持有默认目录的进程级缓存。
+        releaseAudioCacheFixture()
         media = ResolutionMediaServer()
         context.filesDir.deleteRecursively()
         context.filesDir.mkdirs()
@@ -158,10 +160,22 @@ class PlaybackResolutionInstrumentedTest {
             JSONObject().put("type", "stall_count"), 1_000))
     }
 
-    @Test fun singleSourcePlaybackClearsFailuresAndCacheReplaysDoNotEraseNewFailures() = runBlocking<Unit> {
+    @Test fun importingADisabledFallbackInvalidatesThePreviousPlaybackUrl() = runBlocking<Unit> {
         preparePlaybackHealthSources(withBackup = false)
+        val chapter = chapterSong("verified-before-fallback")
+        val resolved = SourceResolver.resolve(context, chapter, "flac24bit", allowSwitch = false)
+        assertEquals(resolved, SourceResolver.peek(chapter, "flac24bit", allowSwitch = false))
+        installPlaybackHealthBackup()
+        assertNull(SourceResolver.peek(chapter, "flac24bit", allowSwitch = false))
+    }
+
+    @Test fun singleSourcePlaybackClearsFailuresAndCacheReplaysDoNotEraseNewFailures() = runBlocking<Unit> {
+        // 备用源仅用于观察冷却，须在首次解析前装好。中途导入会主动清空 URL 缓存。
+        preparePlaybackHealthSources(withBackup = true)
+        assertEquals(listOf("feedback-primary.js"), LxScriptPool.scriptsFor(context, "kw").map { it.first.id })
         recordPlaybackHealthFailure(1)
         recordPlaybackHealthFailure(2)
+        assertFalse("主源两次失败尚未进入冷却", prefersHealthBackup())
         val chapter = chapterSong("verified-unprobed")
         withPlaybackSettings(allowSwitch = false) {
             playAndObserveOutput(chapter) { resolution ->
@@ -170,7 +184,6 @@ class PlaybackResolutionInstrumentedTest {
                 assertTrue("单源播放无需前缀探测", media.prefixRequests.isEmpty())
             }
             val resolved = checkNotNull(SourceResolver.peek(chapter, "flac24bit", allowSwitch = false))
-            installPlaybackHealthBackup()
             recordPlaybackHealthFailure(3)
             assertFalse("实际播放后的一次失败不能触发冷却", prefersHealthBackup())
 

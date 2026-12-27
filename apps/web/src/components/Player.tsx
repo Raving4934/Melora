@@ -36,7 +36,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { currentBookId, playbackRates, player, usePlayer } from '../stores/player'
 import { useUI } from '../stores/ui'
 import { useAPI, idPath, useDownloadMode, queryClient } from '../lib/api'
@@ -52,6 +52,7 @@ import type { Lyrics } from '../lib/types'
 import { Cover, EmptyState, IconButton, Modal } from './UI'
 import { ScrollEdgeControls } from './ScrollEdgeControls'
 import { FavoriteButton } from './TrackList'
+import { PlayerToolMenu } from './PlayerToolMenu'
 import { PlayerQueue } from './PlayerQueue'
 import { LyricTools } from './LyricTools'
 import { PlayerAppearance } from './PlayerAppearance'
@@ -547,6 +548,12 @@ function MiniSubtitle({ lyric }: { lyric: ReturnType<typeof useTrackLyrics> }) {
   )
 }
 
+let miniQueueOrigin: string | undefined
+function focusQueueButton(root: HTMLElement | null) {
+  if (document.activeElement === document.body && !document.querySelector('dialog[open]'))
+    root?.querySelector<HTMLButtonElement>('[data-queue-trigger]')?.focus({ preventScroll: true })
+}
+
 export function MiniPlayer({ compact }: { compact: boolean }) {
   const spinning = usePlayer((state) => state.playing && !state.loading)
   const coverStyle = usePreference('coverStyle')
@@ -554,10 +561,16 @@ export function MiniPlayer({ compact }: { compact: boolean }) {
   const track = lyric.track
   const error = usePlayer((state) => state.error)
   const navigate = useNavigate()
+  const location = useLocation()
+  const footer = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (miniQueueOrigin === location.key) focusQueueButton(footer.current)
+    miniQueueOrigin = undefined
+  }, [location.key])
   const gesture = useMiniTrackGesture(trackKey(track), () => navigate('/now-playing'))
   const trackCaption = track ? [track.title, track.artist].filter(Boolean).join(' · ') : '请选择歌曲'
   return (
-    <footer className="mini-player player-mini" aria-label="音乐播放器">
+    <footer ref={footer} className="mini-player player-mini" aria-label="音乐播放器">
       <button
         className="mini-track player-mini-track"
         data-cover-style={track ? coverStyle : undefined}
@@ -593,7 +606,11 @@ export function MiniPlayer({ compact }: { compact: boolean }) {
         <MiniVolume />
         <IconButton
           label="播放队列"
-          onClick={() => navigate('/now-playing?queue=1', { state: { fromMini: true } })}
+          data-queue-trigger=""
+          onClick={() => {
+            miniQueueOrigin = location.key
+            navigate('/now-playing?queue=1', { state: { fromMini: true } })
+          }}
         >
           <ListMusic size={21} />
         </IconButton>
@@ -795,6 +812,14 @@ function LyricsPanel({
   function browse() {
     setFollowing(false)
     window.clearTimeout(restoreTimer.current)
+    const focus = document.activeElement
+    // 键盘仍在浏览某一行时，让焦点保持可见，离开或点选后恢复跟随。
+    if (
+      focus instanceof HTMLButtonElement &&
+      scroll.current?.contains(focus) &&
+      !document.documentElement.hasAttribute('data-pointer-input')
+    )
+      return
     if (!touchStart.current) restoreTimer.current = window.setTimeout(follow, 3000)
   }
   function endTouch() {
@@ -884,6 +909,17 @@ function LyricsPanel({
           <div
             className="player-lyrics-scroll"
             ref={scroll}
+            onFocus={(event) => {
+              if (
+                event.target !== event.currentTarget &&
+                !document.documentElement.hasAttribute('data-pointer-input')
+              )
+                browse()
+            }}
+            onBlur={(event) => {
+              if (event.target !== event.currentTarget && !event.currentTarget.contains(event.relatedTarget))
+                follow()
+            }}
             onWheel={browse}
             onScroll={following ? undefined : browse}
             onTouchEnd={endTouch}
@@ -916,6 +952,26 @@ function LyricsPanel({
               // 避免浏览器的 PageUp/PageDown 滚动动画在点击“恢复跟随”后继续覆盖定位。
               event.preventDefault()
               browse()
+              if (event.target instanceof HTMLButtonElement) {
+                const index = Array.from(container.children).indexOf(event.target)
+                const step = Math.max(
+                  1,
+                  Math.floor((container.clientHeight * 0.8) / Math.max(1, event.target.offsetHeight)),
+                )
+                const next = {
+                  ArrowUp: index - 1,
+                  ArrowDown: index + 1,
+                  Home: 0,
+                  End: lines.length - 1,
+                  PageUp: index - step,
+                  PageDown: index + step,
+                }[event.key]
+                if (next !== undefined) {
+                  const target = container.children[Math.max(0, Math.min(lines.length - 1, next))]
+                  if (target instanceof HTMLButtonElement) target.focus()
+                  return
+                }
+              }
               container.scrollTo?.({ top, behavior: 'instant' })
             }}
             tabIndex={0}
@@ -1017,41 +1073,28 @@ export function NowPlaying() {
   const bold = usePreference('lyricsBold')
   const blur = usePreference('lyricsBlur')
   const lift = usePreference('lyricsLift')
-  const [showQualityMenu, setQualityMenuOpen] = useState(false)
-  const qualityMenuOpen = !localAudio && showQualityMenu
-  const [rateMenuOpen, setRateMenuOpen] = useState(false)
-  const qualityMenuRef = useRef<HTMLDivElement>(null)
-  const rateMenuRef = useRef<HTMLDivElement>(null)
+  const [tool, setTool] = useState<'quality' | 'rate' | null>(null)
+  const qualityMenuOpen = tool === 'quality'
+  const rateMenuOpen = tool === 'rate'
   const pageRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (localAudio) setQualityMenuOpen(false)
-  }, [localAudio])
-
-  useEffect(() => {
-    if (!qualityMenuOpen && !rateMenuOpen) return
-    const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Node
-      if (qualityMenuRef.current && !qualityMenuRef.current.contains(target)) {
-        setQualityMenuOpen(false)
-      }
-      if (rateMenuRef.current && !rateMenuRef.current.contains(target)) {
-        setRateMenuOpen(false)
-      }
+  const wasWide = useRef(wide)
+  const hadQueue = useRef(queue)
+  useLayoutEffect(() => {
+    if (hadQueue.current && !queue) focusQueueButton(pageRef.current)
+    hadQueue.current = queue
+  }, [queue])
+  useLayoutEffect(() => {
+    if (wasWide.current && !wide && tool) {
+      setTool(null)
+      pageRef.current
+        ?.querySelector<HTMLButtonElement>('[data-audio-options]')
+        ?.focus({ preventScroll: true })
+    } else if (qualityMenuOpen && (localAudio || loading || !track)) {
+      setTool(null)
+      pageRef.current?.querySelector<HTMLButtonElement>('.player-rate-select')?.focus({ preventScroll: true })
     }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setQualityMenuOpen(false)
-        setRateMenuOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [qualityMenuOpen, rateMenuOpen])
+    wasWide.current = wide
+  }, [wide, tool, qualityMenuOpen, localAudio, loading, track])
 
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
@@ -1059,15 +1102,15 @@ export function NowPlaying() {
         event.defaultPrevented ||
         appearance ||
         options ||
-        qualityMenuOpen ||
-        rateMenuOpen ||
+        tool ||
+        pageRef.current?.querySelector('.player-sleep [role="menu"]') ||
         document.querySelector('dialog[open]')
       )
         return
       if (event.key === 'Escape') {
         if (queue) setQueue(false)
         else if (immersive) toggleImmersive()
-        else if (page !== 'cover') select('cover')
+        else if (page !== 'cover') select('cover', false)
         return
       }
       if (
@@ -1315,20 +1358,19 @@ export function NowPlaying() {
             <>
               <ModeButton />
               <SleepTimer />
-              <IconButton label="音频选项" onClick={() => setOptions('audio')}>
+              <IconButton label="音频选项" data-audio-options="" onClick={() => setOptions('audio')}>
                 <Headphones />
               </IconButton>
             </>
           )}
-          <div className="player-tool-select-wrapper" ref={rateMenuRef}>
+          <div className="player-tool-select-wrapper">
             <button
               type="button"
               className={`player-tool-select player-rate-select ${rateMenuOpen ? 'is-active' : ''}`}
               data-tooltip="播放速度"
               aria-label={`播放倍速：${rateLabel(rate)}`}
               onClick={() => {
-                setRateMenuOpen((open) => !open)
-                setQualityMenuOpen(false)
+                setTool(rateMenuOpen ? null : 'rate')
               }}
               aria-haspopup="menu"
               aria-expanded={rateMenuOpen}
@@ -1336,7 +1378,7 @@ export function NowPlaying() {
               <span aria-hidden="true">{rateLabel(rate)}</span>
             </button>
             {rateMenuOpen && (
-              <div className="player-tool-popover" role="menu" aria-label="播放倍速">
+              <PlayerToolMenu label="播放倍速" onClose={() => setTool(null)}>
                 <div className="player-tool-popover-header">播放倍速</div>
                 <div className="player-tool-popover-list">
                   {playbackRates.map((value) => (
@@ -1345,20 +1387,18 @@ export function NowPlaying() {
                       type="button"
                       role="menuitem"
                       className={`player-tool-popover-item ${rate === value ? 'active' : ''}`}
-                      onClick={() => {
-                        player.setRate(value)
-                        setRateMenuOpen(false)
-                      }}
+                      aria-current={rate === value}
+                      onClick={() => player.setRate(value)}
                     >
                       <span>{rateLabel(value)}</span>
                       {rate === value && <Check size={15} className="popover-check" />}
                     </button>
                   ))}
                 </div>
-              </div>
+              </PlayerToolMenu>
             )}
           </div>
-          <div className="player-tool-select-wrapper" ref={qualityMenuRef}>
+          <div className="player-tool-select-wrapper">
             <button
               type="button"
               className={`player-tool-select player-quality-select ${qualityMenuOpen ? 'is-active' : ''}`}
@@ -1368,8 +1408,7 @@ export function NowPlaying() {
               data-disabled={!track || loading || localAudio}
               onClick={() => {
                 if (!track || loading || localAudio) return
-                setQualityMenuOpen((open) => !open)
-                setRateMenuOpen(false)
+                setTool(qualityMenuOpen ? null : 'quality')
               }}
               aria-haspopup="menu"
               aria-expanded={qualityMenuOpen}
@@ -1383,7 +1422,11 @@ export function NowPlaying() {
               </span>
             </button>
             {qualityMenuOpen && (
-              <div className="player-tool-popover player-quality-popover" role="menu" aria-label="播放音质">
+              <PlayerToolMenu
+                className="player-quality-popover"
+                label="播放音质"
+                onClose={() => setTool(null)}
+              >
                 <div className="player-tool-popover-header">播放音质</div>
                 <div className="player-tool-popover-list">
                   {qualities.map((value) => (
@@ -1392,24 +1435,27 @@ export function NowPlaying() {
                       type="button"
                       role="menuitem"
                       className={`player-tool-popover-item ${quality === value ? 'active' : ''}`}
-                      onClick={() => {
-                        void player.setQuality(value)
-                        setQualityMenuOpen(false)
-                      }}
+                      aria-current={quality === value}
+                      onClick={() => void player.setQuality(value)}
                     >
                       <span className="popover-quality-name">{qualityOptionLabel(value)}</span>
                       {quality === value && <Check size={15} className="popover-check" />}
                     </button>
                   ))}
                 </div>
-              </div>
+              </PlayerToolMenu>
             )}
           </div>
           {wide && <SleepTimer />}
           <div className="player-dock-volume">
             <VolumeControl />
           </div>
-          <IconButton label="播放队列" aria-expanded={queue} onClick={() => setQueue(!queue)}>
+          <IconButton
+            label="播放队列"
+            data-queue-trigger=""
+            aria-expanded={queue}
+            onClick={() => setQueue(!queue)}
+          >
             <List size={22} />
           </IconButton>
           {(local || downloadsEnabled) && (

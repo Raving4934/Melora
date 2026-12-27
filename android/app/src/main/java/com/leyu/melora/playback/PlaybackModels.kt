@@ -11,7 +11,6 @@ import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
-import com.leyu.melora.playback.sdk.audioUid
 import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -77,7 +76,7 @@ data class UiTrack(
     val isOnline: Boolean get() = raw != null
     internal val isBookChapter = raw?.optBoolean("isBookChapter") == true
     /** Media3 与播放缓存使用此编号。uid 保留给目录及旧队列快照。 */
-    internal val audioUid = audioUid(uid, isBookChapter && OnlineSong.from(raw)?.uid == uid)
+    internal val audioUid = if (isBookChapter) OnlineSong.from(raw)?.takeIf { it.uid == uid }?.audioUid ?: uid else uid
 
     companion object {
         fun fromOnline(song: OnlineSong): UiTrack = UiTrack(

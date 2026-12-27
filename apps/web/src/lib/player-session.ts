@@ -184,6 +184,7 @@ function metadata(
     nextTrackIds?: unknown
   },
   restoreLegacyReferences = false,
+  reservedCharacters = 0,
 ) {
   const track = sanitizeSessionTrack(value.track)
   const currentKey = track ? trackKey(track) : undefined
@@ -218,15 +219,17 @@ function metadata(
   const nextTrackIds = references(value.nextTrackIds)
   const current = currentKey ? sourceKeys.indexOf(currentKey) : -1
   const queue = new Map<string, { index: number; item: Track }>()
-  let length = JSON.stringify({
-    version,
-    track,
-    queue: [],
-    collectionId,
-    trackIds: [],
-    bookQueue: bookQueue ? 'window' : null,
-    nextTrackIds: [],
-  }).length
+  let length =
+    reservedCharacters +
+    JSON.stringify({
+      version,
+      track,
+      queue: [],
+      collectionId,
+      trackIds: [],
+      bookQueue: bookQueue ? 'window' : null,
+      nextTrackIds: [],
+    }).length
   let memberCount = 0
   let nextCount = 0
   function retain(index: number, item: Track) {
@@ -309,8 +312,14 @@ function write(key: ClientDataKey, value: unknown, limit: number): boolean {
     return false
   }
 }
-export function readPlayerSession(onQueueUnavailable?: () => void): PlayerSession {
-  const result = defaults()
+// 仅存于本机队列，重启时标识最后一次修改所基于的服务器队列，不能传入共享快照。
+export interface QueueUpload {
+  key: string
+  bases: string[]
+}
+type LocalSession = PlayerSession & { queueUpload?: QueueUpload }
+export function readPlayerSession(onQueueUnavailable?: () => void): LocalSession {
+  const result: LocalSession = defaults()
   const savedQueue = read(PLAYER_SESSION_KEYS.queue, PLAYER_SESSION_MAX_BYTES, onQueueUnavailable)
   const saved = read(PLAYER_SESSION_KEYS.playback, 4096)
   if (savedQueue) {
@@ -354,6 +363,20 @@ export function readPlayerSession(onQueueUnavailable?: () => void): PlayerSessio
     sameTrack && getPreferences().rememberProgress
       ? number(saved.position, 0, result.duration || maxDuration, 0)
       : 0
+  const upload = savedQueue?.queueUpload
+  const id = /^[0-9a-f]{32}$/
+  if (
+    (sameTrack || (!track && saved.trackId === null && savedQueue?.track === null)) &&
+    Array.isArray(savedQueue?.queue) &&
+    savedQueue.queue.length === result.queue.length &&
+    record(upload) &&
+    typeof upload.key === 'string' &&
+    id.test(upload.key) &&
+    Array.isArray(upload.bases) &&
+    upload.bases.length <= 2 &&
+    upload.bases.every((base) => typeof base === 'string' && (!base || id.test(base)))
+  )
+    result.queueUpload = { key: upload.key, bases: upload.bases }
   result.historyRecorded = sameTrack && saved.historyRecorded === true
   if (result.historyRecorded && validHistoryGeneration(saved.historyGeneration))
     result.historyGeneration = saved.historyGeneration
@@ -382,8 +405,10 @@ function playback(state: PlayerSession) {
 }
 export function queueSnapshot(
   state: Pick<PlayerSession, 'track' | 'queue' | 'collectionId' | 'trackIds' | 'bookQueue' | 'nextTrackIds'>,
+  reserveUpload = false,
 ) {
-  return { version, ...metadata(state, 'version' in state) }
+  // 仅生成新队列时给一枚新键与至多两枚基线键预留序列化空间，不截短已保存的旧队列。
+  return { version, ...metadata(state, 'version' in state, reserveUpload ? 160 : 0) }
 }
 function shareablePlayback(snapshot: ReturnType<typeof playback>) {
   const { volume, muted, volumeBeforeMute, ...shared } = snapshot
@@ -394,52 +419,68 @@ export function sharedPlayback(state: PlayerSession) {
 }
 export type QueueSnapshot = ReturnType<typeof queueSnapshot>
 export type PlaybackSnapshot = ReturnType<typeof sharedPlayback>
-let onFlush: ((playback: PlaybackSnapshot, queue?: QueueSnapshot) => void) | undefined
+let onFlush: ((playback: PlaybackSnapshot, queue?: QueueSnapshot) => QueueUpload | void) | undefined
 export function listenSessionEdits(listener?: typeof onFlush) {
   onFlush = listener
+}
+
+// 队列与进度要成对保存。先写小快照，队列失败时恢复旧进度，下一次 flush 重试整组。
+function savePair(queue: QueueSnapshot, snapshot: ReturnType<typeof playback>) {
+  try {
+    const previous = readClientData(PLAYER_SESSION_KEYS.playback)
+    if (!write(PLAYER_SESSION_KEYS.playback, snapshot, 4096)) return false
+    if (write(PLAYER_SESSION_KEYS.queue, queue, PLAYER_SESSION_MAX_BYTES)) return true
+    if (previous === null) remove(PLAYER_SESSION_KEYS.playback)
+    else writeClientData(PLAYER_SESSION_KEYS.playback, previous)
+  } catch {
+    // 私密浏览或配额耗尽时会拒绝读取或恢复。
+  }
+  return false
+}
+
+export function discardQueueUpload(key: string) {
+  const queue = read(PLAYER_SESSION_KEYS.queue, PLAYER_SESSION_MAX_BYTES)
+  if (!queue || !record(queue.queueUpload) || queue.queueUpload.key !== key) return
+  delete queue.queueUpload
+  write(PLAYER_SESSION_KEYS.queue, queue, PLAYER_SESSION_MAX_BYTES)
 }
 
 export function cacheSharedSession(queue: QueueSnapshot, progress: PlaybackSnapshot) {
   const local = readPlayerSession()
   const safe = metadata(queue, true)
   if (!safe.queue.length && queue.queue.length) throw new Error('播放队列无效')
-  const settings = playback(local)
-  write(PLAYER_SESSION_KEYS.queue, { version, ...safe }, PLAYER_SESSION_MAX_BYTES)
-  write(
-    PLAYER_SESSION_KEYS.playback,
-    {
-      ...progress,
-      volume: settings.volume,
-      muted: settings.muted,
-      volumeBeforeMute: settings.volumeBeforeMute,
-    },
-    4096,
-  )
+  const { volume, muted, volumeBeforeMute } = playback(local)
+  if (!savePair({ version, ...safe }, { ...progress, volume, muted, volumeBeforeMute }))
+    throw new Error('无法在本机保存播放队列')
 }
 /** 跨设备同步只处理共享字段，设备音量立即落盘且不抢占进度定时器。 */
 export function createPlayerSessionPersistence(getState: () => PlayerSession) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let localDirty = false
   let sharedDirty = false
-  let pendingQueue: QueueSnapshot | undefined
+  let pendingQueue: (QueueSnapshot & { queueUpload?: QueueUpload }) | undefined
   let suspended = 0
   function stopTimer() {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
   }
+  function saveLocal(snapshot: ReturnType<typeof playback>) {
+    if (!pendingQueue) return write(PLAYER_SESSION_KEYS.playback, snapshot, 4096)
+    if (!savePair(pendingQueue, snapshot)) return false
+    pendingQueue = undefined
+    return true
+  }
   function persist(queue?: QueueSnapshot) {
     if (suspended) return
     stopTimer()
-    if (queue) pendingQueue = queue
-    if (pendingQueue && write(PLAYER_SESSION_KEYS.queue, pendingQueue, PLAYER_SESSION_MAX_BYTES))
-      pendingQueue = undefined
     if (!localDirty && !sharedDirty) return
     const snapshot = playback(getState())
-    if (localDirty) localDirty = !write(PLAYER_SESSION_KEYS.playback, snapshot, 4096)
     if (sharedDirty) {
       sharedDirty = false
-      onFlush?.(shareablePlayback(snapshot), queue)
+      const queueUpload = onFlush?.(shareablePlayback(snapshot), queue)
+      if (queue) pendingQueue = queueUpload ? { ...queue, queueUpload } : queue
     }
+    if (localDirty) localDirty = !saveLocal(snapshot)
   }
   function flush() {
     persist()
@@ -461,7 +502,7 @@ export function createPlayerSessionPersistence(getState: () => PlayerSession) {
       state.historyGeneration !== previous.historyGeneration
     if (changedQueue || changedSharedSettings) {
       localDirty = sharedDirty = true
-      persist(changedQueue ? queueSnapshot(state) : undefined)
+      persist(changedQueue ? queueSnapshot(state, !!onFlush) : undefined)
       return
     }
     if (
@@ -476,7 +517,7 @@ export function createPlayerSessionPersistence(getState: () => PlayerSession) {
       state.muted !== previous.muted ||
       state.volumeBeforeMute !== previous.volumeBeforeMute
     )
-      localDirty = !write(PLAYER_SESSION_KEYS.playback, playback(state), 4096)
+      localDirty = !saveLocal(playback(state))
   }
   function discardPending() {
     stopTimer()

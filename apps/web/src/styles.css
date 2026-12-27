@@ -2427,6 +2427,9 @@ select {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .modal::backdrop {
+    animation: none;
+  }
   *,
   *::before,
   *::after {

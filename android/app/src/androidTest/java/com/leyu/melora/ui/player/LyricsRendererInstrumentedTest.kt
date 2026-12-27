@@ -40,10 +40,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollAction
@@ -54,7 +59,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
@@ -72,7 +80,9 @@ import com.leyu.melora.playback.lyricWordProgress
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.withSimulatedWords
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
+import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlin.math.abs
 import kotlin.math.min
 import org.junit.Assert.assertEquals
@@ -605,6 +615,82 @@ class LyricsRendererInstrumentedTest {
     @Test
     fun miniStationaryRealTouchStillCallsTheEntryCallback() {
         verifyStationaryRealTouch(mini = true)
+    }
+
+    @Test
+    fun miniLongPressOnlyDimsTheGlyphsAcrossAppearances() {
+        val target = LyricLine(0L, "长按")
+        val position = mutableLongStateOf(0L)
+        val clicks = mutableListOf<LyricLine>()
+        val previousAppearance = MeloraAppearance.mode
+        try {
+            composeRule.setContent {
+                PlayerAppearanceProvider(dark = MeloraAppearance.isDark) {
+                    LyricsViewport(
+                        lines = listOf(target), position = position, config = LyricsUiConfig(fontSizeSp = 16f),
+                        modifier = Modifier.size(220.dp, 120.dp).background(LocalPlayerColors.current.background),
+                        mini = true, centered = true, motionEnabled = false, onLineClick = { clicks += it },
+                    )
+                }
+            }
+            val row = composeRule.onNode(hasText(target.text) and hasClickAction()).assertIsDisplayed()
+            for ((theme, eInk) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                composeRule.runOnIdle {
+                    MeloraAppearance.update(theme, systemDark = false, eInk = eInk)
+                    clicks.clear()
+                }
+                val bounds = row.fetchSemanticsNode().boundsInRoot
+                val idle = row.captureToImage()
+                row.performTouchInput { down(centerRight - Offset(4f, 0f)) }
+                try {
+                    composeRule.mainClock.advanceTimeBy(640)
+                    val held = row.captureToImage()
+                    val idlePixels = idle.toPixelMap()
+                    val heldPixels = held.toPixelMap()
+                    val blankX = idle.width * 3 / 4
+                    assertEquals(bounds, row.fetchSemanticsNode().boundsInRoot)
+                    assertTrue("长按时整列留白应保持原色：$theme, eInk=$eInk", (0 until idle.height).all { y ->
+                        idlePixels[blankX, y] == heldPixels[blankX, y]
+                    })
+                    assertTrue("长按歌词应有文字反馈：$theme, eInk=$eInk", countDifferentPixels(idle, held) > 0)
+                    composeRule.runOnIdle { assertTrue(clicks.isEmpty()) }
+                } finally {
+                    row.performTouchInput { advanceEventTime(640); up() }
+                }
+                composeRule.runOnIdle { assertEquals(listOf(target), clicks) }
+                assertEquals(0, countDifferentPixels(idle, row.captureToImage()))
+                row.performClick()
+                composeRule.runOnIdle { assertEquals(listOf(target, target), clicks) }
+            }
+        } finally {
+            composeRule.runOnUiThread { MeloraAppearance.mode = previousAppearance }
+        }
+    }
+
+    @Test
+    fun miniLyricShowsKeyboardFocusAndActivatesWithEnter() {
+        val previous = LyricLine(0L, "上一句")
+        val target = LyricLine(1_000L, "键盘歌词")
+        var clicked: LyricLine? = null
+        setViewport(listOf(previous, target), mutableLongStateOf(1_200L), height = 180.dp, mini = true,
+            motionEnabled = false, onLineClick = { clicked = it })
+        val row = composeRule.onNode(hasText(target.text) and hasClickAction()).assertIsDisplayed()
+        val host = (row.fetchSemanticsNode().root as ViewRootForTest).view
+        val wasInTouchMode = composeRule.runOnUiThread { host.isInTouchMode }
+        try {
+            composeRule.runOnUiThread { host.requestFocusFromTouch() }
+            composeRule.waitUntil(5_000) { composeRule.runOnUiThread { !host.isInTouchMode } }
+            composeRule.onNode(hasText(previous.text) and hasClickAction())
+                .performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+            val idle = row.captureToImage()
+            row.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+            row.assertIsFocused()
+            assertTrue("键盘焦点应提供可见提示", countDifferentPixels(idle, row.captureToImage()) > 0)
+            row.performKeyInput { pressKey(Key.Enter) }
+            composeRule.runOnIdle { assertSame(target, clicked) }
+        } finally {
+            if (wasInTouchMode) InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+        }
     }
 
     private fun verifyStationaryRealTouch(mini: Boolean) {

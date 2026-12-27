@@ -25,6 +25,7 @@ async function scene(
   project: string,
   playerTheme = 'dark',
   lyrics = lines,
+  queue = [track],
 ) {
   const prefix = project.startsWith('fnos-') ? '/app/melora' : ''
   const response = await request.get(`${prefix}/api/v1/auth/session`)
@@ -32,7 +33,7 @@ async function scene(
   const { dataIdentity } = await response.json()
   expect(dataIdentity.generation).toMatch(/^[a-f0-9]{32}$/)
   await page.addInitScript(
-    ({ identity, track, playerTheme }) => {
+    ({ identity, track, playerTheme, queue }) => {
       localStorage.setItem('melora:preferences:v1', JSON.stringify({ playerTheme, autoPlay: false }))
       const generation = identity.generation
       localStorage.setItem(
@@ -41,7 +42,7 @@ async function scene(
       )
       localStorage.setItem(
         `melora:player-session:v1:queue:data:${generation}`,
-        JSON.stringify({ version: 1, track, queue: [track] }),
+        JSON.stringify({ version: 1, track, queue }),
       )
       localStorage.setItem(
         `melora:player-session:v1:playback:data:${generation}`,
@@ -57,7 +58,7 @@ async function scene(
         }),
       )
     },
-    { identity: dataIdentity, track, playerTheme },
+    { identity: dataIdentity, track, playerTheme, queue },
   )
   await page.route('**/api/v1/client-state', (route) =>
     route.request().method() === 'GET'
@@ -201,6 +202,41 @@ test.describe('播放器触摸翻页', () => {
     await expect(root.getByRole('region', { name: '舞台歌词' })).toBeInViewport({ ratio: 0.95 })
     await expect(cover).toBeHidden()
   })
+})
+
+test('短窗队列跟随当前曲目，翻页从首行开始，取消清空和收起后归还焦点', async ({ page, request }, info) => {
+  const queue = Array.from({ length: 200 }, (_, i) =>
+    i === 52 ? track : { ...track, id: 'demo:queue-' + i, title: '待播放 ' + i },
+  )
+  await scene(page, request, info.project.name, 'light', lines, queue)
+  const trigger = page.getByRole('button', { name: '播放队列', exact: true })
+  await trigger.focus()
+  await page.keyboard.press('Enter')
+  const panel = page.getByRole('region', { name: '播放队列' })
+  const current = panel.locator('.queue-track[aria-current=true]')
+  await expect(current).toBeInViewport({ ratio: 0.95 })
+  await page.setViewportSize({ width: 300, height: 220 })
+  await expect(current).toBeInViewport({ ratio: 0.95 })
+  const clear = panel.getByRole('button', { name: '清空待播' })
+  await clear.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: '取消', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(clear).toBeFocused()
+  await page.setViewportSize({ width: 320, height: 260 })
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '20px'
+  })
+  await expect(current).toBeInViewport({ ratio: 0.95 })
+  const next = panel.getByRole('button', { name: '下一页' })
+  await expect(next).toBeInViewport({ ratio: 0.95 })
+  await next.focus()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByRole('combobox', { name: '跳转页码' })).toBeFocused()
+  await expect(panel.locator('.queue-track').first()).toHaveText(/待播放 100/)
+  await expect(panel.locator('.queue-track').first()).toBeInViewport({ ratio: 0.95 })
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
 })
 
 test('双列歌词与信息、窄屏封面滑动、队列和刷新复用一套控制', async ({ page, request }, info) => {

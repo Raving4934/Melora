@@ -160,7 +160,9 @@ class PlaybackService : MediaSessionService() {
             private var playlistChanged = false
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+                ) {
                     PlaybackController.cancelPendingPlayback()
                 }
             }
@@ -280,7 +282,7 @@ class PlaybackService : MediaSessionService() {
     private fun refreshCustomLayout() {
         val session = mediaSession ?: return
         val song = currentSong()
-        val favorite = song != null && UserLibrary.isFavorite(song.uid)
+        val favorite = song != null && UserLibrary.isFavorite(song.audioUid)
         if (displayedFavorite == favorite) return
         displayedFavorite = favorite
         session.setCustomLayout(

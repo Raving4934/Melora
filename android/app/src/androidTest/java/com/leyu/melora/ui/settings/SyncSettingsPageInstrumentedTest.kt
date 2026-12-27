@@ -147,7 +147,16 @@ class SyncSettingsPageInstrumentedTest {
         pageEntry("恢复").performClick()
         listOf("本地恢复", "网络恢复").forEach { compose.awaitStable(action(it)) }
         dismissSheet()
-        pageEntry("自动备份").performClick()
+        val automatic = pageEntry("自动备份")
+        // performScrollTo 只考虑列表边界。平板上还要让触点避开浮在其上的标题栏。
+        val header = compose.onNodeWithText(SettingsSubPage.Sync.title).fetchSemanticsNode().boundsInRoot
+        val row = automatic.fetchSemanticsNode().boundsInRoot
+        if (row.top < header.bottom) {
+            compose.onNode(hasScrollToIndexAction() and !inDialog)
+                .performSemanticsAction(SemanticsActions.ScrollBy) { scroll -> check(scroll(0f, -row.height)) }
+            compose.awaitStable(automatic)
+        }
+        automatic.performClick()
         val option = hasAnyAncestor(isPopup()) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
         listOf("备份至本地与网络", "备份至本地", "备份至网络", "关闭").forEach {
             compose.awaitStable(compose.onNode(hasText(it) and option).performScrollTo())

@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -24,6 +23,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.theme.MeloraAppearance
 
 private val PlayBackground = Color.Black.copy(alpha = 0.45f)
@@ -55,6 +55,14 @@ internal fun BoxScope.CoverPlayButton(
     )
 }
 
+/** 同名推荐刷新后，暂停仍作用于当前播放，重新点播放则以卡片展示的批次为准。 */
+internal fun playCardQueue(queueId: String, songs: List<OnlineSong>?, onPlay: () -> Unit) {
+    val state = PlaybackController.state.value
+    if (state.queueId == queueId &&
+        (state.playing || songs.isNullOrEmpty() || PlaybackController.isCurrentCollection(queueId, songs))
+    ) PlaybackController.toggle() else onPlay()
+}
+
 /**
  * 卡片播放按钮：
  * - 仅首次请求队列时显示等尺寸进度环，并禁用重复网络请求。
@@ -71,8 +79,9 @@ fun CardPlayButton(
     tint: Color = Color.White,
     faceModifier: Modifier = Modifier,
     playLabel: String = "播放",
+    songs: List<OnlineSong>? = null,
 ) {
-    val (active, playing, loading) = rememberQueuePlayback(queueId)
+    val (_, playing, loading) = rememberQueuePlayback(queueId)
     Box(
         modifier = modifier
             .clickable(
@@ -81,7 +90,7 @@ fun CardPlayButton(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
             ) {
-                if (active) PlaybackController.toggle() else onPlay()
+                playCardQueue(queueId, songs, onPlay)
             }
             .then(faceModifier)
             .size(size)
@@ -90,7 +99,7 @@ fun CardPlayButton(
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
-            CircularProgressIndicator(
+            MeloraWaitingIndicator(
                 modifier = Modifier.size(iconSize),
                 color = tint,
                 strokeWidth = 1.8.dp,

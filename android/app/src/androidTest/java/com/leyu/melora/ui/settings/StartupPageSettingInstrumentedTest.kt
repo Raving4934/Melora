@@ -19,6 +19,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso.pressBack
@@ -33,11 +34,15 @@ class StartupPageSettingInstrumentedTest {
 
     private fun hasRadioRole() = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
 
-    @Test fun menuShowsAllStartupPagesAndKeepsDiscoverSelected() {
+    @Test fun menuShowsAllStartupPagesAndKeepsDiscoverSelected() = checkStartupPages(Alignment.TopCenter)
+
+    @Test fun centeredMenuCanScrollThroughAllStartupPages() = checkStartupPages(Alignment.Center)
+
+    private fun checkStartupPages(anchor: Alignment) {
         val selected = mutableStateOf(StartupPage.LocalSongs)
         compose.setContent {
             MeloraTheme {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = anchor) {
                     Box(Modifier.width(350.dp)) { StartupPageSetting(selected.value) { selected.value = it } }
                 }
             }
@@ -49,10 +54,12 @@ class StartupPageSettingInstrumentedTest {
         compose.onNodeWithText("发现").assertDoesNotExist()
         open()
         StartupPage.entries.forEach { page ->
-            compose.onNode(hasText(page.label) and hasRadioRole()).assertIsDisplayed()
+            val item = compose.onNode(hasText(page.label) and hasRadioRole())
+            if (anchor == Alignment.Center) item.performScrollTo()
+            item.assertIsDisplayed()
         }
         compose.onNode(hasText("本地歌曲") and isSelected()).assertIsSelected()
-        compose.onNode(hasText("发现") and hasRadioRole()).performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNode(hasText("发现") and hasRadioRole()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil { selected.value == StartupPage.Discover && compose.onAllNodes(hasRadioRole()).fetchSemanticsNodes().isEmpty() }
         open()
         compose.onNode(hasText("发现") and isSelected()).assertIsSelected()

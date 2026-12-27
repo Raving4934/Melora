@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"melora/internal/model"
@@ -32,7 +34,16 @@ type clientPlayback struct {
 }
 
 func validClientTrack(t model.Track) bool {
-	return len(t.ID) > 0 && len(t.ID) <= 600 && t.Title != "" && t.Duration >= 0 && len(t.Qualities) <= 16 && len(t.CatalogQualities) <= 16 && !strings.ContainsAny(t.CoverURL, "?#@")
+	if len(t.ID) == 0 || len(t.ID) > 600 || t.Title == "" || t.Duration < 0 ||
+		len(t.Qualities) > 16 || len(t.CatalogQualities) > 16 || strings.ContainsAny(t.CoverURL, "?#") {
+		return false
+	}
+	// 封面文件名允许 @2x，禁止持久化带用户信息的 URL。
+	if !strings.Contains(t.CoverURL, "@") {
+		return true
+	}
+	cover, err := url.Parse(t.CoverURL)
+	return err == nil && cover.User == nil && cover.Opaque == "" && strings.Contains(cover.Path, "@")
 }
 func (s *Server) clientState(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
@@ -45,12 +56,13 @@ func (s *Server) clientState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Generation  string          `json:"generation"`
-		Seed        bool            `json:"seed"`
-		Preferences map[string]any  `json:"preferences"`
-		QueueKey    string          `json:"queueKey"`
-		Queue       *clientQueue    `json:"queue"`
-		Playback    *clientPlayback `json:"playback"`
+		Generation       string          `json:"generation"`
+		Seed             bool            `json:"seed"`
+		Preferences      map[string]any  `json:"preferences"`
+		QueueKey         string          `json:"queueKey"`
+		ExpectedQueueKey *string         `json:"expectedQueueKey"`
+		Queue            *clientQueue    `json:"queue"`
+		Playback         *clientPlayback `json:"playback"`
 	}
 	if !decode(w, r, &input) {
 		return
@@ -60,6 +72,10 @@ func (s *Server) clientState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalid := func() { fail(w, 400, "invalid_client_state", "偏好或播放队列格式无效") }
+	if key := input.ExpectedQueueKey; key != nil && (input.Seed || input.Queue == nil || (*key != "" && len(*key) != 32)) {
+		invalid()
+		return
+	}
 	patch := store.ClientState{QueueKey: input.QueueKey}
 	if len(input.Preferences) > 0 {
 		var valid bool
@@ -92,7 +108,11 @@ func (s *Server) clientState(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
-	if err := s.store.UpdateClientState(r.Context(), patch, input.Seed); err != nil {
+	if err := s.store.UpdateClientState(r.Context(), patch, input.Seed, input.ExpectedQueueKey); err != nil {
+		if errors.Is(err, store.ErrQueueChanged) {
+			fail(w, 409, "queue_changed", "播放队列已更新，请重新读取")
+			return
+		}
 		s.dbError(w, err)
 		return
 	}

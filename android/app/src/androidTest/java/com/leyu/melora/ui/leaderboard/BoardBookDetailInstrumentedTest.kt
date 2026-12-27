@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -43,11 +44,16 @@ class BoardBookDetailInstrumentedTest {
         OnlineCache.clear("playlistDetail.book.tx.$albumId")
     }
 
-    @Test fun retriesTheBookChartAndReturnsFromASecondPageAlbum() {
+    @Test fun retriesTheBookChartAndReturnsFromASecondPageAlbum() = openSecondAlbum(restore = false)
+
+    @Test fun recreationKeepsTheAlbumInsideItsChartUntilBack() = openSecondAlbum(restore = true)
+
+    private fun openSecondAlbum(restore: Boolean) {
+        val restoration = StateRestorationTester(compose)
         val requestedPages = CopyOnWriteArrayList<Int>()
         val requestedChapters = CopyOnWriteArrayList<Pair<String, Int>>()
         var exitedChart = false
-        compose.setContent {
+        restoration.setContent {
             MeloraTheme {
                 if (mounted.value) Box(Modifier.size(360.dp, 620.dp)) {
                     SongListStateProvider {
@@ -82,6 +88,12 @@ class BoardBookDetailInstrumentedTest {
         secondBook.performClick()
         compose.awaitStable(compose.onNodeWithText(CHAPTER_TITLE))
         assertEquals(listOf(albumId to 1), requestedChapters.toList())
+        if (restore) {
+            restoration.emulateSavedInstanceStateRestore()
+            compose.awaitStable(compose.onNodeWithText(CHAPTER_TITLE))
+            assertEquals(albumId to 1, requestedChapters.last())
+            assertEquals(false, exitedChart)
+        }
 
         pressBack()
         compose.awaitStable(secondBook)

@@ -58,10 +58,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onEmpty
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -166,6 +168,8 @@ object PlaybackController {
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
     private val _lyric = MutableStateFlow<PlayerLyric?>(null)
     val lyric: StateFlow<PlayerLyric?> = _lyric.asStateFlow()
+    private val _lyricPublication = MutableStateFlow<LyricPublication?>(null)
+    internal val lyricPublication = _lyricPublication.asStateFlow()
 
     /**
      * 确保当前在线曲目的封面走统一解析链路并回写播放元数据。
@@ -792,12 +796,26 @@ object PlaybackController {
         val localFile = state.localPlaybackFile
         val context = appContext ?: return
         lyricJob?.cancel()
+        _lyricPublication.value = null
         lyricJob = scope.launch {
             val preferences = if (localFile != null && !track.isBookChapter) MeloraSettings.localFillWordLyrics else flowOf(false)
             preferences.collectLatest { preferWords ->
+                _lyricPublication.value = null
+                val choice = if (localFile == null) LyricChoice() else withContext(Dispatchers.IO) {
+                    LyricRepository.sourceChoice(context, uid)
+                }
+                fun publishLyric(value: PlayerLyric?) {
+                    val current = _state.value
+                    if (current.current?.audioUid != uid || current.localPlaybackFile?.uri != localFile?.uri ||
+                        current.localPlaybackFile?.cue != localFile?.cue
+                    ) return
+                    _lyric.value = value
+                    _lyricPublication.value = LyricPublication(uid, localFile, choice, value)
+                }
                 recoverableOrNull {
                     var previous: PlayerLyric? = null
-                    LyricRepository.observe(context, track, localFile)
+                    LyricRepository.observe(context, track, localFile, source = choice)
+                        .onEmpty { emit(null) }
                         .onEach { incoming ->
                             val old = previous
                             if (preferWords && old != null && incoming != null) {
@@ -806,13 +824,9 @@ object PlaybackController {
                             previous = incoming
                         }
                         .forPlayback(track, _state.map { it.durationMs })
-                        .collect { value ->
-                            val current = _state.value
-                            if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri &&
-                                current.localPlaybackFile?.cue == localFile?.cue
-                            ) _lyric.value = value
-                        }
-                }
+                        .distinctUntilChanged()
+                        .collect(::publishLyric)
+                } ?: publishLyric(null)
             }
         }
     }
@@ -821,6 +835,7 @@ object PlaybackController {
     private fun clearCurrentTrackLyrics() {
         lyricJob?.cancel()
         lyricJob = null
+        _lyricPublication.value = null
         detailUid = null
         detailLocalUri = null
         _lyric.value = null
@@ -1376,6 +1391,13 @@ object PlaybackController {
         playbackPreflight?.start()
     }
 
+    /** 主线程比对可见的来源批次，保留用户在播放队列里的插入、移除和调整顺序。 */
+    internal fun isCurrentCollection(queueId: String, songs: List<OnlineSong>): Boolean {
+        val visible = collectionSource?.visibleUids ?: return false
+        return currentQueueId == queueId && songs.isNotEmpty() && visible.size == songs.size &&
+            songs.indices.all { visible[it] == songs[it].audioUid }
+    }
+
     /**
      * 点选集合中的一行。UID 和取曲函数必须来自同一份快照。
      * 固定推荐按来源顺序识别批次，每日推荐补齐后可继续使用同一队列。
@@ -1665,9 +1687,9 @@ object PlaybackController {
             if (ids.isEmpty() && uris.isEmpty()) return@launch
             appContext = context.applicationContext
             val deleted = withContext(Dispatchers.IO) {
-                val aliasIds = uris.mapNotNull { LocalMediaStore.findByUri(it)?.id }.toSet()
-                val references = LocalMediaStore.songs.value.filter { it.id in ids || it.id in aliasIds || it.uri in uris }
-                val files = DeletedLocalFiles(ids + aliasIds + references.map { it.id }, uris + references.map { it.uri })
+                val addresses = uris.withMediaStoreAliases()
+                val references = LocalMediaStore.songs.value.filter { it.id in ids || it.uri in addresses }
+                val files = DeletedLocalFiles(ids + references.map { it.id }, addresses + references.map { it.uri })
                 try {
                     LocalMediaStore.removeDeleted(files)
                 } catch (error: IOException) {
@@ -1704,7 +1726,7 @@ object PlaybackController {
                 player.removeDeletedLocalItems(deleted)
                 if (player.mediaItemCount == 0) {
                     currentQueueId = null
-                    _lyric.value = null
+                    clearCurrentTrackLyrics()
                 } else if (restartOnline && player.currentMediaItem?.playbackSlotKey() == currentItem.playbackSlotKey()) {
                     val position = player.currentPosition.coerceAtLeast(0L)
                     val index = player.currentMediaItemIndex

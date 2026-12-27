@@ -21,6 +21,8 @@ import com.leyu.melora.ui.theme.MeloraTheme
 import org.json.JSONObject
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -245,6 +247,42 @@ class SongRowSelectionActionTest {
         compose.runOnIdle { selection.value = true }
         action("选择歌曲").assertIsDisplayed()
         action("更多").assertDoesNotExist()
+    }
+
+    @Test fun selectionActionReportsCheckboxStateOnlyInBatchMode() {
+        val active = mutableStateOf(true)
+        val selected = mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                SongRowSelectionAction(active.value, selected.value, {}, { selected.value = !selected.value })
+            }
+        }
+        val check = compose.onNodeWithContentDescription("选择歌曲")
+        check.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .assertIsOff().performClick().assertIsOn().performClick().assertIsOff()
+        compose.runOnIdle { active.value = false }
+        compose.onNodeWithContentDescription("更多").assertHasClickAction()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ToggleableState))
+    }
+
+    @Test fun largeTextSelectionCountStaysClearOfSelectAllInNarrowHeader() {
+        val songs = List(100) { OnlineSong(JSONObject().put("source", "kw").put("songmid", "$it")) }
+        val selection = SongSelectionState().apply { start(); toggleAll(songs) }
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
+                MeloraTheme {
+                    Box(Modifier.width(300.dp)) {
+                        SongSelectionTopBar(selection, songs) {}
+                    }
+                }
+            }
+        }
+        val left = compose.onNodeWithText("取消全选", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val hit = compose.onNodeWithText("取消全选").assertHasClickAction().fetchSemanticsNode().boundsInRoot
+        val count = compose.onNodeWithText("已选中 100 项").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val close = compose.onNodeWithContentDescription("退出批量管理").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("批量操作和计数不应重叠 $left $count $close", left.right < count.left && count.right < close.left)
+        assertTrue("取消全选的触区不能覆盖计数 $hit $count", hit.right <= count.left)
     }
 
     @Test fun interruptedCrossfadeKeepsTheSlotAndNeverClicksThroughToMore() {

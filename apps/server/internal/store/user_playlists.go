@@ -369,11 +369,15 @@ func (s *Store) RemoveUserPlaylistTrack(ctx context.Context, id, trackID string)
 	})
 }
 
-func (s *Store) ReorderUserPlaylistTracks(ctx context.Context, id string, trackIDs []string) (model.UserPlaylist, error) {
+func (s *Store) ReorderUserPlaylistTracks(ctx context.Context, id string, trackIDs []string, expectedUpdatedAt string) (model.UserPlaylist, error) {
 	if trackIDs == nil || len(trackIDs) > MaxUserPlaylistTracks {
 		return model.UserPlaylist{}, ErrInvalidUserPlaylistOrder
 	}
 	return s.changeUserPlaylist(ctx, id, func(tx *sql.Tx, p *model.UserPlaylist) (bool, error) {
+		// 旧客户端未携带版本。新客户端的顺序必须基于事务内读出的同一份歌单。
+		if expectedUpdatedAt != "" && p.UpdatedAt != expectedUpdatedAt {
+			return false, ErrPlaylistConflict
+		}
 		if len(trackIDs) != len(p.Tracks) {
 			return false, ErrInvalidUserPlaylistOrder
 		}

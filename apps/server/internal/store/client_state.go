@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 )
 
@@ -107,8 +108,10 @@ func updateClientPreferences(ctx context.Context, tx *sql.Tx, prefs map[string]a
 	return err
 }
 
-// 首次迁移只补空值。旧标签页的进度不能覆盖另一设备刚建立的新队列。
-func (s *Store) UpdateClientState(ctx context.Context, patch ClientState, seed bool) error {
+var ErrQueueChanged = errors.New("playback queue changed")
+
+// 首次迁移只补空值。离线补传时，在同一个事务内确认其他设备未切换队列。
+func (s *Store) UpdateClientState(ctx context.Context, patch ClientState, seed bool, expectedQueueKey *string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -120,7 +123,21 @@ func (s *Store) UpdateClientState(ctx context.Context, patch ClientState, seed b
 		}
 	}
 	if len(patch.Queue) > 0 {
-		_, err = tx.ExecContext(ctx, `UPDATE client_state SET queue_key=?,queue=?,playback=? WHERE id=1 AND (NOT ? OR queue IS NULL)`, patch.QueueKey, string(patch.Queue), string(patch.Playback), seed)
+		result, err := tx.ExecContext(ctx, `UPDATE client_state SET queue_key=?,queue=?,playback=?
+			WHERE id=1 AND (NOT ? OR queue IS NULL) AND (? IS NULL OR queue_key=?)`,
+			patch.QueueKey, string(patch.Queue), string(patch.Playback), seed, expectedQueueKey, expectedQueueKey)
+		if err != nil {
+			return err
+		}
+		if expectedQueueKey != nil {
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count == 0 {
+				return ErrQueueChanged
+			}
+		}
 	} else if len(patch.Playback) > 0 {
 		_, err = tx.ExecContext(ctx, `UPDATE client_state SET playback=? WHERE id=1 AND queue_key=?`, string(patch.Playback), patch.QueueKey)
 	}

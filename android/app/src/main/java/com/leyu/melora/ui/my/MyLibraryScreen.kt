@@ -146,6 +146,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -606,7 +607,7 @@ private fun MyHubPage(
     val recentPrograms = remember(recentSongs) {
         recentSongs.asSequence()
             .filter { it.isBookChapter }
-            .distinctBy { BookListeningProgress.bookIdentity(it) ?: (it.source to it.uid) }
+            .distinctBy(::recentProgramKey)
             .take(3).toList()
     }
     val recentTotal = remember(recentSongs, recentContainers) { recentEntryCount(recentSongs, recentContainers) }
@@ -713,7 +714,7 @@ private fun MyHubPage(
                                     onClick = { onOpenContainer(container) },
                                 )
                             }
-                            itemsIndexed(recentPrograms, key = { _, song -> "p:${song.uid}" }) { _, song ->
+                            itemsIndexed(recentPrograms, key = { _, song -> recentProgramKey(song) }) { _, song ->
                                 val progress = rememberBookResumePoint(song)
                                 val cover = rememberOnlineSongCover(progress.song, enabled = true)
                                 RecentContainerCard(
@@ -1584,17 +1585,17 @@ internal fun FavoritesPage(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = chromeContentPadding(PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp)),
                         ) {
-                            itemsIndexed(singleSongs, key = { index, song -> "${song.uid}:$index" }) { index, song ->
+                            itemsIndexed(singleSongs, key = { index, song -> "${song.audioUid}:$index" }) { index, song ->
                                 Box(Modifier.libraryGroupItem(index == 0, index == singleSongs.lastIndex)) {
                                     OnlineSongRow(
                                         song = song,
                                         libraryRow = true,
                                         showAlbum = true,
                                         selectionMode = selection.active,
-                                        selected = song.uid in selection.selectedUids,
+                                        selected = song.audioUid in selection.selectedUids,
                                         onMore = { onMoreSong(song) },
                                         onClick = {
-                                            if (selection.active) selection.toggle(song.uid)
+                                            if (selection.active) selection.toggle(song.audioUid)
                                             else PlaybackController.playLibrarySong(context, source, index, "library.favorites")
                                         },
                                     )
@@ -1669,7 +1670,7 @@ internal fun FavoritesPage(
                             Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
                         )
                     } else {
-                        LibraryItems(favoriteChapters, listState, { it.uid }) { song, _ ->
+                        LibraryItems(favoriteChapters, listState, { it.audioUid }) { song, _ ->
                             val progress = rememberBookResumePoint(song, chapterOnly = true)
                             BookProgramRow(
                                 song = song,
@@ -1746,8 +1747,12 @@ private fun FavoritePlaylistRow(
 
 // ---------- 最近播放子页 ----------
 
+internal fun recentProgramKey(song: OnlineSong): String =
+    BookListeningProgress.bookIdentity(song)?.let { (source, id) -> "p:book:${source.length}:$source:$id" }
+        ?: "p:chapter:${song.audioUid}"
+
 private fun recentChapters(songs: List<OnlineSong>): List<OnlineSong> =
-    songs.filter { it.isBookChapter }.distinctBy { it.uid }
+    songs.filter { it.isBookChapter }.distinctBy { it.audioUid }
 
 /** 首页入口采用与最近页「全部」相同口径。 */
 internal fun recentEntryCount(songs: List<OnlineSong>, containers: List<UserLibrary.RecentContainer>): Int =
@@ -2537,8 +2542,13 @@ private fun SwipeToRevealDeleteCard(
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(16.dp)
 
+    val eInk by rememberUpdatedState(MeloraAppearance.isEInk)
     fun settle(target: Float) {
         settleJob?.cancel()
+        if (eInk) {
+            offsetX = target
+            return
+        }
         settleJob = scope.launch {
             animate(
                 initialValue = offsetX,
@@ -2788,7 +2798,7 @@ internal fun DownloadRecordSheet(
 ) {
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
     val song = record.song
-    val isFavorite = song != null && song.uid in favoriteUids
+    val isFavorite = song != null && song.audioUid in favoriteUids
     fun recordPlayback(state: PlayerUiState): Pair<Boolean, Boolean> {
         val current = state.isCurrentDownload(record)
         return current to (current && state.playing)
@@ -3273,7 +3283,7 @@ internal fun UserPlaylistDetail(
     val current = playlists.firstOrNull { it.id == playlist.id } ?: playlist
     var pendingRemoval by remember(current.id) { mutableStateOf<OnlineSong?>(null) }
     fun removeSong(song: OnlineSong) {
-        submitLibraryWrite { UserLibrary.removeFromPlaylist(current.id, song.uid) }
+        submitLibraryWrite { UserLibrary.removeFromPlaylist(current.id, song.audioUid) }
     }
     val songs = current.songs
     val source = remember(songs) { LibraryPlaybackSource(songs) }
@@ -3381,7 +3391,7 @@ internal fun UserPlaylistDetail(
                         contentPadding = if (wide) PaddingValues(top = 8.dp, bottom = 12.dp)
                         else chromeContentPadding(PaddingValues(bottom = 24.dp)),
                     ) {
-                        itemsIndexed(visibleSongs, key = { index, song -> "${song.uid}:${filtered.sourceIndex(index)}" }) { index, song ->
+                        itemsIndexed(visibleSongs, key = { index, song -> "${song.audioUid}:${filtered.sourceIndex(index)}" }) { index, song ->
                             val sourceIndex = filtered.sourceIndex(index)
                             OnlineSongRow(
                                 song = song,
@@ -3389,11 +3399,11 @@ internal fun UserPlaylistDetail(
                                 leadingIndex = (sourceIndex + 1).takeIf { wide },
                                 highlightContainer = wide,
                                 selectionMode = selecting,
-                                selected = song.uid in selection.selectedUids,
+                                selected = song.audioUid in selection.selectedUids,
                                 onMore = { moreSong = song },
                                 onRemoveFromPlaylist = { pendingRemoval = song },
                                 onClick = {
-                                    if (selecting) selection.toggle(song.uid)
+                                    if (selecting) selection.toggle(song.audioUid)
                                     else PlaybackController.playLibrarySong(context, source, sourceIndex, queueId)
                                 },
                             )

@@ -11,6 +11,7 @@ import com.leyu.melora.playback.MAX_SCRIPT_BYTES
 import com.leyu.melora.playback.MAX_BACKUP_BYTES
 import com.leyu.melora.playback.readBackupText
 import com.leyu.melora.playback.replaceValues
+import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -121,6 +122,8 @@ class LxScriptStore(context: Context) {
             val editor = prefs.edit()
             val file = writeImport(LxSourcePayload(name, code, originUrl), editor, expectedRevision)
             editor.apply()
+            // 未启用的脚本也可作为自动换源候选。即使更新后页面退出，旧地址也必须立即过期。
+            SourceResolver.clearCache()
             script(file)
         }
 
@@ -135,6 +138,7 @@ class LxScriptStore(context: Context) {
             }
             checkCancelled()
             check(editor.commit()) { "无法保存音源配置" }
+            SourceResolver.clearCache()
             files.map { script(it) }
         }
     }
@@ -189,6 +193,7 @@ class LxScriptStore(context: Context) {
             remove(id)
             remove(originKey(id))
         }
+        SourceResolver.clearCache()
     }
 
     /**
@@ -214,6 +219,7 @@ class LxScriptStore(context: Context) {
             }
         }
         enabledSnapshots[dir] = nextEnabledIds.isNotEmpty()
+        if (currentEnabledIds.toSet() != nextEnabledIds) SourceResolver.clearCache()
         nextEnabledIds
     }
 

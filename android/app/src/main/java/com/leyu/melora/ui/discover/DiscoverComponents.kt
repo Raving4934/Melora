@@ -169,7 +169,7 @@ internal fun DiscoverAudiobookPanel(
         modifier = Modifier.fillMaxWidth(),
     ) {
         SkeletonCrossfade(
-            visible = loading,
+            loading = loading,
             skeleton = { DiscoverAudiobookRows(List(6) { null }, columns, onOpen) },
         ) {
             if (books.isEmpty()) {
@@ -275,7 +275,7 @@ internal val millionPlaylistsCodec = PageCodec<MillionPlaylistsSnapshot>(
         val items = playlistListCodec.decode(payload)?.takeIf { it.isNotEmpty() }
         val hasMore = payload.opt("hasMore") as? Boolean
         if (items == null || hasMore == null || items.any { it.playNum < 1_000_000L }) null
-        else MillionPlaylistsSnapshot(items, page = 1, hasMore = hasMore)
+        else MillionPlaylistsSnapshot(items.distinctBy { it.source to it.id }, page = 1, hasMore = hasMore)
     },
 )
 
@@ -286,7 +286,7 @@ internal fun millionPlaylistsSnapshot(
 ): MillionPlaylistsSnapshot {
     val eligible = received.filter { it.playNum >= 1_000_000L }
     return MillionPlaylistsSnapshot(
-        items = if (previous == null) eligible else (previous.items + eligible).distinctBy { "${it.source}_${it.id}" },
+        items = (previous?.items.orEmpty() + eligible).distinctBy { it.source to it.id },
         page = page,
         hasMore = eligible.isNotEmpty() && page < 6,
     )

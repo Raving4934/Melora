@@ -44,7 +44,7 @@ internal object BookChapterCache {
     fun accepts(album: BookAlbumRef, page: Int, result: BookChapters): Boolean =
         result.page == page && result.items.size in 1..BOOK_CATALOG_PAGE_SIZE && result.total >= 0 &&
             result.items.all { song -> song.name.isNotBlank() && song.bookAlbumRef() == album } &&
-            result.items.distinctBy(OnlineSong::uid).size == result.items.size
+            result.items.distinctBy(OnlineSong::audioUid).size == result.items.size
 
     fun peek(album: BookAlbumRef, page: Int): BookChapters? =
         if (denied(album) != null) null

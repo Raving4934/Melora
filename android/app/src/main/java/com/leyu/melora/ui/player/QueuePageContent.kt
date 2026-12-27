@@ -31,6 +31,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,6 +65,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
@@ -169,6 +173,8 @@ fun QueuePageContent(
     onRemove: (Int) -> Unit = PlaybackController::removeFromQueue,
     besideTransport: Boolean = false,
     expanded: Boolean = false,
+    compactHeader: Boolean = false,
+    dockActions: Boolean = false,
 ) {
     val current = state.current
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
@@ -203,13 +209,37 @@ fun QueuePageContent(
         if (isVisible) followCurrent = true
     }
 
+    val showTrackCard = !besideTransport && !compactHeader
+    val position = "${(currentRow + 1).coerceAtLeast(0)} / ${state.queue.size}"
+    @Composable
+    fun CloseQueue() {
+        IconButton(onClick = onClose, modifier = Modifier.size(QueueActionSize)) {
+            Icon(MeloraIcons.ChevronDown, contentDescription = "收起播放队列", tint = FullPlayerTextMuted)
+        }
+    }
+    @Composable
+    fun ClearQueue() {
+        TextButton(
+            onClick = { showClearConfirm = true },
+            enabled = state.queue.isNotEmpty(),
+            modifier = Modifier.size(QueueActionSize),
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            Text(
+                text = "清除",
+                style = if (compactHeader) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                color = if (state.queue.isEmpty()) FullPlayerTextMuted.copy(alpha = 0.4f) else FullPlayerTextMuted,
+                maxLines = 1,
+            )
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = horizontalPadding),
     ) {
         // 顶部返回提示
-        if (!besideTransport) Text(
+        if (showTrackCard) Text(
             text = "收起播放队列",
             style = MaterialTheme.typography.labelSmall,
             color = FullPlayerTextMuted,
@@ -227,7 +257,7 @@ fun QueuePageContent(
         )
 
         // 当前播放曲目卡片
-        if (current != null && !besideTransport) {
+        if (current != null && showTrackCard) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FullPlayerCardSurface,
@@ -274,57 +304,57 @@ fun QueuePageContent(
             }
         }
 
-        if (!besideTransport) Spacer(Modifier.height(14.dp))
+        if (showTrackCard) Spacer(Modifier.height(14.dp))
 
-        // 两侧等宽，队列数量变化时标题不会横向移动。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = QueueContentInset),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                if (besideTransport) IconButton(onClick = onClose, modifier = Modifier.size(QueueActionSize)) {
-                    Icon(MeloraIcons.ChevronDown, contentDescription = "收起播放队列", tint = FullPlayerTextMuted)
+        // 单栏短窗不再重复当前曲卡片。窄栏标题与计数上下排，给收起和清除各留 48dp。
+        if (!dockActions) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = if (compactHeader) 0.dp else QueueContentInset),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (compactHeader) CloseQueue() else {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        if (besideTransport) CloseQueue()
+                        Text(
+                            position, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = FullPlayerTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Text(
-                    text = "${(currentRow + 1).coerceAtLeast(0)} / ${state.queue.size}",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = FullPlayerTextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = "播放队列",
-                style = MaterialTheme.typography.titleMedium,
-                color = FullPlayerTextPrimary,
-                maxLines = 1,
-            )
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                TextButton(
-                    onClick = { showClearConfirm = true },
-                    enabled = state.queue.isNotEmpty(),
-                    modifier = Modifier.size(QueueActionSize),
-                    contentPadding = PaddingValues(0.dp),
-                ) {
+                Column(if (compactHeader) Modifier.weight(1f) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "清除",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.queue.isEmpty()) FullPlayerTextMuted.copy(alpha = 0.4f) else FullPlayerTextMuted,
-                        maxLines = 1,
+                        "播放队列", style = MaterialTheme.typography.titleMedium,
+                        color = FullPlayerTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    if (compactHeader) Text(position, style = MaterialTheme.typography.bodySmall,
+                        color = FullPlayerTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (compactHeader) ClearQueue() else Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    ClearQueue()
                 }
             }
+            Spacer(Modifier.height(6.dp))
         }
-
-        Spacer(Modifier.height(6.dp))
 
         // 末项的布局至少占满可视高度，歌曲行本身仍自然测量、置顶且只响应自身范围的点击。
         // 留白在同一次测量内确定，不把行高回写为列表padding，最后一首靠顶后也不能继续空滚。
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val viewportHeight = maxHeight
+            // 极矮的横屏仍可从共享播放栏收起队列，余下操作移到侧边，曲目列表独占整栏高度。
+            if (dockActions) {
+                Column(
+                    Modifier.align(Alignment.CenterEnd).width(QueueActionSize).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ClearQueue()
+                    Text(
+                        position, modifier = Modifier.semantics { contentDescription = "播放队列，$position" },
+                        style = MaterialTheme.typography.bodySmall, color = FullPlayerTextMuted, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val list = Modifier.fillMaxSize().padding(end = if (dockActions) QueueActionSize + 4.dp else 0.dp)
             LaunchedEffect(isVisible, state.queueId, followCurrent, currentRow, currentRowKey, order, motionEnabled, maxHeight) {
                 if (!isVisible || currentRow < 0) {
                     followedRow = null
@@ -349,7 +379,7 @@ fun QueuePageContent(
             }
             if (state.queue.isEmpty()) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = list,
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -370,7 +400,7 @@ fun QueuePageContent(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().queueEdgeFade(listState, currentRow, motionEnabled)
+                    modifier = list.queueEdgeFade(listState, currentRow, motionEnabled)
                         .testTag("playback-queue-list"),
                 ) {
                     items(order, key = { rowKeys[it] }) { index ->
@@ -398,7 +428,7 @@ fun QueuePageContent(
                                     .semantics { selected = isCurrent },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = QueueContentInset, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = if (dockActions) 4.dp else QueueContentInset, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -449,7 +479,7 @@ fun QueuePageContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        if (!dockActions) Spacer(Modifier.height(10.dp))
 
         // 底部循环模式胶囊
         if (!besideTransport) Box(

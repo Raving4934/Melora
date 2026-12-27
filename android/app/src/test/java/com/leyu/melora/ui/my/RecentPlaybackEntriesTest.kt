@@ -38,13 +38,27 @@ class RecentPlaybackEntriesTest {
     @Test fun equalIdsKeepEveryMusicOccurrenceAndOnlyTheFirstChapter() {
         val songs = listOf(song("42"), song("42", book = true), song("42"), song("42", book = true))
         val entries = recentPlaybackEntries(songs, emptyList())
-        assertEquals(listOf("track:kw_42:0", "track:kw_42:1", "track:book:kw_42:0"), entries.map { it.key })
+        assertEquals(listOf("track:kw_42:0", "track:kw_42:1", "track:book:kw:42:42:0"), entries.map { it.key })
         assertEquals(recentEntryCount(songs, emptyList()), entries.size)
     }
 
-    private fun song(id: String, time: Long? = null, book: Boolean = false) = OnlineSong(
+    @Test fun bookAliasesMergeButOtherBooksAndLegacyChaptersKeepTheirOwnRows() {
+        val chapter = song("42", book = true)
+        val alias = song("MUSIC_42", book = true, album = "book_album_42")
+        val otherBook = song("42", book = true, album = "88")
+        val legacy = song("42", book = true, album = "")
+        val songs = listOf(chapter, alias, otherBook, legacy, legacy)
+        val entries = recentPlaybackEntries(songs, emptyList())
+        assertEquals(listOf("track:book:kw:42:42:0", "track:book:kw:88:42:0", "track:book:kw_42:0"), entries.map { it.key })
+        assertEquals(listOf(chapter, otherBook, legacy), entries.filterIsInstance<RecentPlaybackEntry.Track>().map { it.song })
+        assertEquals(recentEntryCount(songs, emptyList()), entries.size)
+        assertEquals(recentProgramKey(chapter), recentProgramKey(alias))
+        assertEquals(3, songs.distinctBy(::recentProgramKey).size)
+    }
+
+    private fun song(id: String, time: Long? = null, book: Boolean = false, album: String = "42") = OnlineSong(
         JSONObject().put("source", "kw").put("songmid", id).put("name", id)
-            .put("albumId", "42").put("isBookChapter", book).apply {
+            .put("albumId", album).put("isBookChapter", book).apply {
                 time?.let { put("playedAt", it) }
             },
     )

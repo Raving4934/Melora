@@ -256,9 +256,10 @@ export function toWebTrack(song: AndroidSong): Track | undefined {
   }
 }
 
-export function androidUidAssignment() {
+export function androidUidAssignment(reserved: ReadonlyMap<string, string> = new Map()) {
   const assigned = new Map<string, string>()
-  const occupied = new Set<string>()
+  const occupied = new Set(reserved.keys())
+  for (const [uid, key] of reserved) if (key && !assigned.has(key)) assigned.set(key, uid)
   return (key: string, preferredMid?: string) => {
     const existing = assigned.get(key)
     if (existing) return existing
@@ -364,12 +365,25 @@ export function toAndroidPlaylist(row: Collection): AndroidPlaylist | undefined 
   }
 }
 
+// 聚合搜索保留各目录的原始 ID。网易云不带分类，咪咕用冒号，其余用下划线。
+function musicPrefix(source: string, kind: SavedMusic['kind']) {
+  if (source === 'wy') return 'wy:'
+  return source + ':' + kind + (source === 'mg' ? ':' : '_')
+}
+
+export function catalogMusicId(item: SavedMusic) {
+  const match = /^(wy|mg):(artist|album)_([A-Za-z0-9_-]+)$/.exec(item.id)
+  return match && match[2] === item.kind ? musicPrefix(match[1], item.kind) + match[3] : item.id
+}
+
 export function toWebSavedMusic(row: AndroidCollection, kind: 'album' | 'artist') {
   if (!row.source) return
   const source = platformSupported(row.source) ? row.source : 'all'
   const id = kind === 'artist' ? row.artistId : row.albumId
   return {
-    id: row.source + ':' + kind + '_' + (id || encodeURIComponent(row.name + '\u0000' + row.artist)),
+    id: id
+      ? musicPrefix(row.source, kind) + id
+      : row.source + ':' + kind + '_' + encodeURIComponent(row.name + '\u0000' + row.artist),
     title: row.name,
     artist: row.artist,
     coverUrl: row.img,
@@ -380,18 +394,19 @@ export function toWebSavedMusic(row: AndroidCollection, kind: 'album' | 'artist'
 }
 
 export function toAndroidSavedMusic(item: SavedMusic): AndroidCollection {
-  const separator = ':' + item.kind + '_'
-  const boundary = item.id.indexOf(separator)
-  // 不支持的平台在网页按全平台搜索，沿用入库记录中的来源以匹配同一个收藏。
-  const source = item.source === 'all' && boundary > 0 ? item.id.slice(0, boundary) : item.source
-  const prefix = source + separator
+  const key = catalogMusicId(item)
+  const boundary = key.indexOf(':')
+  // 聚合筛选与实体来源分开，保留未知平台原有的来源。
+  const source = item.source === 'all' && boundary > 0 ? key.slice(0, boundary) : item.source
+  const prefix = musicPrefix(source, item.kind)
+  const id = key.startsWith(prefix) && !key.includes('%00') ? key.slice(prefix.length) : undefined
   return {
     name: item.title,
     source,
     artist: item.kind === 'album' ? item.artist || '' : '',
     img: artwork(item.coverUrl),
     trackCount: item.trackCount || undefined,
-    artistId: item.kind === 'artist' && item.id.startsWith(prefix) ? item.id.slice(prefix.length) : undefined,
-    albumId: item.kind === 'album' && item.id.startsWith(prefix) ? item.id.slice(prefix.length) : undefined,
+    artistId: item.kind === 'artist' ? id : undefined,
+    albumId: item.kind === 'album' ? id : undefined,
   }
 }

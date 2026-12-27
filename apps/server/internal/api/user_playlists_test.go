@@ -426,3 +426,28 @@ func TestUserPlaylistAPIGatewayAuthorizationAndCSRF(t *testing.T) {
 	playlistResponse(t, gatewayRequest(s, "DELETE", path+"/tracks/"+track.ID, "true", "https://192.168.88.2:5666", true), 200)
 	assertStatus(t, gatewayRequest(s, "DELETE", path, "true", "https://192.168.88.2:5666", true), 200)
 }
+
+func TestReorderRejectsStaleOrderWithSameMembers(t *testing.T) {
+	s, db, _ := setupUserPlaylists(t, "")
+	p := createAPIPlaylist(t, s)
+	path := userPlaylistsPath + "/" + p.ID + "/tracks"
+	tracks := []model.Track{importTestTrack(1), importTestTrack(2), importTestTrack(3), importTestTrack(4)}
+	start, err := db.AddUserPlaylistTracks(t.Context(), p.ID, tracks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reorder := func(version string, order ...int) *httptest.ResponseRecorder {
+		ids := make([]string, len(order))
+		for i, n := range order {
+			ids[i] = tracks[n].ID
+		}
+		return request(s, "PUT", path, map[string]any{"trackIds": ids, "expectedUpdatedAt": version}, nil)
+	}
+	first := playlistResponse(t, reorder(start.UpdatedAt, 1, 0, 2, 3), http.StatusOK)
+	assertStatus(t, reorder(start.UpdatedAt, 0, 1, 3, 2), http.StatusConflict)
+	latest := playlistResponse(t, request(s, "GET", userPlaylistsPath+"/"+p.ID, nil, nil), http.StatusOK)
+	if latest.UpdatedAt != first.UpdatedAt || latest.Tracks[0].ID != tracks[1].ID {
+		t.Fatal("旧快照覆盖了已保存的排序")
+	}
+	playlistResponse(t, reorder(latest.UpdatedAt, 1, 0, 3, 2), http.StatusOK)
+}

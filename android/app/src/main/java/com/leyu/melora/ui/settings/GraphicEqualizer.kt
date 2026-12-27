@@ -111,7 +111,7 @@ internal data class GraphicEqualizerLayout(
 )
 
 @Composable
-internal fun graphicEqualizerLayout(width: Dp): GraphicEqualizerLayout {
+internal fun graphicEqualizerLayout(width: Dp, viewportHeight: Dp): GraphicEqualizerLayout {
     val regular = LocalTextStyle.current.copy(
         fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp,
         fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium,
@@ -137,7 +137,9 @@ internal fun graphicEqualizerLayout(width: Dp): GraphicEqualizerLayout {
     }
     val columns = if (singleRowStyle != null) count else (width / regularBandWidth).toInt().coerceIn(1, count / 2)
     val labels = singleRowStyle ?: regular
-    val railHeight = if (columns == count) 174.dp else 138.dp
+    // 短窗口要能把整条滑杆滚进可见区，拖动时无需在滑杆与滚动容器间交接。
+    val preferred = if (columns == count) 174.dp else 138.dp
+    val railHeight = viewportHeight.coerceIn(48.dp, preferred)
     val rows = (count + columns - 1) / columns
     val lineHeight = with(density) { labels.lineHeight.toDp() }
     val rowHeight = railHeight + lineHeight * 3 + bandLabelSpacing * 2 + groupTopSpacing +

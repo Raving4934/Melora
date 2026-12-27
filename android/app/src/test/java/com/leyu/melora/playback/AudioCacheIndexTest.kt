@@ -347,6 +347,29 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun differentBooksCannotShareAnOfflineFileEvenWithTheSameRidAndUrl() {
+        fun chapter(mid: String, album: String) =
+            OnlineSong(song("kw", mid, isBookChapter = true).raw.put("albumId", album))
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val a = chapter("123", "11")
+        val alias = chapter("MUSIC_123", "kw:book_album_11")
+        val b = chapter("123", "22")
+        val first = registerComplete(index, cache, a, resourceId = "shared-link")
+        for (online in listOf(true, false)) {
+            assertNull(index.find(b, "320k", online))
+            assertSameResource(first, index.find(alias, "320k", online))
+        }
+        val refreshed = index.register(alias.uid, "320k", resolved(alias, resourceId = "shared-link"), current = first)
+        assertEquals(first.key, refreshed.key)
+        assertEquals(alias.uid, refreshed.sourceIdentity)
+        val second = registerComplete(index, cache, b, resourceId = "shared-link")
+        assertNotEquals(first.key, second.key)
+        assertSameResource(refreshed, index.find(a, "320k", online = false))
+        assertSameResource(second, index.find(b, "320k", online = false))
+    }
+
+    @Test
     fun chapterWithSameUidAsMusicOnlyReusesItsOwnChapterRecording() {
         val cache = CacheFixture()
         val index = AudioCacheIndex(cache.cache)

@@ -122,7 +122,7 @@ func TestPlaylistRestoreAndEditsKeepSameNumberMembers(t *testing.T) {
 	if err != nil || len(updated.Tracks) != 2 || model.TrackKey(updated.Tracks[0]) != "kw:81@99" {
 		t.Fatalf("远端重排同号成员失败: %+v %v", updated, err)
 	}
-	updated, err = db.ReorderUserPlaylistTracks(ctx, restored.ID, []string{"kw:81", "kw:81@99"})
+	updated, err = db.ReorderUserPlaylistTracks(ctx, restored.ID, []string{"kw:81", "kw:81@99"}, "")
 	if err != nil || model.TrackKey(updated.Tracks[0]) != "kw:81" {
 		t.Fatalf("本地重排同号成员失败: %+v %v", updated, err)
 	}

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { onlineManager, useQuery } from '@tanstack/react-query'
 import { getPreferences, setPreference, usePreference, type Preferences } from '../lib/preferences'
 import { currentDataSignal } from '../lib/data-identity'
 import { lyricPickKey, readLyricPick, saveLyricPick, type LyricPick } from '../lib/local-lyric-picks'
@@ -345,6 +345,10 @@ function LocalLyricSearch({
     else setQuery(term.trim())
   }
   async function choose(item: Track) {
+    if (!onlineManager.isOnline()) {
+      setError('网络已断开，请联网后重试。')
+      return
+    }
     setLoading(item.id)
     setError('')
     try {
@@ -357,7 +361,10 @@ function LocalLyricSearch({
       if (!active.current) return
       const words = hasWords(original)
         ? original
-        : await queryClient.fetchQuery(wordQuery(url)).catch(() => undefined)
+        : await queryClient.fetchQuery(wordQuery(url)).catch((err: unknown) => {
+            error ??= err
+            return undefined
+          })
       const lyrics = hasWords(words) ? words : original
       if (!active.current) return
       if (!lyrics || !hasLyrics(lyrics)) {
@@ -410,6 +417,7 @@ function LocalLyricSearch({
       </form>
       <div className="local-lyric-feedback" role="status">
         {error ||
+          (search.isPaused && '网络已断开，正在等待联网…') ||
           search.error?.message ||
           (loading
             ? '正在查找逐字歌词…'

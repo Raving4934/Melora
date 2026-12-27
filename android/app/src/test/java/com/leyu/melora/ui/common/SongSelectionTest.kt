@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.common
 
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.ui.my.recentProgramKey
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -64,6 +65,28 @@ class SongSelectionTest {
         assertFalse(selection.allSelected(emptyList()))
         selection.toggleAll(emptyList())
         assertTrue(selection.selectedUids.isEmpty())
+    }
+
+    @Test
+    fun selectionAndRecentBooksSeparateSameNumberChaptersAndRecognizeAliases() {
+        fun chapter(album: String, mid: String) = OnlineSong(JSONObject()
+            .put("source", "kw").put("isBookChapter", true).put("albumId", album).put("songmid", mid))
+        val first = chapter("11", "123")
+        val alias = chapter("book_album_11", "MUSIC_123")
+        val other = chapter("22", "123")
+        val next = chapter("11", "124")
+        val music = song(123)
+        val songs = listOf(first, alias, other, music, next)
+        val selection = SongSelectionState()
+        selection.start()
+        selection.toggle(first.audioUid)
+        assertEquals(listOf(first), selection.selectedSongs(songs))
+        assertTrue(selection.allSelected(listOf(first, alias)))
+        selection.toggleAll(songs)
+        assertEquals(listOf(first, other, music, next), selection.selectedSongs(songs))
+        assertEquals(recentProgramKey(first), recentProgramKey(alias))
+        assertEquals(recentProgramKey(first), recentProgramKey(next))
+        assertNotEquals(recentProgramKey(first), recentProgramKey(other))
     }
 
     private fun song(id: Int) = OnlineSong(JSONObject().put("source", "kw").put("songmid", "$id").put("name", "歌$id"))

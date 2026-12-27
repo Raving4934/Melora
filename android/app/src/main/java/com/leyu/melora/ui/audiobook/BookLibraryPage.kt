@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -100,7 +99,7 @@ internal fun BookLibraryPage(
         ChromeScaffold(expectedTopBarHeight = chromeTitleHeight(), topBar = { header(null) }) {
             Box(Modifier.fillMaxSize().padding(chromeContentPadding(PaddingValues(16.dp))), contentAlignment = Alignment.Center) {
                 if (error != null) ErrorState(checkNotNull(error), onRetry = { retry++ }, retrying = loading)
-                else CircularProgressIndicator(Modifier.size(24.dp), color = BrandBlue, strokeWidth = 2.dp)
+                else MeloraWaitingIndicator(Modifier.size(24.dp), color = BrandBlue, strokeWidth = 2.dp)
             }
         }
     }

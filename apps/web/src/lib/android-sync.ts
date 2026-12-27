@@ -325,7 +325,10 @@ function playlistBinding(item: UserPlaylist, uidFor: AndroidUidFor) {
   }
 }
 
-export async function exportAndroidBackup(signal = currentDataSignal()): Promise<AndroidBackup> {
+export async function exportAndroidBackup(
+  signal = currentDataSignal(),
+  uidFor = androidUidAssignment(),
+): Promise<AndroidBackup> {
   const [tracks, collections, history, playlistHeaders] = await Promise.all([
     api<Track[]>(favoriteTracks, { signal }),
     api<Collection[]>(favoriteLists, { signal }),
@@ -346,7 +349,6 @@ export async function exportAndroidBackup(signal = currentDataSignal()): Promise
     const song = original.get(trackKey(track))
     return toAndroidTrack(track, album || sources.chapters.get(trackKey(track)), song)
   }
-  const uidFor = androidUidAssignment()
   for (const item of playlists) {
     if (!item.importSource) continue
     // 被排除的歌曲仍须占用原 UID，否则手机刷新平台歌单时会重新加回。

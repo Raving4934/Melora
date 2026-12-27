@@ -47,10 +47,10 @@ internal suspend fun collectMatchingSongPage(
     pageBudget: Int = 3,
     fetch: suspend (Int) -> SongPage,
 ): CollectionSearchPage {
-    val seen = shown.mapTo(HashSet(), OnlineSong::uid)
+    val seen = shown.mapTo(HashSet(), OnlineSong::audioUid)
     for (page in firstPage until firstPage + pageBudget) {
         val result = fetch(page).copy(page = page)
-        val songs = result.entries.filter { matches(it) && seen.add(it.uid) }
+        val songs = result.entries.filter { matches(it) && seen.add(it.audioUid) }
         val consumed = (page - 1) * result.pageSize + result.rawCount
         val next = (page + 1).takeIf { result.hasMore(consumed) }
         if (songs.isNotEmpty() || next == null) return CollectionSearchPage(songs, next)

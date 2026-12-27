@@ -192,7 +192,7 @@ object AudioCacheStore {
         val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
         cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)?.let { return it }
 
-        if (online) return null
+        if (online || song.isBookChapter) return null
         val legacyKey = audioCacheKey(song.uid, preferredQuality)
         return legacyPlaybackResource(appContext, legacyKey, preferredQuality)
     }
@@ -623,7 +623,7 @@ internal class AudioCacheIndex(val cache: Cache) {
                 }
         }
         val key = verifiedKey ?: run {
-            val original = audioResourceKey(uid, quality, resolved.song.uid, resolved.resourceId)
+            val original = audioResourceKey(uid, quality, resolved.song.audioUid, resolved.resourceId)
             val scoped = "$original&book=$chapter"
             // 同号、同 URL 的两种内容不可共享片段。分流后即使原 key 被淘汰也继续用当前 key。
             if (scoped in keys || !cache.getContentMetadata(original).matchesRecordingKind(chapter)) scoped else original
@@ -639,7 +639,10 @@ internal class AudioCacheIndex(val cache: Cache) {
         uid: String, preferredQuality: String, resolved: SourceResolver.Resolved, current: AudioCacheResource? = null,
     ): AudioCacheResource {
         // 首次 open 失败释放写锁时，SimpleCache 会连同无分片的条目删除元数据。
-        val resource = current?.copy(sourceUrl = resolved.url) ?: newResource(uid, resolved)
+        // 歌曲允许换源，章节只能来自原书。旧版按裸编号保存的音频无法证明所属书。
+        val requested = if (resolved.song.isBookChapter) resolved.song.audioUid else uid
+        val resource = current?.copy(sourceUrl = resolved.url, sourceIdentity = resolved.song.uid)
+            ?: newResource(requested, resolved)
         val metadata = ContentMetadataMutations()
             .set(META_SOURCE_URL, resolved.url)
             .set(META_SOURCE_IDENTITY, resource.sourceIdentity)
@@ -655,12 +658,13 @@ internal class AudioCacheIndex(val cache: Cache) {
                 put("albumName", song.albumName)
                 put("interval", song.interval)
                 put("isBookChapter", song.isBookChapter)
+                if (song.isBookChapter) put("albumId", song.albumId)
             }.toString())
         runCatching {
             cache.applyContentMetadataMutations(resource.key, metadata)
             indexedKeys = emptySet()
             recordingsByTitle = emptyMap()
-            if (current == null) cache.applyContentMetadataMutations(audioCacheKey(uid, preferredQuality),
+            if (current == null) cache.applyContentMetadataMutations(audioCacheKey(requested, preferredQuality),
                 ContentMetadataMutations().remove(META_VERIFIED_QUALITY).set(META_ALIAS_RESOURCE, resource.key))
         }.onFailure { Log.d("AudioCacheStore", "缓存元数据写入失败：${resource.key}", it) }
         return resource
@@ -674,17 +678,21 @@ internal class AudioCacheIndex(val cache: Cache) {
         verifiedFallback: Boolean = false,
     ): AudioCacheResource? {
         val allKeys = cache.keys.filterTo(linkedSetOf()) { it.startsWith("melora://audio/") }
-        val ownPrefix = "melora://audio/${song.uid}?"
+        val ownPrefix = "melora://audio/${song.audioUid}?"
         val ownKeys = allKeys.filter { it.startsWith(ownPrefix) }
         // 原 UID 的不完整资源也要恢复实测音质，避免后续网络解析重新相信源的错标。
         ownKeys.forEach { key -> restoreVerifiedQuality(audioResourceId(key), cache.getContentMetadata(key)) }
-        val alias = cache.getContentMetadata(audioCacheKey(song.uid, preferredQuality)).string(META_ALIAS_RESOURCE)
+        val alias = cache.getContentMetadata(audioCacheKey(song.audioUid, preferredQuality)).string(META_ALIAS_RESOURCE)
         fun resource(key: String, crossSource: Boolean): AudioCacheResource? {
             val metadata = cache.getContentMetadata(key)
             val id = audioResourceId(key)
             if (id in excludedResources || SourceResolver.isRejected(id)) return null
             val source = metadata.string(META_SOURCE_IDENTITY) ?: return null
-            if (song.isBookChapter && source != song.uid) return null
+            if (song.isBookChapter) {
+                val recording = metadata.string(META_RECORDING) ?: return null
+                val actual = runCatching { OnlineSong.from(JSONObject(recording)) }.getOrNull() ?: return null
+                if (actual.audioUid != song.audioUid || actual.uid != source) return null
+            }
             // 同平台的歌曲与章节可能共用编号。旧缓存无类型标记时保持原有命中规则。
             if (!crossSource && !metadata.matchesRecordingKind(song.isBookChapter)) return null
             if (crossSource && id == null) return null

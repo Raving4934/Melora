@@ -67,7 +67,8 @@ class ResponsiveGridLayoutInstrumentedTest {
         }
         compose.setContent {
             val actual = LocalWindowInfo.current
-            val density = Density(1f)
+            // 宿主不足 1112px 时也应实测 1112dp 的宽窗，不能只修改 WindowInfo。
+            val density = Density(minOf(1f, actual.containerSize.width / 1112f))
             val window = object : WindowInfo by actual {
                 override val containerSize = with(density) { IntSize(windowWidth.value.roundToPx(), 960.dp.roundToPx()) }
             }

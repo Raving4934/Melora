@@ -102,9 +102,15 @@ object BackupManager {
                 check(BackupRestoreTransaction.failure.value == null) { "请先完成上一次备份恢复" }
                 JSONObject().apply {
                     if (BackupSection.SETTINGS in sections) put("settings", BackupSettings.collect())
-                    if (libraryFields.isNotEmpty()) put("library", UserLibrary.backupSnapshot(libraryFields))
+                    val ids = PortableChapterIds()
+                    val library = if (libraryFields.isEmpty()) null else UserLibrary.backupSnapshot(libraryFields)
+                    library?.let(ids::reserveLibrary)
                     if (BackupSection.PLAYBACK_PROGRESS in sections) {
-                        put("playbackProgress", BookListeningProgress.backupSnapshot(context))
+                        put("playbackProgress", BookListeningProgress.backupSnapshot(context, ids))
+                    }
+                    library?.let {
+                        ids.project(it)
+                        put("library", it)
                     }
                     if (BackupSection.SOURCES in sections) {
                         val scripts = LxScriptStore(context).backupSnapshot { job.ensureActive() }

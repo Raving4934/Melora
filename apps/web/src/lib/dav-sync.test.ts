@@ -4,9 +4,9 @@ import { toWebSavedMusic, type AndroidCollection, type AndroidSong } from './and
 import { readBookResumePoint, recordSyncedBookProgress } from './android-sync-progress'
 import { clearBackupHistory, readBackupRecords, saveBackupRecords } from './android-sync-records'
 import { queryClient } from './api'
-import { activateDataIdentity } from './data-identity'
+import { activateDataIdentity, CLIENT_DATA_KEYS, readClientData, writeClientData } from './data-identity'
 import { davAction, startDav, useDavStatus } from './dav-sync'
-import type { DavRecordsReply } from './dav-records'
+import { browserDavRecords, type DavRecordsReply } from './dav-records'
 import type { SharedDavView } from './dav-settings'
 import { readSavedMusic, toggleSavedMusic } from './saved-music'
 
@@ -479,3 +479,71 @@ it.each([false, true])(
     expect(calls.at(-1)?.body.records.favoriteAlbums).toMatchObject([album])
   },
 )
+
+it.each(['artist', 'album'] as const)('聚合与单平台收藏 %s 跨端后使用原目录 ID 和真实来源', (kind) => {
+  for (const provider of ['wy', 'mg', 'kw', 'kg', 'tx']) {
+    for (const source of [provider, 'all']) {
+      const id = provider + ':' + (provider === 'wy' ? '' : kind + (provider === 'mg' ? ':' : '_')) + '123'
+      const item = { id, source, kind, title: '同名条目', trackCount: 3 }
+      const client = browserDavRecords()
+      toggleSavedMusic(item)
+      const records = client.push(undefined, undefined)!.body.records
+      const row = kind === 'artist' ? records.favoriteArtists?.[0] : records.favoriteAlbums?.[0]
+      expect(row?.source).toBe(provider)
+      expect(row?.artistId ?? row?.albumId).toBe('123')
+      localStorage.clear()
+      browserDavRecords().pull({ records }, undefined)
+      expect(readSavedMusic()[0]).toMatchObject({ id, kind, source: provider })
+      toggleSavedMusic(item)
+      expect(readSavedMusic()).toEqual([])
+      localStorage.clear()
+    }
+  }
+})
+
+it('重开大容量镜像后保留离线取消，响应远端取消及清空历史代际', () => {
+  const albums = Array.from({ length: 1500 }, (_, i) => ({
+    ...album,
+    name: '模拟专辑' + i + '字'.repeat(330),
+    albumId: String(1000 + i),
+  }))
+  const before = browserDavRecords()
+  before.pull({ historyGeneration: 2, records: { favoriteAlbums: albums, recents: [track] } }, undefined)
+  const removed = readSavedMusic()[0]
+  toggleSavedMusic(removed)
+  before.remove(removed)
+  expect(readClientData(CLIENT_DATA_KEYS.davMirror)!.length).toBeGreaterThan(1_000_000)
+  const after = browserDavRecords()
+  after.pull(
+    { historyGeneration: 3, records: { favoriteAlbums: [albums[0], ...albums.slice(2)], recents: [] } },
+    undefined,
+  )
+  expect(readSavedMusic()).toHaveLength(albums.length - 2)
+  expect(readBackupRecords().recents).toEqual([])
+  const push = after.push([], undefined)!.body
+  expect(push.removed?.favoriteAlbums?.map((row) => row.albumId)).toEqual([albums[0].albumId])
+  expect(push.records.favoriteAlbums).toEqual([])
+  expect(push.records.recents).toEqual([])
+  expect(push.historyGeneration).toBe(3)
+})
+
+it('旧同步别名和目录 ID 并存时只显示一次，同号歌手与专辑仍独立', () => {
+  const item = { kind: 'album' as const, title: '同名条目', trackCount: 3, source: 'wy', id: 'wy:123' }
+  writeClientData(
+    CLIENT_DATA_KEYS.savedMusic,
+    JSON.stringify([
+      item,
+      { ...item, id: 'wy:album_123' },
+      { ...item, kind: 'artist', id: 'wy:artist_123' },
+      { ...item, source: 'mg', id: 'mg:album_123' },
+      { ...item, source: 'mg', id: 'mg:album:123' },
+    ]),
+  )
+  expect(readSavedMusic().map((i) => [i.kind, i.id])).toEqual([
+    ['album', 'wy:123'],
+    ['artist', 'wy:123'],
+    ['album', 'mg:album:123'],
+  ])
+  toggleSavedMusic(item)
+  expect(readSavedMusic().map((i) => i.kind)).toEqual(['artist', 'album'])
+})

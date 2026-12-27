@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Icon
@@ -551,7 +550,7 @@ fun LoadingState(modifier: Modifier = Modifier, text: String = "加载中…") {
         modifier = modifier.fillMaxWidth().padding(vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CircularProgressIndicator(color = BrandBlue, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+        MeloraWaitingIndicator(color = BrandBlue, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
         Text(text, fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(top = 12.dp))
     }
 }
@@ -622,7 +621,7 @@ internal fun rememberBookResumePoint(song: OnlineSong, chapterOnly: Boolean = fa
     val enabled by MeloraSettings.rememberProgress.collectAsStateWithLifecycle()
     val initial = remember(song) { BookResumePoint(song, 0L, song.intervalSeconds * 1_000L, false) }
     if (!enabled) return initial
-    return key(context, song.uid, chapterOnly) {
+    return key(context, song.audioUid, chapterOnly) {
         produceState(initial, song, revision) {
             value = withContext(Dispatchers.IO) {
                 if (chapterOnly) BookListeningProgress.readChapter(context, song) else BookListeningProgress.read(context, song)
@@ -717,7 +716,7 @@ fun SongMoreSheet(
 ) {
     val context = LocalContext.current
     val shared = LocalSongListState.current
-    val isFavorite = song.uid in shared.favorites.value
+    val isFavorite = song.audioUid in shared.favorites.value
     val isBook = song.isBookChapter
     val book = remember(song) { if (isBook) bookAlbumOf(song) else null }
     val favoriteBooks by UserLibrary.favoritePlaylists.collectAsStateWithLifecycle()

@@ -29,6 +29,19 @@ class MillionPlaylistsSnapshotTest {
         assertTrue(page.hasMore)
     }
 
+    @Test fun firstPageAndExistingDiskSnapshotsKeepOnlyOneCardPerSourceAndId() {
+        val repeated = listOf(playlist("a"), playlist("b"), playlist("a"), playlist("a", source = "other"))
+        val expected = listOf("kw_a", "kw_b", "other_a")
+        val first = millionPlaylistsSnapshot(null, repeated, page = 1)
+        val old = MillionPlaylistsSnapshot(repeated, page = 1, hasMore = true)
+        val restored = checkNotNull(millionPlaylistsCodec.decode(millionPlaylistsCodec.encode(old)))
+        for (page in listOf(first, restored)) {
+            assertEquals(expected, page.items.map { "${it.source}_${it.id}" })
+            assertEquals(1, page.page)
+            assertTrue(page.hasMore)
+        }
+    }
+
     @Test fun appendedPagesKeepIdentityAndCursorTogetherAcrossReentry() {
         val first = millionPlaylistsSnapshot(null, listOf(playlist("a")), 1)
         val second = millionPlaylistsSnapshot(first, listOf(playlist("a"), playlist("b"), playlist("a", source = "other")), 2)

@@ -69,7 +69,7 @@ internal data class SearchResults(
     val isEmpty: Boolean get() = songs.isEmpty() && playlists.isEmpty()
 
     fun withPage(next: SearchResults): SearchResults = if (next.page == 1) next else next.copy(
-        songs = (songs + next.songs).distinctBy(OnlineSong::uid),
+        songs = (songs + next.songs).distinctBy(OnlineSong::audioUid),
         playlists = (playlists + next.playlists).distinctBy { it.source to it.id },
     )
 }
@@ -120,10 +120,10 @@ internal suspend fun searchResultPage(
         val titlesAndSingers = hashSetOf<Pair<String, String>>()
         val songs = buildList {
             for (song in pages.asSequence().flatMap { it.songs }) {
-                if (song.uid in uids) continue
+                if (song.audioUid in uids) continue
                 // 歌曲信息编辑要对照时长和专辑，需保留同名歌手的各个目录条目。
                 if (!keepSongVersions && !titlesAndSingers.add(song.name to song.singer)) continue
-                uids.add(song.uid)
+                uids.add(song.audioUid)
                 add(song)
             }
         }

@@ -6,6 +6,18 @@ import androidx.media3.common.Player
 import com.leyu.melora.playback.local.LocalSong
 import org.json.JSONArray
 
+private val externalAudio = Regex("content://media/external(_primary)?/audio/media/([0-9]+)")
+
+/** 默认下载目录和全库扫描对同一 MediaStore 音频使用不同卷名，只补这一对已知别名。 */
+internal fun Set<String>.withMediaStoreAliases(): Set<String> = buildSet {
+    for (uri in this@withMediaStoreAliases) {
+        add(uri)
+        val match = externalAudio.matchEntire(uri) ?: continue
+        val volume = if (match.groups[1] == null) "external_primary" else "external"
+        add("content://media/$volume/audio/media/${match.groupValues[2]}")
+    }
+}
+
 /** 按文件身份清理纯本地条目，绝不按歌名删除在线歌曲或另一份音质文件。 */
 internal data class DeletedLocalFiles(val ids: Set<String>, val uris: Set<String>) {
     fun matches(source: String, uid: String, localUri: String?): Boolean = when {

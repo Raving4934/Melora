@@ -177,7 +177,7 @@ class BookPlaybackQueueTest {
         assertEquals(1, calls)
         assertTrue(manager.requestContinuation())
         await { queue.index == 1 }
-        assertEquals("book:kw_chapter_238", queue.items[queue.index].mediaId)
+        assertEquals(chapter(238).audioUid, queue.items[queue.index].mediaId)
         manager.stop()
     }
 
@@ -285,12 +285,12 @@ class BookPlaybackQueueTest {
         val manager = manager(queue, this) { _, _ -> loaded.complete(Unit); response.await() }
         manager.start(fixture)
         loaded.await()
-        assertEquals("book:kw_chapter_100", queue.items[queue.index].mediaId)
+        assertEquals(chapter(100).audioUid, queue.items[queue.index].mediaId)
         assertEquals(1, queue.items.size)
         response.complete(page(2))
         await { queue.items.size == 101 }
         assertEquals(0, queue.index)
-        assertEquals("book:kw_chapter_101", queue.items[1].mediaId)
+        assertEquals(chapter(101).audioUid, queue.items[1].mediaId)
         manager.stop()
     }
 
@@ -318,7 +318,7 @@ class BookPlaybackQueueTest {
         val manager = manager(queue, this) { _, p -> page(p) }
         manager.start(fixture)
         await { queue.index == 1 }
-        assertEquals("book:kw_chapter_101", queue.items[queue.index].mediaId)
+        assertEquals(chapter(101).audioUid, queue.items[queue.index].mediaId)
         assertTrue(queue.playWhenReady)
         manager.stop()
     }
@@ -334,7 +334,7 @@ class BookPlaybackQueueTest {
         assertEquals(0, queue.index)
         response.complete(page(2))
         await { queue.index == 1 }
-        assertEquals("book:kw_chapter_101", queue.items[1].mediaId)
+        assertEquals(chapter(101).audioUid, queue.items[1].mediaId)
         manager.stop()
     }
 
@@ -352,7 +352,7 @@ class BookPlaybackQueueTest {
         await { queue.items.size == 101 }
         assertEquals(0, queue.index)
         assertTrue(manager.requestContinuation())
-        assertEquals("book:kw_chapter_101", queue.items[queue.index].mediaId)
+        assertEquals(chapter(101).audioUid, queue.items[queue.index].mediaId)
         manager.stop()
     }
 
@@ -368,7 +368,7 @@ class BookPlaybackQueueTest {
         assertEquals(0, queue.index)
         response.complete(page(2))
         await { queue.index == 1 }
-        assertEquals("book:kw_chapter_101", queue.items[queue.index].mediaId)
+        assertEquals(chapter(101).audioUid, queue.items[queue.index].mediaId)
         manager.stop()
     }
 
@@ -474,7 +474,7 @@ class BookPlaybackQueueTest {
         manager.start(BookAlbumRef("kw", "other"))
         oldResponse.complete(page(2))
         await { queue.items.size == 101 }
-        assertTrue(queue.items.all { it.mediaId.startsWith("book:kw_other_") })
+        assertEquals((100..200).map { otherBook(chapter(it)).audioUid }, queue.items.map { it.mediaId })
         manager.stop()
         assertEquals(Player.REPEAT_MODE_ONE, queue.repeat)
         assertTrue(queue.shuffle)

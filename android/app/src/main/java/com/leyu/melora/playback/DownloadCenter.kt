@@ -235,10 +235,12 @@ object DownloadCenter {
 
     /** 预检与完整文件规格不一致时撤销本次任务，保留此前仍有效的历史资源。 */
     internal fun restoreRecord(id: String, previous: Record?) = update(persist = true) { list ->
-        val index = list.indexOfFirst { it.id == id }
-        list.filterNot { it.id == id }.toMutableList().apply {
-            if (previous != null) add(index.coerceIn(0, size), previous.carryArtworkFrom(list.getOrNull(index)))
+        val current = list.firstOrNull { it.id == id && !it.status.isTerminal } ?: return@update list
+        // 升级期间用户可能已删除旧成品，不能再把失效的地址写回。
+        if (!current.hasSavedResource && (previous == null || previous.hasSavedResource)) {
+            return@update list.filterNot { it.id == id }
         }
+        list.map { if (it.id == id) current.restoreTaskState(previous) else it }
     }
 
     /** 停止新任务，沿用仍登记的成品。应用重启后也能从暂停记录恢复这份成品。 */
@@ -247,17 +249,23 @@ object DownloadCenter {
         if (!current.hasSavedResource) return@update list.filterNot { it.id == id }
         list.recordTerminalChanges { record ->
             if (record != current) return@recordTerminalChanges record
-            previous?.takeIf {
-                it.status == Status.Done && it.hasSavedResource &&
-                    sameResourceAddress(current.fileName, current.savedUri, it.fileName, it.savedUri)
-            }?.carryArtworkFrom(current) ?: record.copy(
-                status = Status.Done,
-                percent = 100,
-                detail = "已保留下载文件：${record.fileName ?: record.name}",
-                updatedAt = System.currentTimeMillis(),
-            )
+            record.restoreTaskState(previous?.takeIf { it.status == Status.Done && it.hasSavedResource })
         }
     }
+
+    // 任务期间扫描可能修复旧文件地址或补齐实测规格。只回退任务状态，不回退资源。
+    private fun Record.restoreTaskState(previous: Record?): Record = previous?.copy(
+        fileName = fileName,
+        savedUri = savedUri,
+        hasSavedResource = hasSavedResource,
+        audioSpec = audioSpec,
+        sourceQuality = sourceQuality,
+    )?.carryArtworkFrom(this) ?: copy(
+        status = Status.Done,
+        percent = 100,
+        detail = "已保留下载文件：${fileName ?: name}",
+        updatedAt = System.currentTimeMillis(),
+    )
 
     fun remove(id: String) = update(persist = true, requireSaved = true) { list ->
         list.filterNot { it.id == id }
@@ -311,7 +319,20 @@ object DownloadCenter {
         if (!source.isFile) return null
         return runCatching {
             val array = JSONArray(source.readText())
-            (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::recordFromJson) }
+            val seen = hashSetOf<String>()
+            val reserved = (0 until array.length()).mapNotNullTo(hashSetOf()) { array.optJSONObject(it)?.optString("id") }
+            (0 until array.length()).mapNotNull { index ->
+                val node = array.optJSONObject(index) ?: return@mapNotNull null
+                val record = recordFromJson(node) ?: return@mapNotNull null
+                // 同章的两份旧成品可能使用了两个平台别名。保留各自文件与独立任务。
+                if (seen.add(record.id)) return@mapNotNull record
+                var suffix = index + 1
+                var id: String
+                do {
+                    id = "${record.id}#${suffix++}"
+                } while (id in reserved || !seen.add(id))
+                record.copy(id = id)
+            }
         }.getOrNull()
     }
 
@@ -358,7 +379,7 @@ object DownloadCenter {
         val song = OnlineSong.from(songRaw)
         return Record(
             // 旧章节记录按原 UID 存储。保留本地歌曲匹配在线资源后的独立任务 ID。
-            id = if (song != null && id == song.uid) song.audioUid else id,
+            id = if (song != null && (id == song.uid || song.isBookChapter && id == "book:${song.uid}")) song.audioUid else id,
             name = node.optString("name"),
             song = song,
             status = status,

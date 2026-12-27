@@ -36,6 +36,106 @@ class BookListeningProgressInstrumentedTest {
     }
 
     @Test
+    fun syncOfSameRidBooksKeepsSeparateSlotsAcrossAliasSelectionAndArchiveRestore() {
+        val a = chapter("kw", "123", "11")
+        val b = chapter("kw", "123", "22")
+        val alias = chapter("kw", "MUSIC_123", "kw:book_album_22")
+        val next = chapter("kw", "124", "11")
+        fun entry(song: OnlineSong, position: Long, duration: Long) = JSONObject().put("song", song.raw)
+            .put("positionMs", position).put("durationMs", duration).put("completed", false).put("updatedAt", 100L)
+        val merged = org.json.JSONArray().put(entry(a, 21_000L, 90_000L)).put(entry(b, 42_000L, 120_000L))
+        BookListeningProgress.applySync(context, org.json.JSONArray(), merged)
+        assertTrue(RecordSyncMerge.contentEquals(merged, BookListeningProgress.syncSnapshot(context)))
+        assertEquals(42_000L, BookListeningProgress.readChapter(context, alias).positionMs)
+        BookListeningProgress.select(prefs, alias)
+        BookListeningProgress.select(prefs, b)
+        assertEquals(42_000L, BookListeningProgress.read(context, b).positionMs)
+        BookListeningProgress.persist(prefs, b, 87_000L, 120_000L, false)
+        assertEquals(21_000L, BookListeningProgress.readChapter(context, a).positionMs)
+        val active = BookListeningProgress.backupSnapshot(context)
+        assertEquals(21_000L, active.getLong("kw_123"))
+        assertEquals(87_000L, active.getLong("kw_MUSIC_123"))
+        val pointer = JSONObject(active.getString("book:2:kw:22"))
+        assertEquals("kw_MUSIC_123", pointer.getString("uid"))
+        assertEquals("MUSIC_123", pointer.getJSONObject("raw").getString("songmid"))
+        assertEquals("123", b.songmid)
+
+        BookListeningProgress.persist(prefs, next, 9_000L, 45_000L, false)
+        val archive = BookListeningProgress.backupSnapshot(context)
+        assertEquals(1L, archive.getLong("chapter:owner:kw:11:kw_123"))
+        BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(archive))
+        assertEquals(9_000L, BookListeningProgress.read(context, a).positionMs)
+        assertEquals(BookResumePoint(a, 21_000L, 90_000L, false), BookListeningProgress.readChapter(context, a))
+        assertEquals(BookResumePoint(alias, 87_000L, 120_000L, false), BookListeningProgress.readChapter(context, alias))
+        BookListeningProgress.persist(prefs, alias, 120_000L, 120_000L, true)
+        assertTrue(BookListeningProgress.readChapter(context, b).completed)
+        assertFalse(BookListeningProgress.readChapter(context, a).completed)
+        BookListeningProgress.restart(context, a)
+        assertTrue(BookListeningProgress.readChapter(context, b).completed)
+    }
+
+    @Test
+    fun backupMovesOnlyTheChapterFromTheOldMusicSplitIncludingItsHistoricalOwner() {
+        val a = chapter("kw", "123", "11")
+        for (completed in listOf(false, true)) {
+            val split = JSONObject().put("kind:kw_123", 1L).put("kw_123", 9_000L).put("duration:kw_123", 240_000L)
+                .put("duration:chapter:kw_123", 600_000L).put("chapter:owner:kw:11:kw_123", 1L)
+            if (completed) split.put("completed:kw_123", true) else split.put("chapter:kw_123", 21_000L)
+            BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(split))
+            val ids = PortableChapterIds().apply { reserve("kw_123") }
+            val moved = BookListeningProgress.backupSnapshot(context, ids)
+            assertEquals(9_000L, moved.getLong("kw_123"))
+            assertEquals(240_000L, moved.getLong("duration:kw_123"))
+            assertEquals(1L, moved.getLong("kind:kw_123"))
+            assertEquals(2L, moved.getLong("kind:kw_MUSIC_123"))
+            assertEquals(600_000L, moved.getLong("duration:kw_MUSIC_123"))
+            assertEquals(1L, moved.getLong("chapter:owner:kw:11:kw_MUSIC_123"))
+            assertFalse(moved.has("completed:kw_123") || moved.has("chapter:kw_123") || moved.has("duration:chapter:kw_123"))
+            BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(moved))
+            assertEquals(BookResumePoint(a, if (completed) 0L else 21_000L, 600_000L, completed),
+                BookListeningProgress.readChapter(context, a))
+        }
+    }
+
+    @Test
+    fun oldSelectionsWithNoPositionDoNotPermanentlyBlockExportOfTheThirdBook() {
+        val third = chapter("kw", "123", "33")
+        BookListeningProgress.select(prefs, chapter("kw", "123", "11"))
+        BookListeningProgress.select(prefs, chapter("kw", "123", "22"))
+        BookListeningProgress.persist(prefs, third, 45_000L, 90_000L, false)
+        assertEquals(CHAPTER_CONFLICT, runCatching { BookListeningProgress.backupSnapshot(context) }.exceptionOrNull()?.message)
+        for (album in listOf("11", "22", "33")) BookListeningProgress.select(prefs, chapter("kw", album, album))
+        val exported = BookListeningProgress.backupSnapshot(context)
+        assertEquals(45_000L, exported.getLong("kw_123"))
+        assertEquals(1L, exported.getLong("chapter:owner:kw:33:kw_123"))
+        BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(exported))
+        assertEquals(45_000L, BookListeningProgress.readChapter(context, third).positionMs)
+    }
+
+    @Test
+    fun migrationDoesNotClaimAnAmbiguousLegacyPositionOrOverwriteMusic() {
+        val a = chapter("kw", "123", "11")
+        val b = chapter("kw", "123", "22")
+        val shared = JSONObject().put("kind:kw_123", 1L).put("kw_123", 9_000L).put("duration:kw_123", 240_000L)
+            .put("chapter:kw_123", 21_000L).put("duration:chapter:kw_123", 600_000L)
+        for (song in listOf(a, b)) {
+            shared.put("book:2:kw:${song.albumId}", JSONObject().put("uid", song.uid).put("raw", song.raw).toString())
+        }
+        BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(shared))
+        assertEquals(0L, BookListeningProgress.read(context, a).positionMs)
+        assertEquals(0L, BookListeningProgress.read(context, b).positionMs)
+        BookListeningProgress.persist(prefs, a, 36_000L, 90_000L, false)
+        BookListeningProgress.persist(prefs, b, 57_000L, 120_000L, false)
+        assertEquals(36_000L, BookListeningProgress.readChapter(context, a).positionMs)
+        assertEquals(57_000L, BookListeningProgress.readChapter(context, b).positionMs)
+        assertEquals(21_000L, prefs.getLong("chapter:kw_123", 0L))
+        assertEquals(9_000L, prefs.getLong("kw_123", 0L))
+        assertEquals(240_000L, prefs.getLong("duration:kw_123", 0L))
+        val error = runCatching { BookListeningProgress.backupSnapshot(context) }.exceptionOrNull()
+        assertEquals(CHAPTER_CONFLICT, error?.message)
+    }
+
+    @Test
     fun sharedBookRewindUsesTheExistingResumePointWithoutTouchingMusicOrOtherChapters() {
         val book = chapter("kw", "shared-chapter", "shared-book")
         val other = chapter("kw", "previous-chapter", "shared-book")

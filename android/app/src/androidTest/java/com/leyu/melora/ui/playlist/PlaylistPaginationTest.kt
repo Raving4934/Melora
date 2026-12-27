@@ -3,6 +3,11 @@ package com.leyu.melora.ui.playlist
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +90,31 @@ class PlaylistPaginationTest {
         MeloraSettings.updatePlaylistSort(originalSort)
         cacheKeys.forEach(OnlineCache::clear)
         runBlocking { diskMutex.withLock { context.root.deleteRecursively() } }
+    }
+
+    @Test fun filteredFirstPagesAllowExplicitContinuationAndRetryOfTheSamePage() {
+        show { number ->
+            when {
+                calls.size == 2 -> throw java.net.SocketTimeoutException()
+                number < 3 -> page(number).copy(list = emptyList())
+                else -> page(number)
+            }
+        }
+        val more = compose.onNodeWithText("当前页暂无可显示的歌单，点击继续查找")
+        for (number in listOf(2, 2, 3)) {
+            compose.awaitStable(more)
+            val count = calls.size
+            more.performClick()
+            compose.waitUntil(5_000) { calls.size > count }
+            assertEquals(number, calls.last())
+        }
+        compose.awaitStable(compose.onNodeWithText("测试歌单 25"))
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2, 2, 3), calls.toList())
+            val cached = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(key))
+            assertEquals(3, cached.page)
+            assertTrue(!cached.hasMore)
+        }
     }
 
     @Test fun offlineCatalogHidesTechnicalDetailsAndRetriesPageOne() {
@@ -452,7 +482,11 @@ class PlaylistPaginationTest {
         compose.setContent {
             CompositionLocalProvider(LocalContext provides context) {
                 MeloraTheme {
-                    if (mounted.value) Box(Modifier.size(350.dp, 440.dp)) {
+                    // 固定内容视口，避免不同系统导航栏削减同一次手势能达到的行数。
+                    if (mounted.value) Box(
+                        Modifier.size(350.dp, 440.dp)
+                            .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+                    ) {
                         PlaylistsScreen(
                             primaryHeader = { if (showFilter) PlaylistTopBarFilter(onOpenPlatformPicker = {}) },
                             loadPage = { _, source, sort, category, number ->

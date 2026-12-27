@@ -276,7 +276,9 @@ class PhoneLandscapePlayerInstrumentedTest {
         selectTab(0)
         capture("info-tap")
         assertEquals(listOf(lyricsTab, infoTab), compose.boundsInSameFrame(tab(2), tab(0)))
-        compose.onNodeWithText("音频信息").assertIsDisplayed()
+        val audioInfo = compose.onNodeWithText("音频信息")
+        if (!audioInfo.isDisplayed()) audioInfo.performScrollTo()
+        audioInfo.assertIsDisplayed()
         val format = "FLAC · 24 bit · 192 kHz"
         compose.onNode(hasText(format) or hasContentDescription(format), useUnmergedTree = true)
             .performScrollTo().assertIsDisplayed()
@@ -353,7 +355,7 @@ class PhoneLandscapePlayerInstrumentedTest {
         MeloraSettings.keepScreenAwake.value = true
         showPlayer()
         val open = playerControl("播放队列")
-        open.performScrollTo()
+        if (!open.isDisplayed()) open.performScrollTo()
         compose.awaitStable(open)
         val before = leftControlBounds()
         assertScreenAwake()

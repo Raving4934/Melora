@@ -84,6 +84,12 @@ class PlaybackQueueAppendInstrumentedTest {
                     field("collectionSource").set(PlaybackController, CollectionQueueSource(ids))
                 }
                 await { player.playbackState == Player.STATE_READY && uids(player) == reordered }
+                main {
+                    assertTrue(PlaybackController.isCurrentCollection(queueId, songs))
+                    assertFalse(PlaybackController.isCurrentCollection("another", songs))
+                    assertFalse(PlaybackController.isCurrentCollection(queueId, songs.reversed()))
+                    assertFalse(PlaybackController.isCurrentCollection(queueId, songs.dropLast(1)))
+                }
                 for (index in listOf(1, 0)) {
                     main { PlaybackController.playLibrarySong(testContext, source, index, queueId) }
                     await { player.currentMediaItem?.mediaId == ids[index] && uids(player) == reordered }

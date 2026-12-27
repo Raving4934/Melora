@@ -119,7 +119,7 @@ internal fun BookResumePoint.chapterProgressLabel(): String? = when {
 
 internal val PlaylistControlsHeight = 50.6.dp
 
-private class BookChapterHighlight(val uid: String) {
+private class BookChapterHighlight(val audioUid: String) {
     val opacity = Animatable(1f)
 }
 
@@ -221,7 +221,7 @@ private data class BookCatalogAnchor(
     fun indexIn(chapters: List<OnlineSong>, columns: Int, headerRows: Int): Int? {
         if (key == "detailHeader") return 0
         if (key == "controlBar") return (headerRows - 1).coerceAtLeast(0)
-        return chapters.indexOfFirst { it.uid == key }.takeIf { it >= 0 }?.let { headerRows + it / columns }
+        return chapters.indexOfFirst { it.audioUid == key }.takeIf { it >= 0 }?.let { headerRows + it / columns }
     }
 }
 
@@ -357,7 +357,7 @@ internal fun PlaylistDetailPage(
             val totalCount = if (isBook) bookTotal ?: songs.size
                 else songSnapshot?.total?.takeIf { it > 0 } ?: songs.size
             val chapterPages = remember(bookCatalog.pages) {
-                bookCatalog.pages.toSortedMap().flatMap { (page, data) -> data.items.map { it.uid to page } }
+                bookCatalog.pages.toSortedMap().flatMap { (page, data) -> data.items.map { it.audioUid to page } }
                     .distinctBy { it.first }.toMap()
             }
             val hasMore = if (isBook) bookCatalog.nextPage(bookDescending) != null else songSnapshot?.hasMore() ?: false
@@ -407,11 +407,11 @@ internal fun PlaylistDetailPage(
                         val lastRow = visible.lastOrNull { chapterPages[it.key] != null }
                         val lastPage = if (lastRow == null) page else {
                             val start = (lastRow.index - headerRows) * columns
-                            val rowEnd = if (displaySongs.getOrNull(start)?.uid == lastRow.key) {
+                            val rowEnd = if (displaySongs.getOrNull(start)?.audioUid == lastRow.key) {
                                 displaySongs.getOrNull((start + columns - 1).coerceAtMost(displaySongs.lastIndex))
                             } else null
                             // 双列的第二个可见章节可能已经属于下一原始页。
-                            rowEnd?.uid?.let(chapterPages::get) ?: chapterPages[lastRow.key] ?: page
+                            rowEnd?.audioUid?.let(chapterPages::get) ?: chapterPages[lastRow.key] ?: page
                         }
                         val loaded = bookCatalog.pages.keys
                         val start = if (bookDescending) loaded.maxOrNull() else loaded.minOrNull()
@@ -548,14 +548,14 @@ internal fun PlaylistDetailPage(
                 }
                 val hasTarget = targetUid != null || targetEpisode != null
                 val matches: (OnlineSong) -> Boolean = { song ->
-                    if (targetUid != null) song.uid == targetUid else bookEpisodeNumber(song.name) == targetEpisode
+                    if (targetUid != null) song.audioUid == targetUid else bookEpisodeNumber(song.name) == targetEpisode
                 }
                 val generation = beginBookRequest(append)
                 if (!append && restoreAnchor == null) bookViewport?.pending = null
                 if (hasTarget) {
                     val loaded = songs.firstOrNull(matches)
                     if (loaded != null) {
-                        pendingBookUid = loaded.uid
+                        pendingBookUid = loaded.audioUid
                         bookRequestJob = null
                         bookPageLoading = false
                         refreshingBook = false
@@ -578,13 +578,13 @@ internal fun PlaylistDetailPage(
                                 val target = targetEpisode?.let { "第 $it 集／章" } ?: "当前章节"
                                 PlaybackController.postMessage(context, "未找到$target，已保留原位置")
                             } else {
-                                applyBookResponse(generation, found.page, found, found.items.first(matches).uid,
+                                applyBookResponse(generation, found.page, found, found.items.first(matches).audioUid,
                                     false, directionOnAccept, false)
                             }
                         } else {
                             val restoreSpan = restoreAnchor?.takeIf { it.page != it.lastVisiblePage }
                             var preview: KwBookApi.BookChapters? = null
-                            val seen = if (append) songs.mapTo(hashSetOf(), OnlineSong::uid) else emptySet()
+                            val seen = if (append) songs.mapTo(hashSetOf(), OnlineSong::audioUid) else emptySet()
                             suspend fun loadWindow(
                                 page: Int,
                                 priorUids: Set<String> = seen,
@@ -598,7 +598,7 @@ internal fun PlaylistDetailPage(
                                     force = force,
                                     acceptCached = { it.hasMore || knownTotal.toLong() <= page.toLong() * BookCatalogPaging.PAGE_SIZE },
                                     validate = { result ->
-                                        check(priorUids.isEmpty() || result.items.any { it.uid !in priorUids }) {
+                                        check(priorUids.isEmpty() || result.items.any { it.audioUid !in priorUids }) {
                                             "目录返回了重复内容，请稍后重试"
                                         }
                                     },
@@ -632,7 +632,7 @@ internal fun PlaylistDetailPage(
 
                             val adjacent = mutableListOf<KwBookApi.BookChapters>()
                             if (restoreSpan != null && fresh.page == restoreSpan.page) {
-                                val restoredUids = fresh.items.mapTo(hashSetOf(), OnlineSong::uid)
+                                val restoredUids = fresh.items.mapTo(hashSetOf(), OnlineSong::audioUid)
                                 var previous = fresh
                                 for (page in restoreSpan.pages.drop(1)) {
                                     if (page > previous.page && !previous.hasMore) break
@@ -648,7 +648,7 @@ internal fun PlaylistDetailPage(
                                     }
                                     if (!bookCatalog.isCurrentRequest(generation)) return@launch
                                     adjacent += next
-                                    next.items.forEach { restoredUids.add(it.uid) }
+                                    next.items.forEach { restoredUids.add(it.audioUid) }
                                     previous = next
                                 }
                             }
@@ -800,7 +800,7 @@ internal fun PlaylistDetailPage(
                 columns,
             ) {
                 if (locationUid == null || !bookCatalog.isCurrentRequest(locationGeneration)) return@LaunchedEffect
-                val itemIndex = displaySongs.indexOfFirst { it.uid == locationUid }
+                val itemIndex = displaySongs.indexOfFirst { it.audioUid == locationUid }
                 if (itemIndex !in displaySongs.indices) {
                     PlaybackController.postMessage(context, "目录中未找到当前章节")
                     pendingBookUid = null
@@ -815,7 +815,7 @@ internal fun PlaylistDetailPage(
                 // 滚动可能挂起，更新目录的后续请求不能继承已取消的定位。
                 if (!bookCatalog.isCurrentRequest(locationGeneration) || pendingBookUid != locationUid) return@LaunchedEffect
                 pendingBookUid = null
-                val rowKey = displaySongs[itemIndex / columns * columns].uid
+                val rowKey = displaySongs[itemIndex / columns * columns].audioUid
                 if (listState.layoutInfo.visibleItemsInfo.any { it.key == rowKey }) {
                     highlightedBookChapter = BookChapterHighlight(locationUid)
                 }
@@ -829,7 +829,7 @@ internal fun PlaylistDetailPage(
 
             fun locateCurrentBookChapter() {
                 val chapter = currentBookSong ?: return
-                requestBookPage(knownBookPage(chapter) ?: 1, targetUid = chapter.uid)
+                requestBookPage(knownBookPage(chapter) ?: 1, targetUid = chapter.audioUid)
             }
 
             BackHandler { if (selection.active) selection.finish() else onBack() }
@@ -965,19 +965,19 @@ internal fun PlaylistDetailPage(
                         isBook -> song.raw.optInt("bookOrdinal").takeIf { it > 0 } ?: index + 1
                         else -> filtered.sourceIndex(index) + 1
                     }
-                    Box(modifier.bookChapterHighlight(highlightedBookChapter?.takeIf { it.uid == song.uid })) {
+                    Box(modifier.bookChapterHighlight(highlightedBookChapter?.takeIf { it.audioUid == song.audioUid })) {
                         OnlineSongRow(
                             song = song,
                             leadingIndex = number,
-                            isFavorite = song.uid in favoriteUids,
+                            isFavorite = song.audioUid in favoriteUids,
                             onMore = { moreSong = song },
                             selectionMode = selection.active,
-                            selected = song.uid in selection.selectedUids,
+                            selected = song.audioUid in selection.selectedUids,
                             showAlbum = expanded && !isBook,
                             highlightContainer = expanded,
                             onClick = {
                                 if (selection.active) {
-                                    selection.toggle(song.uid)
+                                    selection.toggle(song.audioUid)
                                 } else {
                                     val selected = UiTrack.fromOnline(song)
                                     if (isBook) {
@@ -1005,7 +1005,7 @@ internal fun PlaylistDetailPage(
                     // 每行首章作为稳定锚点，倒序、选集和定位仍按原始章节 UID 工作。
                     items(
                         count = (displaySongs.size + columns - 1) / columns,
-                        key = { displaySongs[it * columns].uid },
+                        key = { displaySongs[it * columns].audioUid },
                     ) { row ->
                         if (columns == 1) track(row, Modifier.fillMaxWidth().then(bodyHazeModifier))
                         else Row(Modifier.fillMaxWidth().then(bodyHazeModifier)) {
@@ -1325,7 +1325,7 @@ internal fun PlaylistDetailPage(
                         refreshingBook = false
                         loading = false
                         // 搜索命中的原始页直接接回同一目录链路，不按集数猜页、不重复请求、不播放。
-                        applyBookResponse(generation, match.page.page, match.page, match.song.uid,
+                        applyBookResponse(generation, match.page.page, match.page, match.song.audioUid,
                             preserveScroll = false, directionOnAccept = null, append = false)
                     },
                     onLocateCurrent = if (currentBookSong != null && !bookPageLoading) ::locateCurrentBookChapter else null,

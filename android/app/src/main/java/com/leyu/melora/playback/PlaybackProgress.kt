@@ -45,8 +45,38 @@ private const val CHAPTER_PROGRESS = 2L
 private fun SharedPreferences.chapterProgressKey(uid: String): String =
     if (progressLong("kind:$uid") == LEGACY_MUSIC_PROGRESS) "chapter:$uid" else uid
 
-private fun SharedPreferences.Editor.markChapterProgressKind(uid: String, key: String) {
-    if (key == uid) putLong("kind:$key", CHAPTER_PROGRESS)
+private const val OWNER = "chapterOwner:"
+private const val PRIVATE_SLOT = "chapter:private:"
+private const val ARCHIVED_OWNER = "chapter:owner:"
+
+/** 旧版位置、时长、完成标志沿用同一槽。先查归属，再分配，不能因改选章节覆盖别的书。 */
+private fun SharedPreferences.chapterSlot(song: OnlineSong, pending: Map<String, String> = emptyMap()): String {
+    val uid = song.uid
+    val identity = song.audioUid
+    fun owner(slot: String) = pending[slot] ?: progressString("$OWNER$slot")
+    val original = owner(uid)
+    if (original == identity) return uid
+    val alternate = if (BookListeningProgress.bookIdentity(song) != null) alternateChapterUid(uid) else null
+    if (alternate != null && owner(alternate) == identity) return alternate
+    val privateSlot = "$PRIVATE_SLOT$identity"
+    if (owner(privateSlot) == identity) return privateSlot
+    fun available(slot: String): Boolean {
+        if (owner(slot) != null) return false
+        // 旧酷我数字编号若只剩孤立数值，无法从章节号判断属于哪本书。
+        if (alternate == null) return true
+        val key = chapterProgressKey(slot)
+        return !contains(key) && !contains("duration:$key") && !contains("completed:$slot")
+    }
+    return when {
+        available(uid) -> uid
+        alternate != null && available(alternate) -> alternate
+        else -> privateSlot
+    }
+}
+
+private fun SharedPreferences.Editor.markChapter(song: OnlineSong, slot: String, key: String) {
+    putString("$OWNER$slot", song.audioUid)
+    if (key == slot) putLong("kind:$slot", CHAPTER_PROGRESS)
 }
 
 /**
@@ -160,7 +190,7 @@ internal class PlaybackProgress(
         postponedRestore = BackupStateLock.playback {
             pendingUid = null
             if (!isEnabled() || player.playbackState == Player.STATE_ENDED) return@playback
-            val saved = prefs.progressLong(prefs.chapterProgressKey(chapter.uid))
+            val saved = prefs.progressLong(prefs.chapterProgressKey(prefs.chapterSlot(chapter)))
             if (hasBookBookmark(saved, knownDuration(chapter)) &&
                 (player.playbackState != Player.STATE_READY || player.isCurrentMediaItemSeekable)
             ) player.seekTo(saved)
@@ -264,7 +294,7 @@ internal class PlaybackProgress(
 
 private fun SharedPreferences.chapterDuration(chapter: OnlineSong, measured: Long?): Long =
     measured?.takeIf { it > 0L }
-        ?: progressLong("duration:${chapterProgressKey(chapter.uid)}").takeIf { it > 0L }
+        ?: progressLong("duration:${chapterProgressKey(chapterSlot(chapter))}").takeIf { it > 0L }
         ?: chapter.intervalSeconds * 1_000L
 
 internal fun hasBookBookmark(positionMs: Long, durationMs: Long): Boolean =
@@ -300,10 +330,10 @@ internal fun canonicalBookId(source: String, id: String): String? {
     } else {
         rawId
     }
-    return canonical.takeIf(String::isNotBlank)
+    return canonical.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
 }
 
-/** 按书保存最后章节元数据指针；每章位置仍只存放在原有 UID Long 键中。 */
+/** 按书保存最后章节元数据指针；每章位置由带归属的独立槽保存。 */
 internal object BookListeningProgress {
     internal const val PREFS = "melora-progress"
     private const val BOOK_PREFIX = "book:"
@@ -366,7 +396,7 @@ internal object BookListeningProgress {
         val saved = point(prefs, song)
         return saved.takeIf {
             it.completed || hasBookBookmark(it.positionMs, it.durationMs) ||
-                (includeStart && prefs.progressLong(prefs.chapterProgressKey(song.uid), -1L) == 0L)
+                (includeStart && prefs.progressLong(prefs.chapterProgressKey(prefs.chapterSlot(song)), -1L) == 0L)
         }
     }
 
@@ -400,8 +430,10 @@ internal object BookListeningProgress {
         val identity = bookIdentity(song) ?: return@synchronized true
         val key = bookKey(identity.first, identity.second)
         val pointer = pointerJson(song)
-        if (prefs.progressString(key) == pointer) return@synchronized true
+        val slot = prefs.chapterSlot(song)
+        if (prefs.progressString(key) == pointer && prefs.progressString("$OWNER$slot") == song.audioUid) return@synchronized true
         prefs.edit {
+            putString("$OWNER$slot", song.audioUid)
             putString(key, pointer)
             putLong("updated:$key", nextBookTimestamp(prefs, key))
         }
@@ -422,17 +454,79 @@ internal object BookListeningProgress {
         write(prefs, song, positionMs, durationMs, completed, restart = false)
     }
 
-    internal fun backupSnapshot(context: Context): JSONObject = JSONObject().apply {
-        for ((key, value) in context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all) {
-            backupValue(key, value)?.let { put(key, it) }
+    internal fun backupSnapshot(context: Context, ids: PortableChapterIds = PortableChapterIds()): JSONObject {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val values = prefs.all
+        val pointers = mutableMapOf<String, OnlineSong>()
+        val owners = mutableMapOf<String, String>()
+        for ((key, value) in values) {
+            when {
+                key.startsWith(BOOK_PREFIX) && value is String ->
+                    parseBookPointer(key, value)?.let { pointers[key] = it }
+                key.startsWith(OWNER) && value is String -> owners[key.removePrefix(OWNER)] = value
+            }
         }
+        // 旧数据的孤立断点不能在导出时被新章节抢占。歌曲只占用 kind=1 的裸位。
+        val active = pointers.values.associateBy(OnlineSong::audioUid)
+        val bound = owners.values.toHashSet()
+        for (song in pointers.values) {
+            if (song.audioUid !in bound && owners.putIfAbsent(song.uid, song.audioUid) != null) {
+                require(owners[song.uid] == song.audioUid) { CHAPTER_CONFLICT }
+            }
+        }
+        for (key in values.keys) {
+            val slot = key.removePrefix("duration:").removePrefix(COMPLETED_PREFIX).removePrefix("chapter:")
+            if (slot !in owners && alternateChapterUid(slot) != null &&
+                (key != slot && key != "duration:$slot" || prefs.chapterProgressKey(slot) == slot)
+            ) ids.reserve(slot)
+        }
+        for ((slot, owner) in owners) if (owner.isEmpty()) ids.reserve(slot)
+        val snapshot = JSONObject()
+        val moved = mutableSetOf<String>()
+        for ((slot, owner) in owners) {
+            if (owner.isEmpty()) continue
+            val key = prefs.chapterProgressKey(slot)
+            if (owner !in active && key !in values && "duration:$key" !in values && "completed:$slot" !in values) continue
+            // 曾经占用三槽不代表这次仍冲突。仅选中过、没有实际进度的旧章节不会占用导出空间。
+            val original = if (slot.startsWith(PRIVATE_SLOT)) active[owner]?.uid ?: originalUid(owner) else slot
+            val uid = ids.assign(original, owner)
+            val target = prefs.chapterProgressKey(uid)
+            fun copy(from: String, to: String) {
+                moved += from
+                backupValue(from, values[from])?.let { snapshot.put(to, it) }
+            }
+            copy(key, target)
+            copy("duration:$key", "duration:$target")
+            copy("$COMPLETED_PREFIX$slot", "$COMPLETED_PREFIX$uid")
+            if (key == slot) moved += "kind:$slot"
+            if (target == uid) snapshot.put("kind:$uid", CHAPTER_PROGRESS)
+            // 旧版允许额外数值项。只有已离开本书指针的章节才需要额外携带归属。
+            if (owner !in active && owner.count { it == ':' } == 3) {
+                val album = owner.removePrefix("book:").substringBeforeLast(':')
+                snapshot.put("$ARCHIVED_OWNER$album:$uid", 1L)
+            }
+        }
+        for ((key, song) in pointers) {
+            val uid = ids.assign(song.uid, song.audioUid)
+            snapshot.put(key, pointerJson(song.withChapterUid(uid)))
+        }
+        for ((key, value) in values) {
+            if (key !in moved && key !in pointers && !key.startsWith(OWNER)) {
+                backupValue(key, value)?.let { snapshot.put(key, it) }
+            }
+        }
+        return snapshot
     }
 
-    // 旧版未听完的章节没有完成标记。只认能与书籍键互证的指针，不覆盖已分槽的歌曲。
-    private fun legacyChapterKinds(values: Map<String, *>): Map<String, Long> = buildMap {
+    // 只认能与书籍键互证的旧指针。两本书抢一个旧槽则保留其数值，不替任何一本认领。
+    private fun legacyChapterMetadata(values: Map<String, *>): Map<String, Any> = buildMap {
+        val bound = values.entries.filter { it.key.startsWith(OWNER) }.associate { it.value to it.key.removePrefix(OWNER) }
         for ((key, value) in values) {
             if (!key.startsWith(BOOK_PREFIX) || value !is String) continue
-            val uid = parseBookPointer(key, value)?.uid ?: continue
+            val song = parseBookPointer(key, value) ?: continue
+            val uid = bound[song.audioUid] ?: song.uid
+            val owner = "$OWNER$uid"
+            if (owner !in values) put(owner, if (owner in this) "" else song.audioUid)
             if ("kind:$uid" !in values && (uid in values || "duration:$uid" in values)) {
                 put("kind:$uid", CHAPTER_PROGRESS)
             }
@@ -441,14 +535,41 @@ internal object BookListeningProgress {
 
     internal fun migrateLegacyChapters(context: Context) = BackupStateLock.write {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val kinds = legacyChapterKinds(prefs.all)
-        if (kinds.isNotEmpty()) prefs.replaceValues(kinds)
+        val metadata = legacyChapterMetadata(prefs.all)
+        if (metadata.isNotEmpty()) prefs.replaceValues(metadata)
     }
 
     internal fun parseBackup(progress: JSONObject): Map<String, Any> = buildMap {
         for (key in progress.keys()) put(key, validatedBackupValue(key, progress.get(key)))
-        putAll(legacyChapterKinds(this))
+        putAll(legacyChapterMetadata(this))
+        // 当前可信指针优先，避免旧版重新导出后残留的历史标记覆盖当前进度。
+        val bound = filterKeys { it.startsWith(OWNER) }.values.toHashSet()
+        for (key in progress.keys()) {
+            if (!key.startsWith(ARCHIVED_OWNER) || get(key) != 1L) continue
+            val parts = key.removePrefix(ARCHIVED_OWNER).split(':', limit = 3)
+            if (parts.size != 3) continue
+            val source = decodeComponent(parts[0]) ?: continue
+            val album = decodeComponent(parts[1]) ?: continue
+            val uid = parts[2]
+            if (!uid.startsWith("${source}_")) continue
+            val song = OnlineSong.from(JSONObject().put("source", source).put("albumId", album)
+                .put("songmid", uid.removePrefix("${source}_")).put("isBookChapter", true)) ?: continue
+            if (bookIdentity(song) == null) continue
+            remove(key)
+            if ("$OWNER$uid" !in this && bound.add(song.audioUid)) put("$OWNER$uid", song.audioUid)
+        }
     }
+
+    private fun originalUid(owner: String): String {
+        val fields = owner.split(':')
+        require(fields.size == 4 && fields.first() == "book") { CHAPTER_CONFLICT }
+        val source = requireNotNull(decodeComponent(fields[1])) { CHAPTER_CONFLICT }
+        val mid = requireNotNull(decodeComponent(fields[3])) { CHAPTER_CONFLICT }
+        return "${source}_$mid"
+    }
+
+    private fun decodeComponent(text: String): String? =
+        runCatching { java.net.URLDecoder.decode(text, Charsets.UTF_8.name()) }.getOrNull()
 
     internal fun validateBackup(progress: JSONObject) {
         for (key in progress.keys()) validatedBackupValue(key, progress.get(key))
@@ -495,9 +616,10 @@ internal object BookListeningProgress {
         restart: Boolean,
     ) {
         val position = if (completed || restart) 0L else positionMs.coerceAtLeast(0L)
-        val key = prefs.chapterProgressKey(song.uid)
+        val slot = prefs.chapterSlot(song)
+        val key = prefs.chapterProgressKey(slot)
         val durationKey = "duration:$key"
-        val completedKey = "$COMPLETED_PREFIX${song.uid}"
+        val completedKey = "$COMPLETED_PREFIX$slot"
         val identity = bookIdentity(song)
         val bookKey = identity?.let { (source, id) -> bookKey(source, id) }
         val pointer = identity?.let { pointerJson(song) }
@@ -507,7 +629,7 @@ internal object BookListeningProgress {
             (bookKey != null && prefs.progressString(bookKey) != pointer)
         if (!changed) return
         prefs.edit {
-            markChapterProgressKind(song.uid, key)
+            markChapter(song, slot, key)
             if (position > 0L) putLong(key, position) else remove(key)
             if (durationMs > 0L) putLong(durationKey, durationMs)
             if (completed) putBoolean(completedKey, true) else remove(completedKey)
@@ -522,8 +644,9 @@ internal object BookListeningProgress {
 
     private fun point(prefs: SharedPreferences, song: OnlineSong): BookResumePoint {
         if (!song.isBookChapter) return emptyPoint(song)
-        val completed = prefs.progressCompleted("$COMPLETED_PREFIX${song.uid}")
-        val key = prefs.chapterProgressKey(song.uid)
+        val slot = prefs.chapterSlot(song)
+        val completed = prefs.progressCompleted("$COMPLETED_PREFIX$slot")
+        val key = prefs.chapterProgressKey(slot)
         val duration = prefs.progressLong("duration:$key")
             .takeIf { it > 0L } ?: song.intervalSeconds * 1_000L
         return BookResumePoint(
@@ -570,6 +693,8 @@ internal object BookListeningProgress {
         if (changes.isEmpty()) return@write
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val changedProgress = mutableListOf<String>()
+        // Editor 在 commit 前不可见。同一轮的两本书也必须各自占位。
+        val reserved = mutableMapOf<String, String>()
         prefs.commitOrRestore("无法保存听书进度") {
             for (key in changes) {
                 val record = new[key]
@@ -583,10 +708,12 @@ internal object BookListeningProgress {
                 }
                 val song = requireNotNull(OnlineSong.from(record.getJSONObject("song")))
                 putString(key, pointerJson(song)).putLong("updated:$key", record.getLong("updatedAt"))
-                val progressKey = prefs.chapterProgressKey(song.uid)
-                markChapterProgressKind(song.uid, progressKey)
+                val slot = prefs.chapterSlot(song, reserved)
+                reserved[slot] = song.audioUid
+                val progressKey = prefs.chapterProgressKey(slot)
+                markChapter(song, slot, progressKey)
                 putLong(progressKey, record.getLong("positionMs"))
-                    .putBoolean("$COMPLETED_PREFIX${song.uid}", record.getBoolean("completed"))
+                    .putBoolean("$COMPLETED_PREFIX$slot", record.getBoolean("completed"))
                 val duration = record.getLong("durationMs")
                 if (duration > 0L) putLong("duration:$progressKey", duration)
             }

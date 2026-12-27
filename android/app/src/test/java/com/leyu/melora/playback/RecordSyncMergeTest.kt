@@ -37,6 +37,24 @@ class RecordSyncMergeTest {
         assertTrue(RecordSyncMerge.contentEquals(project(applied), shared))
     }
 
+    @Test fun sameRidChaptersGetIndependentWireSlotsWithoutRenamingOtherFields() {
+        fun chapter(book: String, mid: String = "123") = song(mid, "kw").put("isBookChapter", true).put("albumId", book)
+        val a = chapter("11")
+        val b = chapter("22")
+        val alias = chapter("kw:book_album_22", "MUSIC_123")
+        val local = JSONObject().put("favorites", JSONArray(listOf(a, b, alias)))
+            .put("recents", JSONArray(listOf(b)))
+            .put("playlists", JSONArray(listOf(playlist("p", "测试", b, a))))
+        val result = RecordSyncMerge.validateRemote(project(local))
+        assertEquals(listOf("123", "MUSIC_123"), favoriteIds(result))
+        assertEquals(listOf("123"), trackIds(result.library().getJSONArray("recents")))
+        assertEquals(listOf("123", "MUSIC_123"), trackIds(result.playlist().getJSONArray("songs")))
+        assertEquals("123", b.getString("songmid"))
+        val conflict = RecordSyncMerge.review(null, snapshot(listOf(a)), snapshot(listOf(b))).conflicts.single()
+        assertNotEquals(conflict.localLabel, conflict.remoteLabel)
+        assertThrows(IllegalArgumentException::class.java) { snapshot(listOf(a, b, song("123", "kw"))) }
+    }
+
     @Test fun concurrentSongAndChapterRequireAnExplicitChoiceWithoutChangingTheirLegacyId() {
         val music = song("42")
         val chapter = song("42").put("isBookChapter", true)

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.canonicalBookId
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricParser
 import com.leyu.melora.playback.PlaybackCandidateProbe
@@ -188,7 +189,7 @@ object SourceResolver {
 
     /** 命中缓存则立即返回（非挂起），供预取判重与点击前的快速检查。 */
     fun peek(song: OnlineSong, preferredQuality: String, allowSwitch: Boolean = true): Resolved? =
-        peek(ResolveKey(song.uid, normalizedQuality(preferredQuality), allowSwitch, bookChapter = song.isBookChapter))
+        peek(ResolveKey(song.audioUid, normalizedQuality(preferredQuality), allowSwitch, bookChapter = song.isBookChapter))
 
     private fun peek(key: ResolveKey): Resolved? {
         synchronized(cacheLock) {
@@ -219,8 +220,8 @@ object SourceResolver {
                 listOf(key, key.copy(playback = !key.playback)) else listOf(key)
             for (target in keys) {
                 urlCache[target] = CachedUrl(measured, expireAt)
-                if (measured.song.uid != target.songUid) {
-                    urlCache[target.copy(songUid = measured.song.uid)] = CachedUrl(measured.copy(switched = false), expireAt)
+                if (measured.song.audioUid != target.songUid) {
+                    urlCache[target.copy(songUid = measured.song.audioUid)] = CachedUrl(measured.copy(switched = false), expireAt)
                 }
             }
             return true
@@ -246,7 +247,7 @@ object SourceResolver {
             val generation = inFlight.currentGeneration()
             val targetQuality = if (purpose == Purpose.REBUFFER) preferredQuality.trim().lowercase(Locale.ROOT)
                 else normalizedQuality(preferredQuality)
-            val key = ResolveKey(song.uid, targetQuality, allowSwitch, purpose == Purpose.PLAYBACK, song.isBookChapter)
+            val key = ResolveKey(song.audioUid, targetQuality, allowSwitch, purpose == Purpose.PLAYBACK, song.isBookChapter)
             // 慢源只在本次恢复中排除，不污染下载、缓存或全局失败名单。
             val rejected = rejectedResources() + excludedResources
             val request = InFlightKey(key, isRefresh, purpose, rejected, rejectedUrls, requiredResourceId)
@@ -546,10 +547,13 @@ object SourceResolver {
         fun sameSource(raw: JSONObject) = raw.optString("source").ifBlank { chapter.source } == chapter.source
         if (!sameSource(payload)) return false
         val info = payload.optJSONObject("musicInfo") ?: return true
+        if (!sameSource(info) || !info.optBoolean("isBookChapter", true)) return false
+        val mid = info.optString("songmid")
         val album = info.optString("albumId")
-        return sameSource(info) && info.optString("songmid") == chapter.songmid &&
-            info.optBoolean("isBookChapter", true) &&
-            (album.isBlank() || chapter.albumId.isBlank() || album == chapter.albumId)
+        if (album.isBlank()) return mid == chapter.songmid
+        val expected = canonicalBookId(chapter.source, chapter.albumId) ?: return false
+        return canonicalBookId(chapter.source, album) == expected &&
+            chapterMid(chapter.source, mid) == chapterMid(chapter.source, chapter.songmid)
     }
 
     const val NO_SOURCE_MESSAGE = "当前未启用可用音源，无法解析在线音频。请前往设置 → 自定义源导入并启用音源。"

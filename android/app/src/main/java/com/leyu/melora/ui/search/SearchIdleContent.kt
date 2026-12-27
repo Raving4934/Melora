@@ -278,7 +278,7 @@ private fun RecommendedSongList(
     val spacing = if (panel) 4.dp else 0.dp
     SearchSectionSurface(panel) {
         SkeletonCrossfade(
-            visible = songs.isEmpty() && loading,
+            loading = songs.isEmpty() && loading,
             skeleton = {
                 Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
                     repeat(6) { index ->
@@ -292,12 +292,12 @@ private fun RecommendedSongList(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
                 songs.forEachIndexed { index, song ->
-                    key(song.uid) {
+                    key(song.audioUid) {
                         OnlineSongRow(
                             song = song,
                             onClick = { onPlaySong(song) },
                             onMore = { onMoreSong(song) },
-                            isFavorite = song.uid in favoriteUids,
+                            isFavorite = song.audioUid in favoriteUids,
                             inCard = !panel,
                             highlightContainer = panel,
                         )
@@ -352,7 +352,7 @@ private fun HotSearchGrid(
                 else -> 1
             }
             SkeletonCrossfade(
-                visible = words.isEmpty() && loading,
+                loading = words.isEmpty() && loading,
                 skeleton = { HotSearchColumns(count = 6, columnLimit = columns, rowMajor = panel) { SkeletonHotRow() } },
             ) {
                 HotSearchColumns(count = words.size, columnLimit = columns, rowMajor = panel) { index ->

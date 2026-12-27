@@ -191,11 +191,11 @@ fun OnlineSongsPage(
                             if (expanded) Modifier else Modifier.fillParentMaxHeight(),
                         )
                     }
-                    else -> itemsIndexed(snapshot, key = { _, song -> song.uid }) { index, song ->
+                    else -> itemsIndexed(snapshot, key = { _, song -> song.audioUid }) { index, song ->
                         OnlineSongRow(
                             song = song,
                             showAlbum = true,
-                            isFavorite = song.uid in favoriteUids,
+                            isFavorite = song.audioUid in favoriteUids,
                             onMore = { moreSong = song },
                             onClick = {
                                 PlaybackController.playFromCollection(

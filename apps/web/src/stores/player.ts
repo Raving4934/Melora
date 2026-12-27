@@ -47,7 +47,12 @@ import {
   type StreamRef,
 } from '../lib/player-reload'
 import { currentDataGeneration, currentDataSignal } from '../lib/data-identity'
-import { bindQueuedOutcomeHistory, flushPendingPlayOutcomes, queuePlayOutcome } from '../lib/play-outcome'
+import {
+  bindQueuedOutcomeHistory,
+  flushPendingPlayOutcomes,
+  pausePlayOutcomeDelivery,
+  queuePlayOutcome,
+} from '../lib/play-outcome'
 import { prepareRecentSource } from '../lib/library-sources'
 import { getPreferences } from '../lib/preferences'
 import {
@@ -351,12 +356,34 @@ function resetPlayOutcome(track: Track | null, historyRecorded = false, historyG
     ? createPlayOutcomeSession(trackKey(track), historyRecorded, historyGeneration)
     : null
 }
+// 只等待已发出的记录。清空期间新曲可立即出声，历史和结局在清空完成后按原会话发送。
+const historyWrites = new Map<Promise<boolean>, AbortSignal>()
+let historyClear:
+  { owner: AbortSignal; wait: Promise<void>; keep: Set<string>; newest?: PlayOutcomeSession } | undefined
+
 function bindHistoryWrite(
   session: PlayOutcomeSession,
-  request: Promise<{ historyGeneration?: number }>,
-  saveSource?: () => void,
+  track: Track,
+  kind: ReturnType<typeof historyKindFor>,
+  contextId?: string | null,
+  directoryTitle?: string,
 ) {
-  const ready = request
+  const { owner, trackId } = session
+  const gate = historyClear?.owner === owner ? historyClear : undefined
+  if (gate) gate.newest = session
+  let saveSource: (() => void) | undefined
+  function post() {
+    owner.throwIfAborted()
+    // 清空会更新来源缓存版本，待发记录要等到清空后再绑定版本。
+    if (contextId) saveSource = prepareRecentSource(contextId, track, directoryTitle)
+    return send<{ historyGeneration?: number }>(
+      '/library/history',
+      'POST',
+      { trackId, kind, ...(contextId ? { contextId } : {}) },
+      owner,
+    )
+  }
+  const ready = (gate ? gate.wait.then(post) : post())
     .then((response) => {
       if (session.owner.aborted) return false
       const generation = response?.historyGeneration
@@ -386,6 +413,8 @@ function bindHistoryWrite(
       notify('正在播放，但播放记录暂未保存。')
       return false
     })
+  historyWrites.set(ready, owner)
+  void ready.finally(() => historyWrites.delete(ready))
   session.historyReady = ready
 }
 function queueOutcomeSession(session: PlayOutcomeSession, completed: boolean) {
@@ -417,58 +446,64 @@ function flushPlayOutcome(completed: boolean, session = playOutcomeSession) {
 
 function persistOutcomeOnPageHide(event: PageTransitionEvent) {
   checkpointBookProgress()
-  if (!event.persisted) {
-    // 切歌解析中，页面标题可能已经变化，仍以实际出声的已提交曲目为准。
-    const old = audio && oldMediaTransaction(audio)
-    const state = old?.rollbackState ?? usePlayer.getState()
-    const media = old || activeMedia() ? audio : undefined
-    const playing =
-      !!media &&
-      !media.paused &&
-      !media.ended &&
-      !media.error &&
-      (old ? old.previousDesiredPlaying : desiredPlaying)
-    const position =
-      media && (old || !pendingSeek) && Number.isFinite(media.currentTime)
-        ? media.currentTime
-        : committedSession.position
-    saveReload(
-      committedSession,
-      playing,
-      position,
-      streamRef && streamRef.mode !== 'standby'
-        ? {
-            ...streamRef,
-            tier: state.mediaRequestQuality ?? state.quality,
-            sourceId: state.sourceId ?? undefined,
-            resolvedQuality: state.resolvedQuality ?? undefined,
-            resolvedTrack: state.resolvedTrack ?? undefined,
-            audioSpec: state.audioSpec ?? undefined,
-            autoSwitchSource: state.autoSwitchSource,
-          }
-        : undefined,
-    )
+  if (event.persisted) {
+    stopPlayClock()
+    return
   }
+  // 切歌解析中，页面标题可能已经变化，仍以实际出声的已提交曲目为准。
+  const old = audio && oldMediaTransaction(audio)
+  const state = old?.rollbackState ?? usePlayer.getState()
+  const media = old || activeMedia() ? audio : undefined
+  const playing =
+    !!media &&
+    !media.paused &&
+    !media.ended &&
+    !media.error &&
+    (old ? old.previousDesiredPlaying : desiredPlaying)
+  const position =
+    media && (old || !pendingSeek) && Number.isFinite(media.currentTime)
+      ? media.currentTime
+      : committedSession.position
+  saveReload(
+    committedSession,
+    playing,
+    position,
+    streamRef && streamRef.mode !== 'standby'
+      ? {
+          ...streamRef,
+          tier: state.mediaRequestQuality ?? state.quality,
+          sourceId: state.sourceId ?? undefined,
+          resolvedQuality: state.resolvedQuality ?? undefined,
+          resolvedTrack: state.resolvedTrack ?? undefined,
+          audioSpec: state.audioSpec ?? undefined,
+          autoSwitchSource: state.autoSwitchSource,
+        }
+      : undefined,
+  )
   const session = playOutcomeSession
   if (!session || session.sent) return
   stopPlayClock(session)
   session.sent = true
   // pagehide 内只做同步本地写入，避免依赖 WebView 在销毁阶段完成网络请求。
   session.queuedEventId = queueOutcomeSession(session, false)?.eventId
+  if (session.queuedEventId && session.owner === historyClear?.owner && session === historyClear.newest)
+    historyClear.keep.add(session.queuedEventId)
 }
 
 function resumeOutcomeAfterPageShow(event: PageTransitionEvent) {
   void flushPendingPlayOutcomes()
   if (!event.persisted) return
-  const state = usePlayer.getState()
-  const { track } = state
-  if (!track || !playOutcomeSession?.sent) return
-  playOutcomeSession = createPlayOutcomeSession(
-    trackKey(track),
-    state.historyRecorded,
-    state.historyGeneration,
+  // BFCache 保留同一播放，冻结时间既不计入收听时长也不产生一次跳过。
+  if (
+    playOutcomeSession &&
+    !playOutcomeSession.sent &&
+    audio &&
+    !audio.paused &&
+    !audio.ended &&
+    !audio.error &&
+    (usePlayer.getState().playing || oldMediaTransaction(audio))
   )
-  if (state.playing) startPlayClock(playOutcomeSession)
+    startPlayClock(playOutcomeSession)
 }
 
 export function availableQualities(track: Track, info?: PlayInfo): string[] {
@@ -652,10 +687,19 @@ let mediaSessionTrack: Track | null = null
 const mediaActions: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
   play: () => player.resume(),
   pause: () => player.pause(),
-  previoustrack: () => player.previous(),
+  previoustrack: () => {
+    if (trackKey(mediaSessionTrack) === trackKey(usePlayer.getState().track)) player.previous()
+    else void player.next(-1)
+  },
   nexttrack: () => player.next(),
   seekto: ({ seekTime }) => {
-    if (typeof seekTime === 'number') player.seek(seekTime)
+    // 系统仍展示旧曲时，网页已能拖动候选曲目；两者的进度不能混用。
+    if (
+      typeof seekTime === 'number' &&
+      mediaSessionTrack &&
+      trackKey(mediaSessionTrack) === trackKey(usePlayer.getState().track)
+    )
+      player.seek(seekTime)
   },
 }
 function updateMediaSession(track: Track | null, playing = false) {
@@ -765,16 +809,7 @@ function getAudio() {
       const kind = historyKindFor(state.collectionId, state.trackIds, key)
       const contextId = kind === 'track' ? undefined : state.collectionId
       const directoryTitle = directoryIntent?.id === contextId ? directoryIntent?.title : undefined
-      bindHistoryWrite(
-        session,
-        send(
-          '/library/history',
-          'POST',
-          { trackId: key, kind, ...(contextId ? { contextId } : {}) },
-          session.owner,
-        ),
-        contextId ? prepareRecentSource(contextId, track, directoryTitle) : undefined,
-      )
+      bindHistoryWrite(session, track, kind, contextId, directoryTitle)
     }
   }
   element.addEventListener('playing', playing)
@@ -782,7 +817,13 @@ function getAudio() {
     // 切换 src 时上一首的 pause 可能在下一首已播放后才送达。
     if (!element.paused) return
     const transaction = oldMediaTransaction(element)
-    if (transaction) transaction.oldMediaInterrupted = true
+    if (transaction) {
+      transaction.oldMediaInterrupted = true
+      if (transaction.switchingCurrentQuality && !element.ended && !element.error) {
+        desiredPlaying = false
+        updateMediaSession(transaction.previousTrack)
+      }
+    }
     checkpointBookProgress()
     stopPlayClock()
     if (activeMedia() && !element.ended && !element.error) {
@@ -812,12 +853,25 @@ function getAudio() {
     if (transaction) {
       transaction.oldMediaInterrupted = true
       clearStallTimer()
-      flushPlayOutcome(true, transaction.previousOutcome)
-      return
+      updateMediaSession(transaction.previousTrack)
+      const { queue, mode, bookQueue } = usePlayer.getState()
+      if (
+        !transaction.switchingCurrentQuality ||
+        !desiredPlaying ||
+        (queue.length < 2 && !bookQueue && mode !== 'single')
+      ) {
+        flushPlayOutcome(true, transaction.previousOutcome)
+        return
+      }
+      // 正在切换同曲音质时播完，取消未接管的解析，按原队列结算一次并续播。
+      cancelSelection(transaction)
     }
     if (!activeMedia()) return
     updateMediaSession(usePlayer.getState().track)
     clearStallTimer()
+    // 下一首可能在检查音源时直接返回，先结束当前曲目的播放状态。
+    desiredPlaying = false
+    set({ playing: false, loading: false, recovering: false })
     const { track, mode, bookQueue } = usePlayer.getState()
     flushPlayOutcome(true)
     if (mode === 'single' && !bookQueue) {
@@ -2101,18 +2155,43 @@ export const player = {
   stop() {
     clearLocalPlayback()
   },
-  // 用户明确清空历史时丢弃清空边界前的统计，避免旧 outcome 复活新记录。
-  historyCleared() {
-    stopPlayClock()
-    if (playOutcomeSession) playOutcomeSession.sent = true
-    const history = { historyRecorded: false, historyGeneration: undefined }
-    const transaction = activeResolveTransaction
-    if (transaction && !transaction.committing) {
-      resetPlayOutcome(transaction.previousTrack)
-      transaction.previousOutcome = playOutcomeSession
-      transaction.rollbackState = { ...transaction.rollbackState, ...history }
-    } else resetPlayOutcome(usePlayer.getState().track)
-    set(history)
+  async clearHistory(signal: AbortSignal, onCleared: () => Promise<void>) {
+    signal.throwIfAborted()
+    if (historyClear?.owner === signal) throw new Error('正在清空播放记录。')
+    const previous = playOutcomeSession
+    const pending = [...historyWrites].filter(([, owner]) => owner === signal).map(([ready]) => ready)
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const gate = { owner: signal, wait, keep: new Set<string>() }
+    historyClear = gate
+    const resume = pausePlayOutcomeDelivery()
+    let cleared = false
+    try {
+      // send 本身有 15 秒超时。等待同一资料库的旧 POST 全部退出，防止它们迟于 DELETE 入库。
+      if (pending.length) await Promise.all(pending)
+      await send('/library/history', 'DELETE', undefined, signal)
+      signal.throwIfAborted()
+      cleared = true
+      if (previous && previous === playOutcomeSession && historyClear?.newest !== previous) {
+        stopPlayClock(previous)
+        previous.sent = true
+        const history = { historyRecorded: false, historyGeneration: undefined }
+        const transaction = activeResolveTransaction
+        if (transaction && !transaction.committing) {
+          resetPlayOutcome(transaction.previousTrack)
+          transaction.previousOutcome = playOutcomeSession
+          transaction.rollbackState = { ...transaction.rollbackState, ...history }
+        } else resetPlayOutcome(usePlayer.getState().track)
+        set(history)
+      }
+      await onCleared()
+    } finally {
+      if (historyClear === gate) historyClear = undefined
+      resume(cleared, gate.keep)
+      release()
+    }
   },
   // 退出登录时一并重置本机的播放偏好。
   clearSession() {
@@ -2374,7 +2453,11 @@ export const player = {
     const state = usePlayer.getState()
     const { queue, mode, bookQueue, nextTrackIds } = state
     if (!queue.length) return
-    const track = currentQueueTrack(state)
+    // 手动连跳按队列内的候选位置推进，自动续播和队列编辑仍按已提交的曲目。
+    const track =
+      !automatic && resolving && state.track && queue.some((item) => trackKey(item) === trackKey(state.track))
+        ? state.track
+        : currentQueueTrack(state)
     const key = trackKey(track)
     const current = queue.findIndex((item) => trackKey(item) === key)
     if (bookQueue && track && direction === 1 && current + 1 >= queue.length) {
@@ -2386,10 +2469,11 @@ export const player = {
       if (!automatic) notify('这本书已听完')
       return
     }
-    const upcoming =
-      !bookQueue && direction === 1 && mode === 'shuffle' && nextTrackIds.length
-        ? queue.find((item) => trackKey(item) === nextTrackIds[0])
+    const nextId =
+      !bookQueue && direction === 1 && mode === 'shuffle'
+        ? nextTrackIds[nextTrackIds.indexOf(key) + 1]
         : undefined
+    const upcoming = nextId ? queue.find((item) => trackKey(item) === nextId) : undefined
     const offset =
       !bookQueue && current >= 0 && mode === 'shuffle' && queue.length > 1
         ? 1 + Math.floor(Math.random() * (queue.length - 1))

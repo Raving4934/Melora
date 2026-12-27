@@ -182,10 +182,16 @@ private val PlayerPaneHorizontalInset = 22.dp
 internal fun playerCoverSlot(width: Dp, height: Dp, reserved: Dp): Dp =
     minOf(if (width >= 600.dp) 480.dp else width, (height - reserved).coerceAtLeast(0.dp))
 
-/** 正常竖屏保留五行预览。短窗优先留出 80dp 封面，更矮时封面和歌词按 6:4 分配。 */
-internal fun portraitMiniLyricsHeight(paneHeight: Dp, preferred: Dp): Dp {
-    val available = (paneHeight - 16.dp).coerceAtLeast(0.dp)
-    return minOf(preferred, available - minOf(80.dp, available * 0.6f))
+/** 预览行高随字号变化，分屏按五、三、一整行收起，给封面和段间距留位。 */
+internal fun portraitMiniLyricsHeight(paneHeight: Dp, line: Dp): Dp {
+    val preferred = line * 5 + MiniLyricGap * 4
+    val three = line * 3 + MiniLyricGap * 2
+    return when {
+        paneHeight >= preferred + 160.dp -> preferred
+        paneHeight >= three + 120.dp -> three
+        paneHeight >= line -> line
+        else -> 0.dp
+    }
 }
 
 /** 海报页先给两行曲目信息留位。短窗口仍需容纳五个按钮，足够宽时再让文字和进度条对齐封面。 */

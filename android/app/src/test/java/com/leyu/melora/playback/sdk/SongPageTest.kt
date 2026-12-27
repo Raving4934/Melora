@@ -34,6 +34,23 @@ class SongPageTest {
         assertNull(first.memberUids)
     }
 
+    @Test fun chapterPagesKeepOtherAlbumsAndMusicWithoutDuplicatingTheSameAlias() {
+        fun song(album: String? = null, mid: String = "123") = OnlineSong(JSONObject().put("source", "kw")
+            .put("songmid", mid).put("isBookChapter", album != null).put("albumId", album))
+        val music = song()
+        val a = song("11")
+        val b = song("22")
+        val alias = song("kw:book_album_11", "MUSIC_123")
+        val first = SongPage(listOf(music, a), total = 4, page = 1, allPage = 2,
+            memberUids = listOf(music.uid, a.uid))
+        val next = SongPage(listOf(alias, b), total = 4, page = 2, allPage = 2)
+        val merged = first.append(next, 2)
+        assertEquals(listOf(music, a, b), merged.list)
+        assertEquals(listOf("kw_123", "kw_123", "kw_MUSIC_123", "kw_123"), merged.memberUids)
+        assertEquals(4, merged.receivedCount)
+        assertFalse(merged.hasMore())
+    }
+
     @Test fun firstPageKeepsFirstVersionPerSourceAndCountsEveryReceivedRecord() {
         fun song(source: String, title: String) = OnlineSong(
             JSONObject().put("source", source).put("songmid", "395119045").put("name", title),

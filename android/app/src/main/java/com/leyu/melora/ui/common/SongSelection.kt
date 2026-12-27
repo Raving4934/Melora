@@ -2,6 +2,8 @@ package com.leyu.melora.ui.common
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,7 +28,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -87,6 +93,10 @@ internal fun SongRowSelectionAction(
                 enabled = enabled,
                 modifier = Modifier.fillMaxSize().semantics {
                     contentDescription = if (selectionMode) "选择歌曲" else "更多"
+                    if (selectionMode) {
+                        role = Role.Checkbox
+                        toggleableState = ToggleableState(selected)
+                    }
                 },
             ) { glyphs() }
         } else glyphs() // 无操作时保持空位，但不截断父歌曲行的点击。
@@ -106,15 +116,15 @@ internal class SongSelectionState {
     fun toggle(uid: String) {
         selectedUids = if (uid in selectedUids) selectedUids - uid else selectedUids + uid
     }
-    fun allSelected(songs: List<OnlineSong>): Boolean = songs.isNotEmpty() && songs.all { it.uid in selectedUids }
+    fun allSelected(songs: List<OnlineSong>): Boolean = songs.isNotEmpty() && songs.all { it.audioUid in selectedUids }
 
-    fun toggleAll(songs: List<OnlineSong>) = toggleAll(songs.mapTo(linkedSetOf()) { it.uid })
+    fun toggleAll(songs: List<OnlineSong>) = toggleAll(songs.mapTo(linkedSetOf()) { it.audioUid })
 
     fun toggleAll(available: Set<String>) {
         selectedUids = if (selectedUids.containsAll(available)) emptySet() else available
     }
     fun selectedSongs(songs: List<OnlineSong>): List<OnlineSong> =
-        songs.filter { it.uid in selectedUids }.distinctBy { it.uid }
+        songs.filter { it.audioUid in selectedUids }.distinctBy { it.audioUid }
 }
 
 @Composable
@@ -132,7 +142,7 @@ internal fun SongSelectionTopBar(
     Crossfade(
         targetState = selection.active,
         modifier = bar,
-        animationSpec = tween(if (inline && MeloraAppearance.isEInk) 0 else 180),
+        animationSpec = tween(if (MeloraAppearance.isEInk) 0 else 180),
         label = "batchTopBar",
     ) { batch ->
         if (!batch) {
@@ -143,19 +153,21 @@ internal fun SongSelectionTopBar(
                 BoxWithConstraints(modifier.fillMaxWidth().height(chromeTitleHeight())) {
                     // 给两侧各预留「取消全选」的宽度，大字号窄窗也能保持计数居中。
                     val labelSize = with(LocalDensity.current) {
-                        if (inline) minOf(15.sp.toDp(), (maxWidth - 32.dp) / 16f).toSp() else 15.sp
+                        val digits = songs.size.toString().length
+                        val units = (if (inline) 13f else 14f) + digits * 0.65f
+                        minOf(15.sp.toDp(), (maxWidth - 48.dp).coerceAtLeast(1.dp) / units).toSp()
                     }
                     val count = selection.selectedSongs(songs).size
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 16.dp)
-                            .sizeIn(minWidth = 88.dp, minHeight = 48.dp)
+                            .sizeIn(minWidth = (maxWidth / 4).coerceIn(48.dp, 88.dp), minHeight = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(
                                 indication = null, interactionSource = remember { MutableInteractionSource() },
                             ) { selection.toggleAll(songs) }
-                            .padding(end = 12.dp),
+                            .padding(end = 8.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
@@ -217,8 +229,10 @@ internal fun SongBatchActionsBar(
     var savingFavorites by remember { mutableStateOf(false) }
     AnimatedVisibility(
         visible = selection.active,
-        enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
-        exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 },
+        enter = if (MeloraAppearance.isEInk) EnterTransition.None
+            else fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
+        exit = if (MeloraAppearance.isEInk) ExitTransition.None
+            else fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 },
     ) {
         val selected = selection.selectedSongs(songs)
         val enabled = selected.isNotEmpty() && !savingFavorites

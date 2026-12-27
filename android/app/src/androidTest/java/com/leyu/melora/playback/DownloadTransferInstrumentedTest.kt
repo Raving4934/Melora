@@ -569,6 +569,63 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun upgradePreviewThenSameQualityRestoresTheCompletedRecord() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        // 用同一脚本的两个档位确定顺序。真实下载先收到 320k 试听，再回退到 128k 正版。
+        LoopbackAudioServer(mapOf(
+            "/128k" to HttpResponse(200, asset("audio/scheduling-12s.mp3")),
+            "/320k" to HttpResponse(200, asset("audio/fixture-320.mp3"), supportsProbe = false),
+        )).use { server ->
+            val source = scriptStore.import("upgrade rollback fixture", """
+                lx.send('inited', {sources: {kw: {
+                    actions: ['musicUrl'], qualitys: ['320k', '128k']
+                }}});
+                lx.on('request', ({info}) => ({
+                    url: 'http://127.0.0.1:${server.port}/' + info.type, type: info.type
+                }));
+            """.trimIndent())
+            scriptStore.setEnabled(source.id, true)
+            LxScriptPool.reload(context)
+            val song = song("transfer-upgrade-rollback", interval = "00:12")
+            MeloraSettings.downloadQuality.value = "128k"
+            val _ = download(song).getOrThrow()
+            val before = requireNotNull(DownloadCenter.saved(song.uid))
+            val uri = Uri.parse(requireNotNull(before.savedUri))
+            val local = requireNotNull(LocalMediaStore.findByUri(uri.toString()))
+            fun bytes() = requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
+            val original = bytes()
+            assertEquals(DownloadCenter.Status.Done, before.status)
+            assertEquals("128k", before.audioSpec?.verifiedQuality)
+            // 让降档的 128k 也走真实 HTTP，避免上一次完整缓存掩盖本次换源。
+            AudioCacheStore.clearAll(context)
+            SourceResolver.clearCache()
+            MeloraSettings.downloadQuality.value = "320k"
+            val started = AtomicInteger()
+            val observer = launch(Dispatchers.Unconfined) {
+                DownloadCenter.records.collect { records ->
+                    if (records.any { it.id == song.uid && it.status == DownloadCenter.Status.Downloading }) {
+                        started.incrementAndGet()
+                    }
+                }
+            }
+            try {
+                val message = withTimeout(30_000) { Downloader.upgrade(context, song, local).await() }.getOrThrow()
+                assertTrue(message, message.contains("暂无更优"))
+                assertTrue("必须先真实进入升级传输", started.get() > 0)
+                assertEquals(1, server.count("/320k"))
+                assertEquals(2, server.count("/128k"))
+                assertEquals(1, listFiles().size)
+                assertTrue("原音频内容被改动", original.contentEquals(bytes()))
+                assertTemporaryFilesClean()
+                val after = requireNotNull(DownloadCenter.saved(song.uid))
+                assertEquals("没有更优版本时必须退出下载中并恢复旧成品", before.status, after.status)
+                assertTrue("不应改变旧成品状态或规格", after.sameDownloadStateAs(before))
+            } finally {
+                observer.cancel()
+            }
+        }
+    }
+
     @Test fun upgradeRetryDoesNotResetThePreviouslyCompletedRecordDuringProbe() = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         LoopbackAudioServer(mapOf(

@@ -112,10 +112,15 @@ class PlayerArtworkHandoffTest {
         fun shadowDepthAt(progress: Float): Float {
             compose.runOnIdle { sheetProgress.floatValue = progress }
             val dock = compose.onNodeWithTag("dock").captureToImage()
-            // 仅采样封面下方，排除黑胶盘面自带的径向柔光。
-            val y = (dock.height * 64f / 74f).toInt() + 1
+            // 按实际 padding 的取整确定封面下沿，暗色下单个像素的半影可能量化为零。
+            val top = dock.height - with(compose.density) { 10.dp.roundToPx() }
+            val xs = dock.width / 3 until dock.width * 2 / 3
+            val ys = top until top + with(compose.density) { 4.dp.roundToPx() }
             val pixels = dock.toPixelMap()
-            return pixels[0, 0].red - pixels[dock.width / 2, y].red
+            val backgroundRed = pixels[0, 0].red
+            var depth = 0f
+            for (y in ys) for (x in xs) depth += backgroundRed - pixels[x, y].red
+            return depth / (xs.count() * ys.count())
         }
         val originalEInk = MeloraAppearance.isEInk
         try {

@@ -157,6 +157,26 @@ class OnlineContentBoundaryTest {
         assertFalse(repeated.hasMore)
     }
 
+    @Test fun explicitlyAdvancingFilteredPagesKeepTheNextCatalogPageReachable() {
+        val start = PlaylistPage(listOf(playlist(1)), 3, 1, hasMore = true)
+        val first = start.toCatalogSnapshot(1, null)
+        val blank = start.copy(page = 2, list = emptyList(), rawCount = 1)
+        val second = blank.toCatalogSnapshot(2, first)
+        assertTrue(second.hasMore)
+        assertEquals(2, second.page)
+        assertEquals(first.list, second.list)
+        val last = start.copy(page = 3, list = listOf(playlist(3)), hasMore = false)
+        val end = last.toCatalogSnapshot(3, second)
+        assertEquals(listOf("list-1", "list-3"), end.list.map { it.id })
+        assertFalse(end.hasMore)
+        assertTrue(blank.copy(page = 1).toCatalogSnapshot(1, null).hasMore)
+        assertFalse(blank.copy(page = 1).toCatalogSnapshot(2, first).hasMore)
+        assertFalse(blank.copy(rawCount = 0).toCatalogSnapshot(2, first).hasMore)
+        assertFalse(blank.copy(hasMore = null).toCatalogSnapshot(2, first).hasMore)
+        assertFalse(blank.copy(hasMore = false).toCatalogSnapshot(2, first).hasMore)
+        assertFalse(start.copy(page = 2).toCatalogSnapshot(2, first).hasMore)
+    }
+
     @Test fun catalogUsesProviderPageBoundariesAndTheRawItemCount() {
         val cards = List(12) { playlist(it) }
         val first = PlaylistPage(cards, total = 45, page = 1, pageSize = 36, rawCount = 36)

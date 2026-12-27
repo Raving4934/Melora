@@ -35,7 +35,7 @@ internal suspend fun searchBookChapters(
         BookCatalogPaging.pageCount(data.total)?.let { totalPages = it }
     }
     fun publish(complete: Boolean = false) = onUpdate(BookChapterSearchProgress(
-        matches = matchedPages.values.flatten().distinctBy { it.song.uid },
+        matches = matchedPages.values.flatten().distinctBy { it.song.audioUid },
         scannedPages = matchedPages.size,
         totalPages = totalPages,
         complete = complete,
@@ -87,7 +87,7 @@ private suspend fun scanBookChapterPages(
 ): KwBookApi.BookChapters? {
     val seen = hashSetOf<String>()
     var page = 1
-    fun containsNewChapter(data: KwBookApi.BookChapters) = data.items.any { it.uid !in seen }
+    fun containsNewChapter(data: KwBookApi.BookChapters) = data.items.any { it.audioUid !in seen }
     fun validate(data: KwBookApi.BookChapters) {
         check(data.items.isNotEmpty()) { "目录读取不完整，请重试" }
         check(containsNewChapter(data)) { "目录返回了重复内容，请重试" }
@@ -105,7 +105,7 @@ private suspend fun scanBookChapterPages(
         }
         currentCoroutineContext().ensureActive()
         validate(data)
-        data.items.forEach { seen.add(it.uid) }
+        data.items.forEach { seen.add(it.audioUid) }
         val accepted = data.takeIf { it.page == page } ?: data.copy(page = page)
         pages?.set(page, accepted)
         if (stopAt(accepted)) return accepted

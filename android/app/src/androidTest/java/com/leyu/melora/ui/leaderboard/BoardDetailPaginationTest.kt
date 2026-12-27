@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -20,11 +21,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.sdk.BoardItem
@@ -201,11 +202,19 @@ class BoardDetailPaginationTest {
                     total = 12, page = 1, allPage = 1,
                 )
             }
-            compose.awaitStable(compose.onNodeWithText("歌曲 1"))
+            val row = compose.awaitStable(compose.onNodeWithText("歌曲 1"))
             compose.runOnIdle { assertEquals(emptyList<Int>(), requests.toList()) }
-
-            compose.onNode(hasScrollToIndexAction()).performTouchInput {
-                swipeDown(startY = height * 0.25f, endY = height * 0.9f)
+            val list = compose.onNode(hasScrollToIndexAction())
+            val start = row.center.y - compose.awaitStable(list).top
+            list.performTouchInput {
+                down(Offset(center.x, start))
+                repeat(13) { moveBy(Offset(0f, height * 0.05f), 20L) }
+            }
+            try {
+                compose.onNodeWithContentDescription(testContext.getString(R.string.refresh_release)).assertExists()
+                compose.runOnIdle { assertTrue(requests.isEmpty()) }
+            } finally {
+                list.performTouchInput { advanceEventTime(160L); up() }
             }
             compose.awaitStable(compose.onNodeWithText("刷新歌曲 1"))
             assertEquals(listOf(1), requests.toList())

@@ -230,9 +230,12 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 contextField.set(LocalMediaStore, null)
                 LocalMediaStore.replaceAll(listOf(local))
                 DownloadCenter.init(context.filesDir)
-                assertTrue(DownloadCenter.restoreRecord(uid, DownloadCenter.Record(
-                    uid, song.name, song, DownloadCenter.Status.Done, 100, "", "missing-$uid.wav", 1L,
-                )))
+                // 旧版下载只记文件名。按正常任务流程建立成品，回滚接口不能创建已删除的记录。
+                assertTrue(DownloadCenter.start(song, "下载", id = uid))
+                assertTrue(DownloadCenter.done(uid, "已下载", fileName = "missing-$uid.wav"))
+                val legacy = requireNotNull(DownloadCenter.saved(uid))
+                assertEquals(DownloadCenter.Status.Done, legacy.status)
+                assertNull(legacy.savedUri)
                 main {
                     MeloraSettings.autoSwitchSource.value = false
                     controller.prepare()

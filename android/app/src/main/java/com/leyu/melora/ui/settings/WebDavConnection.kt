@@ -60,6 +60,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.leyu.melora.playback.WebDavBackup
 import com.leyu.melora.playback.WebDavConfig
 import com.leyu.melora.playback.WebDavException
@@ -102,6 +104,18 @@ internal fun rememberWebDavAccess(): suspend (WebDavConfig) -> Unit {
     }
 }
 
+// 编辑窗口可能随横竖屏或单栏/双栏切换重建。凭据只存在内存中，不进入保存状态。
+private class ConnectionEditorModel : ViewModel() {
+    var draft by mutableStateOf<ConnectionDraft?>(null)
+}
+
+private class ConnectionDraft(config: WebDavConfig?) {
+    val server = TextFieldState(config?.server.orEmpty())
+    val folder = TextFieldState(config?.folder ?: WebDavConfig.DEFAULT_FOLDER)
+    val account = TextFieldState(config?.account.orEmpty())
+    val password = TextFieldState(config?.password.orEmpty())
+}
+
 @Composable
 internal fun WebDavConnectionEntry(
     config: WebDavConfig?,
@@ -109,7 +123,7 @@ internal fun WebDavConnectionEntry(
     enabled: Boolean = true,
     onSaved: (WebDavConfig) -> Unit,
 ) {
-    var editing by remember { mutableStateOf(false) }
+    val editor = viewModel { ConnectionEditorModel() }
     SettingsEntryItem(
         icon = SettingsIcons.Cloud,
         title = "配置",
@@ -119,10 +133,10 @@ internal fun WebDavConnectionEntry(
             else -> "${config.server.toHttpUrl().host} / ${config.folder}"
         },
         enabled = ready && enabled,
-        onClick = { editing = true },
+        onClick = { editor.draft = ConnectionDraft(config) },
     )
-    if (editing) {
-        WebDavConnectionEditor(config, onDismiss = { editing = false }, onSaved = onSaved)
+    if (ready) editor.draft?.let { draft ->
+        WebDavConnectionEditor(config, draft, onDismiss = { editor.draft = null }, onSaved = onSaved)
     }
 }
 
@@ -134,6 +148,7 @@ private data class ConnectionFeedback(val draft: WebDavConfig, val text: String,
 @Composable
 private fun WebDavConnectionEditor(
     config: WebDavConfig?,
+    fields: ConnectionDraft,
     onDismiss: () -> Unit,
     onSaved: (WebDavConfig) -> Unit,
 ) {
@@ -141,11 +156,6 @@ private fun WebDavConnectionEditor(
     val scope = rememberCoroutineScope()
     val savedCallback by rememberUpdatedState(onSaved)
     val requestAccess = rememberWebDavAccess()
-    // 口令只保留在当前编辑窗口，避免写入 Activity 的恢复状态。
-    val server = remember { TextFieldState(config?.server.orEmpty()) }
-    val folder = remember { TextFieldState(config?.folder ?: WebDavConfig.DEFAULT_FOLDER) }
-    val account = remember { TextFieldState(config?.account.orEmpty()) }
-    val password = remember { TextFieldState(config?.password.orEmpty()) }
     var visiblePassword by remember { mutableStateOf(false) }
     var action by remember { mutableStateOf<ConnectionAction?>(null) }
     var savedConfig by remember { mutableStateOf(false) }
@@ -156,10 +166,10 @@ private fun WebDavConnectionEditor(
     val close = rememberSheetDismiss(sheet)
 
     fun currentDraft() = WebDavConfig(
-        server = server.text.toString(),
-        account = account.text.toString(),
-        password = password.text.toString(),
-        folder = folder.text.toString(),
+        server = fields.server.text.toString(),
+        account = fields.account.text.toString(),
+        password = fields.password.text.toString(),
+        folder = fields.folder.text.toString(),
     )
 
     val draft = currentDraft()
@@ -258,7 +268,7 @@ private fun WebDavConnectionEditor(
             ) {
                 SettingsCard(contentPadding = PaddingValues(0.dp)) {
                     ConnectionField(
-                        state = server,
+                        state = fields.server,
                         label = "服务器地址",
                         placeholder = "https://nas.example.com/dav/",
                         icon = DuotoneIcons.Link,
@@ -267,7 +277,7 @@ private fun WebDavConnectionEditor(
                     )
                     SettingsDivider(Modifier.padding(start = 48.dp))
                     ConnectionField(
-                        state = folder,
+                        state = fields.folder,
                         label = "子文件夹名称",
                         placeholder = WebDavConfig.DEFAULT_FOLDER,
                         icon = SettingsIcons.Folder,
@@ -276,7 +286,7 @@ private fun WebDavConnectionEditor(
                 }
                 SettingsCard(contentPadding = PaddingValues(0.dp)) {
                     ConnectionField(
-                        state = account,
+                        state = fields.account,
                         label = "账号",
                         placeholder = "服务器要求登录时填写",
                         icon = DuotoneIcons.Account,
@@ -284,7 +294,7 @@ private fun WebDavConnectionEditor(
                     )
                     SettingsDivider(Modifier.padding(start = 48.dp))
                     ConnectionField(
-                        state = password,
+                        state = fields.password,
                         label = "密码",
                         placeholder = "密码或应用专用密码",
                         icon = SettingsIcons.Lock,
@@ -292,7 +302,7 @@ private fun WebDavConnectionEditor(
                         passwordObfuscation = if (visiblePassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                         trailingContent = {
                             IconButton(
-                                enabled = !busy && password.text.isNotEmpty(),
+                                enabled = !busy && fields.password.text.isNotEmpty(),
                                 onClick = { visiblePassword = !visiblePassword },
                             ) {
                                 Icon(

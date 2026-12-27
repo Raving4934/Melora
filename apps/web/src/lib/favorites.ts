@@ -19,9 +19,15 @@ export async function saveFavorites(
   const path = `/library/favorites/${kind}`
   const filter = { queryKey: [path], exact: true }
   const cache = queryClient.getQueryCache()
-  const owner = cache.find(filter)
+  let owner = cache.find(filter)
   const signal = currentDataSignal()
-  const isCurrent = () => !signal.aborted && cache.find(filter) === owner
+  const isCurrent = () => {
+    if (signal.aborted) return false
+    // 列表可能在批量写入期间首次打开。认领第一次出现的查询，之后仍拒绝被替换的缓存。
+    const current = cache.find(filter)
+    owner ??= current
+    return current === owner
+  }
   const { collectionId, trackIds } = usePlayer.getState()
   const saved: (Track | Collection)[] = []
   let failure: unknown

@@ -103,6 +103,7 @@ function expectSettled(shell: HTMLDivElement) {
 
 afterEach(() => {
   cleanup()
+  document.documentElement.removeAttribute('data-pointer-input')
   vi.unstubAllGlobals()
 })
 
@@ -343,6 +344,7 @@ it('松手速度控制同一段距离的弹簧曲线，历史提交不重启动�
 
 it.each([-3, 3])('展开动画中首次点按导航，横移 %i 像素仍触发一次点击', (dx) => {
   const { track, shell, measure, onChange, onTap, setOpen } = mount()
+  document.documentElement.setAttribute('data-pointer-input', '')
   recordAnimation(track)
   setOpen(true)
   measure.mockReturnValue(new DOMRect(12 + 195, 0, 390, 700))
@@ -356,7 +358,24 @@ it.each([-3, 3])('展开动画中首次点按导航，横移 %i 像素仍触发�
   expectSettled(shell)
 })
 
+it('键盘打开时直接聚焦，键盘关闭时停止未完成的指针动画', () => {
+  const { track, shell, setOpen } = mount()
+  const { animate, cancel } = recordAnimation(track)
+  setOpen(true)
+  expect(animate).not.toHaveBeenCalled()
+  document.documentElement.setAttribute('data-pointer-input', '')
+  setOpen(false)
+  expect(animate).toHaveBeenCalledOnce()
+  document.documentElement.removeAttribute('data-pointer-input')
+  setOpen(true)
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(animate).toHaveBeenCalledOnce()
+  expect(shell).not.toHaveAttribute('data-settling')
+  expectSettled(shell)
+})
+
 it('动画中按下停在屏幕当前位置，反向拖动后从该位置收起', () => {
+  document.documentElement.setAttribute('data-pointer-input', '')
   const { track, shell, measure, onChange, setOpen } = mount()
   const { animate, cancel } = recordAnimation(track)
   setOpen(true)
@@ -382,6 +401,7 @@ it('动画中按下停在屏幕当前位置，反向拖动后从该位置收起'
 })
 
 it('切换为宽屏时移除吸附动画', () => {
+  document.documentElement.setAttribute('data-pointer-input', '')
   const { shell, track, setOpen, enable } = mount()
   const { cancel } = recordAnimation(track)
   setOpen(true)

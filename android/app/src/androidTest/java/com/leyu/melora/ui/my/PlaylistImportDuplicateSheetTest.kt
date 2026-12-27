@@ -109,6 +109,7 @@ class PlaylistImportDuplicateSheetTest {
         compose.awaitStable(importControl("playlist-import-link"))
         importControl("playlist-import-link").performTextInput(alias.value)
         compose.awaitIme(importControl("playlist-import-link"))
+        compose.awaitStable("playlist-import-sheet")
         compose.awaitStable(importControl("playlist-import-submit"))
         importControl("playlist-import-submit").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("playlist-import-name").fetchSemanticsNodes().isNotEmpty() }

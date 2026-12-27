@@ -216,14 +216,19 @@ export function pausePlayOutcomeDelivery() {
   activeDelivery?.controller.abort()
   activeDelivery = null
   let released = false
-  return (discard = false) => {
+  return (discard = false, keep?: ReadonlySet<string>) => {
     if (released) return
     released = true
     if (deliveryPause !== pause) return
-    if (discard && !owner.aborted && generation) writeQueue(generation, [])
+    if (discard && !owner.aborted && generation)
+      writeQueue(
+        generation,
+        readQueue(generation).filter((item) => keep?.has(item.eventId)),
+      )
     if (--pause.depth === 0) {
       deliveryPause = undefined
-      void flushPendingPlayOutcomes()
+      // 正在等待首条历史的记录由它的回执绑定代际后再投递。
+      if (!keep?.size) void flushPendingPlayOutcomes()
     }
   }
 }

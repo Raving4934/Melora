@@ -3,6 +3,8 @@ package com.leyu.melora.playback.sdk
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.AudioQualityTier
 import com.leyu.melora.playback.compressedAudioBadge
+import com.leyu.melora.playback.canonicalBookId
+import java.net.URLEncoder
 import java.util.Calendar
 import java.util.Locale
 import java.util.RandomAccess
@@ -10,8 +12,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
-// 歌曲和章节可能共用平台编号。下载与音源文件身份按类型隔离，目录 UID 保持不变。
-internal fun audioUid(uid: String, chapter: Boolean) = if (chapter) "book:$uid" else uid
+private val kuwoNumber = Regex("[1-9][0-9]{0,18}")
+
+internal fun kuwoChapterNumber(mid: String): String? = mid.removePrefix("MUSIC_").takeIf(kuwoNumber::matches)
+
+/** 只在已知父书的章节间识别酷我备份别名。目录与音源参数始终保留原值。 */
+internal fun chapterMid(source: String, mid: String): String =
+    if (source == "kw") kuwoChapterNumber(mid) ?: mid else mid
+
+private fun audioComponent(text: String): String = URLEncoder.encode(text, Charsets.UTF_8.name())
 
 /** 在线歌曲：包装 musicSdk 归一化后的 old-format JSON（与音源脚本互通）。 */
 data class OnlineSong(val raw: JSONObject) {
@@ -26,7 +35,12 @@ data class OnlineSong(val raw: JSONObject) {
     val img: String? get() = raw.optString("img").takeIf { it.isNotBlank() && it != "null" }
     val isBookChapter: Boolean get() = raw.optBoolean("isBookChapter")
     val uid: String get() = "${source}_$songmid"
-    internal val audioUid: String get() = audioUid(uid, isBookChapter)
+    internal val audioUid: String
+        get() {
+            if (!isBookChapter) return uid
+            val album = canonicalBookId(source, albumId) ?: return "book:$uid"
+            return "book:${audioComponent(source)}:${audioComponent(album)}:${audioComponent(chapterMid(source, songmid))}"
+        }
 
     val qualitys: List<String>
         get() {
@@ -149,7 +163,7 @@ private class IndexedSongs(
 
     fun append(next: IndexedSongs): IndexedSongs {
         val additions = next.mapNotNull { song ->
-            val uid = song.uid
+            val uid = song.audioUid
             val position = sortedUids.binarySearch(uid)
             if (position < 0) Insertion(song, uid, -position - 1) else null
         }
@@ -176,7 +190,7 @@ private class IndexedSongs(
         fun from(entries: List<OnlineSong>): IndexedSongs {
             if (entries is IndexedSongs) return entries
             val unique = LinkedHashMap<String, OnlineSong>()
-            entries.forEach { unique.putIfAbsent(it.uid, it) }
+            entries.forEach { unique.putIfAbsent(it.audioUid, it) }
             val uids = unique.keys.toTypedArray().apply { sort() }
             return IndexedSongs(unique.values.toList(), uids)
         }

@@ -503,6 +503,7 @@ internal fun FullPlayerControls(
     queueOpen: Boolean,
     compact: Boolean,
     shared: Boolean,
+    compactLandscape: Boolean,
     gap: Dp,
 ) {
     val skipBurstGate = remember { PlayerSkipBurstGate() }
@@ -554,25 +555,46 @@ internal fun FullPlayerControls(
     }
 
     if (shared) {
-        Row(Modifier.fillMaxWidth().testTag("player-compact-shared-transport"), verticalAlignment = Alignment.CenterVertically) {
-            val slot = Modifier.weight(1f).height(48.dp)
-            PlaybackOptions(slot)
-            Primary(slot, slot)
-            QueueAndMore(slot)
+        Layout(
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("player-compact-shared-transport"),
+            content = {
+                PlaybackOptions(Modifier)
+                Primary(Modifier, Modifier)
+                QueueAndMore(Modifier)
+            },
+        ) { buttons, constraints ->
+            // 按边界取整，避免等权分配把所有余数像素堆到主键同一侧。
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            fun edge(index: Int) = (width.toFloat() * index / buttons.size).roundToInt()
+            val slots = buttons.mapIndexed { index, button ->
+                button.measure(Constraints.fixed(edge(index + 1) - edge(index), height))
+            }
+            layout(width, height) {
+                slots.forEachIndexed { index, slot -> slot.placeRelative(edge(index), 0) }
+            }
         }
     } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
             Primary(Modifier, Modifier.size(if (compact) 52.dp else 68.dp))
         }
         Spacer(Modifier.height(gap))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val button = if (compact) Modifier.size(40.dp) else Modifier
+        val actions = Modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding)
+        @Composable fun Secondary(cell: Modifier) {
+            val button = if (compact) cell.size(40.dp) else cell
             PlaybackOptions(button)
             QueueAndMore(button)
+        }
+        if (compactLandscape) {
+            // 横屏左栏可滚动，极窄时保留按钮触控宽度。
+            FlowRow(actions, horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Secondary(Modifier)
+            }
+        } else {
+            // 单栏的控制区固定在底部，窄窗等分五格，常规宽度保留原尺寸。
+            Row(actions, horizontalArrangement = Arrangement.SpaceBetween) {
+                Secondary(Modifier.weight(1f, fill = false))
+            }
         }
     }
 }

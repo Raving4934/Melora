@@ -25,7 +25,7 @@ internal data class BookAlbumRef(val source: String, val id: String) {
 
 internal fun bookAlbumRef(source: String, albumId: String): BookAlbumRef? {
     if (source != "kw" && source != "tx") return null
-    val id = canonicalBookId(source, albumId)?.takeUnless { it.equals("null", ignoreCase = true) } ?: return null
+    val id = canonicalBookId(source, albumId) ?: return null
     return BookAlbumRef(source, id)
 }
 
@@ -56,14 +56,14 @@ internal suspend fun followingBookChapters(
             check(result.page == fetchPage && result.items.all { it.bookAlbumRef() == album }) {
                 "章节目录不匹配，请重试"
             }
-            check(located || knownPage <= 0 || result.items.any { it.uid == tail.uid }) {
+            check(located || knownPage <= 0 || result.items.any { it.audioUid == tail.audioUid }) {
                 "未找到当前章节，请重新打开目录选择章节"
             }
-            check(result.items.last().uid !in visited) { "章节目录重复，请重新打开目录后重试" }
+            check(result.items.last().audioUid !in visited) { "章节目录重复，请重新打开目录后重试" }
         }
         val result = load(album, fetchPage, refreshTail && fetchPage == knownPage, validate).also(validate)
-        visited.add(result.items.last().uid)
-        val index = if (located) -1 else result.items.indexOfFirst { it.uid == tail.uid }
+        visited.add(result.items.last().audioUid)
+        val index = if (located) -1 else result.items.indexOfFirst { it.audioUid == tail.audioUid }
         if (located || index >= 0) {
             val following = result.items.drop(index + 1)
             if (following.isNotEmpty()) return following

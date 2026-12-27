@@ -31,10 +31,11 @@ import org.junit.Test
 class PlayerSheetMotionTest {
     @Test
     fun portraitPreviewLeavesRoomForTheArtworkInLetterboxedWindows() {
-        assertEquals(132.dp, portraitMiniLyricsHeight(360.dp, 132.dp))
-        assertEquals(104.dp, portraitMiniLyricsHeight(200.dp, 132.dp))
-        assertEquals(40f, portraitMiniLyricsHeight(116.dp, 132.dp).value, 0.01f)
-        assertEquals(0.dp, portraitMiniLyricsHeight(12.dp, 132.dp))
+        assertEquals(132.dp, portraitMiniLyricsHeight(360.dp, 24.dp))
+        assertEquals(78.dp, portraitMiniLyricsHeight(200.dp, 24.dp))
+        assertEquals(24.dp, portraitMiniLyricsHeight(116.dp, 24.dp))
+        assertEquals(42.dp, portraitMiniLyricsHeight(56.dp, 42.dp))
+        assertEquals(0.dp, portraitMiniLyricsHeight(12.dp, 24.dp))
     }
 
     @Test

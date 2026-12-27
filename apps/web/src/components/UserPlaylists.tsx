@@ -30,7 +30,18 @@ export function usePlaylistNavigation() {
 }
 
 export function cacheUserPlaylist(playlist: UserPlaylist) {
-  queryClient.setQueryData([userPlaylistPath(playlist.id)], playlist)
+  const key = [userPlaylistPath(playlist.id)]
+  const detail = queryClient.getQueryData<UserPlaylist>(key)
+  const listed = queryClient
+    .getQueryData<UserPlaylist[]>([userPlaylistsPath])
+    ?.find((p) => p.id === playlist.id)
+  // 服务端统一返回 UTC 纳秒时间。排序和添加的回执可能乱序，不能用毫秒精度比较。
+  if (detail && detail.updatedAt > playlist.updatedAt) return
+  if (listed && listed.updatedAt > playlist.updatedAt) {
+    void queryClient.invalidateQueries({ queryKey: key, exact: true })
+    return
+  }
+  queryClient.setQueryData(key, playlist)
   const {
     tracks: _tracks,
     lastSyncedIDs: _synced,
@@ -44,7 +55,7 @@ export function cacheUserPlaylist(playlist: UserPlaylist) {
       ? current.map((item) => (item.id === playlist.id ? summary : item))
       : [summary, ...current]
   })
-  void invalidate(userPlaylistsPath)
+  void queryClient.invalidateQueries({ queryKey: [userPlaylistsPath], exact: true })
   void invalidate('/library/summary')
 }
 

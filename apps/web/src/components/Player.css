@@ -2182,7 +2182,7 @@ body:has(.now-playing-page.player-immersive) {
   color: #e96078;
 }
 @media (max-height: 510px) {
-  .player-immersive[data-wide='false'][data-immersed='false'] {
+  .player-immersive[data-wide='false'][data-immersed='false']:not([data-queue='true']) {
     grid-template-rows: auto minmax(132px, 1fr) auto auto;
   }
   .player-immersive[data-wide='false'][data-immersed='false'] .player-art-panel {

@@ -154,7 +154,7 @@ internal fun ContinuousPlayerSheet(
     val lyricLines = currentLyric?.lines.orEmpty()
     val displayLyricLines = remember(track, lyricLines) { fullPlayerLyricsOrFallback(track, lyricLines) }
     val timeline = remember(displayLyricLines) { LyricTimeline(displayLyricLines) }
-    val swipeOffset = remember(track.uid) { mutableFloatStateOf(0f) }
+    val swipeOffset = remember(track.audioUid) { mutableFloatStateOf(0f) }
     val currentPrevious by rememberUpdatedState(onPrevious)
     val currentNext by rememberUpdatedState(onNext)
     val verticalPagerState = rememberPagerState(pageCount = { 2 })
@@ -285,14 +285,14 @@ internal fun ContinuousPlayerSheet(
         val vinylMotionEnabled = playerCoverStyle == PlayerCoverStyle.Vinyl && playerMotionEnabled &&
             !collapsed && artworkVisible
         val recordChange = if (playerCoverStyle == PlayerCoverStyle.Vinyl) {
-            rememberVinylRecordChange(track.uid, track.artwork, enabled = vinylMotionEnabled)
+            rememberVinylRecordChange(track.audioUid, track.artwork, enabled = vinylMotionEnabled)
         } else null
         val baseIsLight = miniColors.surface.luminance() > 0.5f
         val backdropAlpha = remember(progress) {
             { playerMotionPhase(progress(), PlayerMiniFadeEnd, PlayerContentFadeStart) }
         }
         val playerArtwork = rememberPlayerArtwork(
-            track.artwork, track.uid, playerArtworkRequestSidePx(maxWidth, maxHeight, density),
+            track.artwork, track.audioUid, playerArtworkRequestSidePx(maxWidth, maxHeight, density),
             retryOnError = expanded && (pageVisual.canShareArtwork || immersive) && (twoPanes || verticalPagerState.currentPage == 0),
             motionEnabled = playerMotionEnabled,
             darkness = {
@@ -432,8 +432,8 @@ internal fun ContinuousPlayerSheet(
         val swipeThresholdPx = with(density) { 56.dp.toPx() }
         // 临时操作提示与播放无关，只有播放器自身的状态可以替换歌词。
         val loading = state.resolving || state.buffering
-        var showLoading by remember(track.uid, loading) { mutableStateOf(false) }
-        if (loading) LaunchedEffect(track.uid) {
+        var showLoading by remember(track.audioUid, loading) { mutableStateOf(false) }
+        if (loading) LaunchedEffect(track.audioUid) {
             kotlinx.coroutines.delay(MiniLyricStatusDelayMs)
             showLoading = true
         }
@@ -486,7 +486,7 @@ internal fun ContinuousPlayerSheet(
                     }
                     .nestedScroll(nestedScroll)
                     .anchoredDraggable(sheetState, Orientation.Vertical, enabled = canDrag, flingBehavior = fling)
-                    .then(protection?.modifier ?: Modifier)
+                    .playerScreenProtection(protection)
                     .drawBehind {
                         // 折叠时封面越过底栏上沿。展开时底色先铺满，再由全屏背景接管。
                         val collapsedFraction = if (bottomMode) 1f - playerMotionPhase(progress(), 0f, 0.04f) else 0f
@@ -596,7 +596,7 @@ internal fun ContinuousPlayerSheet(
                         ) {
                             expandPlayer()
                         }
-                        .pointerInput(track.uid, showMini, maxSwipePx, swipeThresholdPx) {
+                        .pointerInput(track.audioUid, showMini, maxSwipePx, swipeThresholdPx) {
                             if (!showMini) return@pointerInput
                             coroutineScope {
                                 var resetJob: Job? = null
@@ -677,7 +677,7 @@ internal fun ContinuousPlayerSheet(
                     }
                     // 宽窄布局复用同一次切歌过渡，窗口调整不应让当前歌词重新淡入。
                     val opacity = rememberMiniLyricOpacity(
-                        track.uid, lyricLines.isEmpty() && state.playbackFailure == null,
+                        track.audioUid, lyricLines.isEmpty() && state.playbackFailure == null,
                         showMini && playerMotionEnabled && state.playbackFailure == null,
                     )
                     val miniSubtitle: @Composable (Modifier) -> Unit = { subtitleModifier ->
@@ -821,7 +821,7 @@ internal fun ContinuousPlayerSheet(
                                         onToggle = { PlaybackController.toggle() },
                                     )
                                     PlayerSeekBar(
-                                        trackUid = track.uid,
+                                        trackUid = track.audioUid,
                                         position = sampledPosition,
                                         durationMs = state.durationMs,
                                         onSeek = onSeek,
@@ -841,8 +841,8 @@ internal fun ContinuousPlayerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
-                                    val favoriteSong = remember(track.uid, track.raw) { track.raw?.let(OnlineSong::from) }
-                                    val isFavorite = favoriteSong != null && favoriteSong.uid in favoriteUids
+                                    val favoriteSong = remember(track.audioUid, track.raw) { track.raw?.let(OnlineSong::from) }
+                                    val isFavorite = favoriteSong != null && favoriteSong.audioUid in favoriteUids
                                     if (favoriteSong != null) {
                                         IconButton(
                                             enabled = showMini,
