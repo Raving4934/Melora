@@ -32,7 +32,7 @@ object LyricParser {
         val offset = findOffset(raw)
         val ordinary = parseDocument(raw, offset)
         val wordOffset = if (offsetTag.containsMatchIn(wordByWord)) findOffset(wordByWord) else offset
-        val timed = parseDocument(wordByWord, wordOffset).filter { it.words.isNotEmpty() }
+        val timed = parseDocument(wordByWord, wordOffset)
         // 只为同一句补全时间轴；逐字轨缺行/损坏/与正文不符，不能覆盖已有歌词。
         val primary = enrich(ordinary, timed)
         val sidecarOffset = if (ordinary.isEmpty()) wordOffset else offset
@@ -41,18 +41,52 @@ object LyricParser {
         return attachSidecars(primary, translations, romanizations)
     }
 
-    /** 自动补词只使用同时间、同正文且唯一匹配的行；不会替换本地正文或已有逐字时间轴。 */
+    /** 正文和已有词轨不动。精确命中优先，只有多句证明同一偏移才允许平移时间轴。 */
     internal fun enrich(ordinary: List<LyricLine>, candidates: List<LyricLine>): List<LyricLine> {
         val timed = candidates.filter { it.words.isNotEmpty() }
         if (timed.isEmpty()) return ordinary
         if (ordinary.isEmpty()) return timed
         val byLine = timed.groupBy { it.startMs to it.text }
-        return ordinary.map { line ->
-            val match = byLine[line.startMs to line.text]?.singleOrNull()
-            if (line.words.isEmpty() && match != null) line.copy(
-                words = match.words, endMs = match.endMs,
-            ) else line
+        val shift by lazy(LazyThreadSafetyMode.NONE) { commonShift(ordinary, timed) }
+        var nextLead = Long.MAX_VALUE
+        val result = ordinary.toMutableList()
+        for (i in ordinary.indices.reversed()) {
+            val line = ordinary[i]
+            val limit = minOf(line.endMs ?: Long.MAX_VALUE, nextLead)
+            if (!line.isBackground && line.text.isNotBlank()) nextLead = line.startMs
+            if (line.words.isNotEmpty() || line.text.isBlank()) continue
+            val exact = byLine[line.startMs to line.text]
+            val matches = exact ?: if (shift != 0L) byLine[line.startMs - shift to line.text] else null
+            val match = matches?.singleOrNull() ?: continue
+            if (line.isBackground != match.isBackground) continue
+            val offset = line.startMs - match.startMs
+            val words = if (offset == 0L) match.words else match.words.map {
+                it.copy(startMs = it.startMs + offset, endMs = it.endMs + offset)
+            }
+            val end = match.endMs?.plus(offset)
+            if (offset != 0L && (end != null && end > limit ||
+                    words.any { it.startMs < line.startMs || it.endMs < it.startMs || it.endMs > limit })) continue
+            result[i] = line.copy(words = words, endMs = line.endMs ?: end)
         }
+        return result
+    }
+
+    // 重复副歌及和声不能作为证据。任意一处不一致都退回精确匹配。
+    private fun commonShift(local: List<LyricLine>, timed: List<LyricLine>): Long {
+        val byText = timed.groupBy { it.text }
+        val counts = local.groupingBy { it.text }.eachCount()
+        var shift = 0L
+        var anchors = 0
+        for (line in local) {
+            if (counts[line.text] != 1 || !line.isLyricText()) continue
+            val other = byText[line.text]?.singleOrNull() ?: continue
+            if (other.isBackground) continue
+            val delta = line.startMs - other.startMs
+            if (delta == 0L || delta !in -250L..250L || (anchors > 0 && delta != shift)) return 0L
+            shift = delta
+            anchors++
+        }
+        return if (anchors >= 3) shift else 0L
     }
 
     private fun parseDocument(raw: String, offset: Long): List<LyricLine> {

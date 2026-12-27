@@ -217,6 +217,30 @@ class LyricParserTest {
             LyricParser.parse(raw, "[00:01.000]Hello", "[00:01.000]Ni hao", wordByWord = it)) }
     }
 
+    @Test fun coherentOffsetShiftsOnlyMissingTimingsAndPreservesLocalBoundaries() {
+        val plain = List(4) { i -> LyricLine(1000L + i * 2000, "第${i}行", translation = "翻译", endMs = 2680L + i * 2000) }
+        fun timed(delta: Long) = plain.map {
+            val t = it.startMs + delta
+            LyricLine(t, it.text, endMs = t + 1000, words = listOf(LyricWord(it.text, t + 40, t + 1000)))
+        }
+        val local = plain.toMutableList().apply { this[0] = timed(0)[0] }
+        for (diff in listOf(-250L, -10L, 10L, 250L)) {
+            val result = LyricParser.enrich(local, timed(diff))
+            assertEquals(local[0], result[0])
+            assertEquals(timed(0).map { it.words }, result.map { it.words })
+            assertEquals(plain.drop(1), result.drop(1).map { it.copy(words = emptyList()) })
+            assertEquals(result, LyricParser.enrich(result, timed(diff)))
+        }
+        val shifted = timed(20)
+        assertEquals(plain, LyricParser.enrich(plain, shifted.take(2)))
+        assertEquals(plain, LyricParser.enrich(plain, timed(251)))
+        assertEquals(plain, LyricParser.enrich(plain, shifted.take(3) + timed(21).last()))
+        assertEquals(plain, LyricParser.enrich(plain, shifted.map { it.copy(isBackground = true) }))
+        assertEquals(plain, LyricParser.enrich(plain, shifted + shifted))
+        val tooLong = shifted[0].copy(words = listOf(LyricWord(plain[0].text, 1020, 3200)))
+        assertEquals(plain[0], LyricParser.enrich(plain, listOf(tooLong) + shifted.drop(1))[0])
+    }
+
     @Test fun partialWordTrackOnlyEnrichesValidMatchingRows() {
         val lines = LyricParser.parse("[00:01.000]你好\n[00:03.000]晚安",
             wordByWord = "[00:01.000]<0,500>你<500,500>好\n[00:03.000]<0,-1>晚<500,500>安")

@@ -22,14 +22,6 @@ internal fun Flow<PlayerLyric?>.forPlayback(
     }.flowOn(Dispatchers.Default)
 }
 
-private val credit = Regex(
-    """^[【\[(（]?\s*(?:纯音乐|此歌曲为纯音乐|暂无歌词|版权|未经|本歌曲|instrumental\b|[©℗]""" +
-        """|(?:作[词詞曲]|[词詞曲]|[编編]曲|演唱|原唱|歌手|歌名|制作人?|混音|录音|母带|和声|监制|配唱|吉他|贝斯|钢琴|鼓""" +
-        """|(?:联合)?出品(?:人|厂牌|方|公司)?|发行(?:人|方|公司)?|词曲|统筹|策划|发行统筹)(?:\s*[:：/／]|\s+)""" +
-        """|(?:lyrics?|music|written|produced|arranged|composed|producer|composer|OP|SP)(?:\s+by\b|\s*[:：]))""",
-    RegexOption.IGNORE_CASE,
-)
-
 private data class Beat(val text: String, val weight: Double, val pause: Double)
 
 /** 记录切点而不重拼正文，标点和空格随前一个字保留，英文缩写按一个词处理。 */
@@ -80,11 +72,7 @@ internal fun PlayerLyric.withSimulatedWords(durationMs: Long): PlayerLyric {
         next = minOf(next, line.startMs)
     }
     val parts = lines.mapIndexed { i, line ->
-        val text = line.text
-        if (line.words.isNotEmpty() || spans[i] < 160L || text.length !in 1..512 ||
-            '\n' in text || credit.containsMatchIn(text.trimStart()) ||
-            (i == 0 && (text == "$title - $artist" || text == "$artist - $title"))
-        ) emptyList() else beats(text)
+        if (line.words.isEmpty() && spans[i] >= 160L && isTimedText(i)) beats(line.text) else emptyList()
     }
     val units = parts.map { row -> row.sumOf { it.weight + it.pause } }
     var changed = false

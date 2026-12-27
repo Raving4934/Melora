@@ -234,6 +234,14 @@ internal data class DesktopLyricPosition(
     }
 }
 
+private val credit = Regex(
+    """^[【\[(（]?\s*(?:纯音乐|此歌曲为纯音乐|暂无歌词|版权|未经|本歌曲|instrumental\b|[©℗]""" +
+        """|(?:作[词詞曲]|[词詞曲]|[编編]曲|演唱|原唱|歌手|歌名|制作人?|混音|录音|母带|和声|监制|配唱|吉他|贝斯|钢琴|鼓""" +
+        """|(?:联合)?出品(?:人|厂牌|方|公司)?|发行(?:人|方|公司)?|词曲|统筹|策划|发行统筹)(?:\s*[:：/／]|\s+)""" +
+        """|(?:lyrics?|music|written|produced|arranged|composed|producer|composer|OP|SP)(?:\s+by\b|\s*[:：]))""",
+    RegexOption.IGNORE_CASE,
+)
+
 /** 所有格式共用一份时序模型；words 为空意味着只有行级时间，不能假定逐词进度。 */
 data class LyricWord(val text: String, val startMs: Long, val endMs: Long)
 
@@ -252,6 +260,9 @@ data class LyricLine(
     internal val simulatedWords: List<LyricWord> = emptyList(),
 ) {
     internal val displayWords: List<LyricWord> get() = words.ifEmpty { simulatedWords }
+
+    internal fun isLyricText() = !isBackground && text.length in 1..512 && '\n' !in text &&
+        text.indices.any { Character.isLetterOrDigit(text.codePointAt(it)) } && !credit.containsMatchIn(text.trimStart())
 }
 
 data class PlayerLyric(
@@ -260,7 +271,12 @@ data class PlayerLyric(
     val artist: String,
     val lines: List<LyricLine>,
     val source: String,
-)
+) {
+    internal fun isTimedText(index: Int): Boolean {
+        val line = lines[index]
+        return line.isLyricText() && (index != 0 || line.text != "$title - $artist" && line.text != "$artist - $title")
+    }
+}
 
 /** 来自Media3选中输入音轨，而不是用户设置、目录能力或音源请求参数；bitrate是平均码率，未知为-1。 */
 data class AudioSpecification(
