@@ -24,12 +24,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.leyu.melora.R
 import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 
@@ -48,11 +52,14 @@ internal fun MediaActionSheet(
     onDismiss: () -> Unit,
     playing: Boolean = false,
     failed: Boolean = false,
+    share: SongShare? = null,
     actions: @Composable (closeSheet: (() -> Unit) -> Unit) -> Unit,
 ) {
     val palette = currentMeloraSheetPalette()
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -86,6 +93,24 @@ internal fun MediaActionSheet(
                         subtitle, fontSize = 12.sp, color = if (failed) palette.accent else palette.textSub,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (share != null) {
+                    Box(
+                        Modifier.size(48.dp).pageLink {
+                            closeSheet {
+                                onDismiss()
+                                share.open(context, owner)
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            DuotoneIcons.Share,
+                            stringResource(if (share is SongShare.Audio) R.string.share_song_file else R.string.share_song_link),
+                            Modifier.size(22.dp),
+                            tint = if (palette.isEInk) palette.textMain else palette.textSub,
+                        )
+                    }
                 }
             }
             SheetActionDivider()

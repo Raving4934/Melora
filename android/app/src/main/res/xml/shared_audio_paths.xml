@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Android 8/9 下载器可能留下 file URI，仅映射乐屿的下载目录。 -->
+    <external-path name="music" path="Music/Melora/" />
+</paths>

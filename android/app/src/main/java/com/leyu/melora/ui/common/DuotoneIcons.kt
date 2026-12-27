@@ -43,6 +43,11 @@ internal object DuotoneIcons {
         roundedLine("M15.9 15.7l3.9 3.9", 4.1f)
         roundedLine("M5.6 10a4.6 4.6 0 0 1 4.6-4.5", 2.6f)
     }
+    val Share by duotoneIcon("Share") {
+        roundedLine("M18 5.2 5.8 12 18 18.8", 2.5f, 0.52f)
+        val dot = "a3.3 3.3 0 1 0 6.6 0a3.3 3.3 0 1 0-6.6 0Z"
+        shape("M14.7 5.2$dot M2.5 12$dot M14.7 18.8$dot")
+    }
     val Chart by duotoneIcon("Chart") {
         roundedLine("M4.6 12.7v5.6M19.4 9.1v9.2", 5.4f, 0.42f)
         roundedLine("M12 4.7v13.6", 5.4f)

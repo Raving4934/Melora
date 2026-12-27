@@ -2,6 +2,10 @@
 <resources>
     <string name="app_name">Melora</string>
     <string name="bottom_sheet_drag_handle">Bottom sheet drag handle</string>
+    <string name="share_song_link">Share song link</string>
+    <string name="share_song_file">Share audio file</string>
+    <string name="share_audio_unavailable">Cannot read the audio file. Check the file and folder permissions.</string>
+    <string name="share_song_failed">Could not open the system share sheet</string>
     <string name="previous_track">Previous track</string>
     <string name="next_track">Next track</string>
     <string name="close_lyrics">Close desktop lyrics</string>

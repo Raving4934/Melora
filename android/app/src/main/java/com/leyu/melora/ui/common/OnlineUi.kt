@@ -756,6 +756,7 @@ fun SongMoreSheet(
         cover = cover ?: song.img,
         fallback = if (isBook) DuotoneIcons.Headphones else DuotoneIcons.Song,
         playing = isCurrentSong,
+        share = remember(song, matchedLocal) { song.shareTarget(matchedLocal) },
         onDismiss = onDismiss,
     ) { closeSheet ->
         if (isBook) {

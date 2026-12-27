@@ -45,6 +45,16 @@
                 android:resource="@xml/apk_update_paths" />
         </provider>
 
+        <provider
+            android:name=".ui.common.SongFileProvider"
+            android:authorities="${applicationId}.shared-audio"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_audio_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
