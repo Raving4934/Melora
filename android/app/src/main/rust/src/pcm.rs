@@ -1,21 +1,23 @@
 // 跟随 PcmPipeline，16 位按 Media3 缩放截断，宽整数在半格处远离 0。
-pub fn pack(input: &[f32], output: &mut [u8], bits: usize) -> usize {
-    match bits {
-        16 => encode::<2>(input, output),
-        24 => encode::<3>(input, output),
-        32 => encode::<4>(input, output),
+pub fn pack(input: &[u8], output: &mut [u8], width: i32) -> usize {
+    match width {
+        2 => encode::<2>(input, output),
+        3 => encode::<3>(input, output),
+        4 => encode::<4>(input, output),
         _ => 0,
     }
 }
 
 // 位宽只在批次入口选择一次，让各个样本使用固定写入步长。
-fn encode<const WIDTH: usize>(input: &[f32], output: &mut [u8]) -> usize {
+fn encode<const WIDTH: usize>(input: &[u8], output: &mut [u8]) -> usize {
+    let (input, extra) = input.as_chunks::<4>();
     let (frames, _) = output.as_chunks_mut::<WIDTH>();
-    if input.len() > frames.len() {
+    if !extra.is_empty() || input.len() > frames.len() {
         return 0;
     }
     let scale = (1u32 << (8 * WIDTH - 1)) as f64;
     for (&sample, dst) in input.iter().zip(frames) {
+        let sample = f32::from_le_bytes(sample);
         let value = if WIDTH == 2 {
             (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i32
         } else if sample.is_finite() {
@@ -34,8 +36,9 @@ fn endpoints_clipping_and_half_steps() {
         let width = bits / 8;
         let half = 0.5 / (1u32 << (bits - 1)) as f32;
         let samples = [-2.0, -half, half, 1.0, f32::NAN, f32::INFINITY];
+        let input: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
         let mut bytes = [0x55; 24];
-        assert_eq!(pack(&samples, &mut bytes, bits), 6 * width);
+        assert_eq!(pack(&input, &mut bytes, width as i32), 6 * width);
         let min = -1i64 << (bits - 1);
         let values = if bits == 16 {
             [-32767, 0, 0, 32767, 0, 32767]
@@ -45,6 +48,6 @@ fn endpoints_clipping_and_half_steps() {
         for (chunk, value) in bytes.chunks_exact(width).zip(values) {
             assert_eq!(chunk, &value.to_le_bytes()[..width]);
         }
-        assert_eq!(pack(&samples, &mut bytes[..6 * width - 1], bits), 0);
+        assert_eq!(pack(&input, &mut bytes[..6 * width - 1], width as i32), 0);
     }
 }

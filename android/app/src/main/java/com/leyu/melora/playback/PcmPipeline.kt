@@ -76,10 +76,10 @@ internal class PcmPipeline(
             if (speed == PlaybackParameters.DEFAULT) stages.add(chain.audioProcessors.first())
             else stages.add(*chain.audioProcessors)
         }
-        if (encoding == C.ENCODING_PCM_16BIT && (floating || input.encoding != encoding)) {
+        if (floating && encoding != C.ENCODING_PCM_FLOAT) {
+            stages.add(FloatToIntegerPcmProcessor(encoding))
+        } else if (!floating && encoding == C.ENCODING_PCM_16BIT && input.encoding != encoding) {
             stages.add(ToInt16PcmAudioProcessor())
-        } else if (floating && encoding != C.ENCODING_PCM_FLOAT) {
-            stages.add(FloatToWidePcmProcessor(encoding))
         }
         val processors = stages.build()
         pipeline = if (processors.isEmpty()) null else AudioProcessingPipeline(processors).apply {
@@ -116,6 +116,30 @@ internal class PcmPipeline(
     }
 
     override fun reset() { pipeline?.reset() }
+}
+
+internal object NativeDsp {
+    init { System.loadLibrary("melora_dsp") }
+
+    external fun pack(input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer, capacity: Int, width: Int): Int
+}
+
+/** 只在浮点处理后的输出边界量化一次。原始整数直通不进入这里。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class FloatToIntegerPcmProcessor(private val encoding: Int) : BaseAudioProcessor() {
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) = AudioProcessor.AudioFormat(
+        inputAudioFormat.sampleRate, inputAudioFormat.channelCount, encoding,
+    )
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        if (!inputBuffer.hasRemaining()) return
+        val width = outputAudioFormat.bytesPerFrame / outputAudioFormat.channelCount
+        val bytes = inputBuffer.remaining() / Float.SIZE_BYTES * width
+        val output = replaceOutputBuffer(bytes)
+        check(NativeDsp.pack(inputBuffer, inputBuffer.position(), inputBuffer.remaining(), output, bytes, width) == bytes)
+        inputBuffer.position(inputBuffer.limit())
+        output.limit(bytes)
+    }
 }
 
 /** 流式 DSD → S32 PCM（复用 FFmpeg libswresample），随后无缝接入现有 PcmPipeline。 */

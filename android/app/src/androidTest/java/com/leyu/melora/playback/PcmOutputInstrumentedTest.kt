@@ -138,7 +138,7 @@ class PcmOutputInstrumentedTest {
 
     @Test
     fun everySigned24BitValueSurvivesFloatTransport() {
-        val processor = FloatToWidePcmProcessor(C.ENCODING_PCM_24BIT)
+        val processor = FloatToIntegerPcmProcessor(C.ENCODING_PCM_24BIT)
         processor.configure(AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_FLOAT))
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         val input = ByteBuffer.allocateDirect(4096 * 4).order(ByteOrder.LITTLE_ENDIAN)

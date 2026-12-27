@@ -160,6 +160,8 @@ jobs:
             android/gradle/*.toml
             android/gradle/wrapper/gradle-wrapper.properties
             android/**/build.gradle*
+      - name: 安装 Rust 音频处理目标
+        run: rustup target add aarch64-linux-android
       - uses: android-actions/setup-android@v4.0.4
         with:
           cmdline-tools-version: '17093898'
@@ -286,6 +288,8 @@ jobs:
             android/gradle/*.toml
             android/gradle/wrapper/gradle-wrapper.properties
             android/**/build.gradle*
+      - name: 安装 Rust 音频处理目标
+        run: rustup target add x86_64-linux-android
       - uses: android-actions/setup-android@v4.0.4
         with:
           cmdline-tools-version: '17093898'
@@ -654,6 +658,8 @@ jobs:
             android/gradle/*.toml
             android/gradle/wrapper/gradle-wrapper.properties
             android/**/build.gradle*
+      - name: 安装 Rust 音频处理目标
+        run: rustup target add aarch64-linux-android
       - uses: android-actions/setup-android@v4.0.4
         with:
           cmdline-tools-version: '17093898'

@@ -9,7 +9,6 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import com.leyu.melora.playback.local.FlacRead
 import com.leyu.melora.playback.local.LocalTagReader
 import java.io.ByteArrayInputStream
@@ -37,13 +36,12 @@ class RustProbe : Instrumentation() {
             if (only == "stream") return@runCatching stream()
             require(only in listOf("", "kt", "rs"))
             if (only != "kt") System.loadLibrary("probe")
-            if (only.isEmpty()) checkPcmBoundaries()
             for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
                 val input = signal(rate)
-                for (op in listOf(16, 24, 32, 2, 3, 4)) compare(op, rate, input)
+                for (op in listOf(2, 3, 4)) compare(op, rate, input)
             }
             compare(5, 0, library())
-            report.appendLine("OK rows=25 mode=$only pssKiB=${Debug.getPss()}")
+            report.appendLine("OK rows=13 mode=$only pssKiB=${Debug.getPss()}")
         }.exceptionOrNull()
         if (status != null) report.appendLine(status.stackTraceToString())
         finish(if (status == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -105,20 +103,6 @@ class RustProbe : Instrumentation() {
         report.appendLine("OK streams=18")
     }
 
-    private fun checkPcmBoundaries() {
-        for (bits in listOf(16, 24, 32)) {
-            val half = 0.5f / (1L shl (bits - 1))
-            val samples = floatArrayOf(-2f, -1f, -0.5f, -half, 0f, half, 0.5f, 1f,
-                2f, Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)
-            val input = direct(samples.size * 4)
-            input.asFloatBuffer().put(samples)
-            val output = direct(samples.size * (bits / 8))
-            val n = process(bits, 44_100, input, output)
-            check(n == output.capacity())
-            check(output == reference(bits, 44_100, input)()) { "PCM$bits boundary mismatch" }
-        }
-    }
-
     // 一秒双声道信号，周期分量叠加确定性噪声。
     private fun signal(rate: Int): ByteBuffer {
         val input = direct(rate * 8)
@@ -133,7 +117,6 @@ class RustProbe : Instrumentation() {
 
     private fun compare(op: Int, rate: Int, input: ByteBuffer) {
         val capacity = when (op) {
-            16, 24, 32 -> rate * 2 * (op / 8)
             3 -> 48_000 * 8
             4 -> (rate * 2 + 1) / 3 * 8
             else -> input.capacity()
@@ -211,9 +194,6 @@ class RustProbe : Instrumentation() {
         val processor: AudioProcessor = when (op) {
             2 -> PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
             4 -> FastSonicAudioProcessor().apply { setSpeed(1.5f) }
-            16 -> ToInt16PcmAudioProcessor()
-            24 -> FloatToWidePcmProcessor(C.ENCODING_PCM_24BIT)
-            32 -> FloatToWidePcmProcessor(C.ENCODING_PCM_32BIT)
             else -> error("unknown operation")
         }
         processor.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))

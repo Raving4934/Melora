@@ -1,7 +1,6 @@
 //! Android 单独的批处理对照。不与应用默认构建链接。
 pub mod effects;
 pub mod library;
-pub mod pcm;
 pub mod resample;
 pub mod tempo;
 
@@ -46,9 +45,6 @@ unsafe extern "C" fn melora_probe(
         return -1;
     }
     let input = std::slice::from_raw_parts(src.cast::<f32>(), len / 4);
-    if matches!(op, 16 | 24 | 32) {
-        return pcm::pack(input, std::slice::from_raw_parts_mut(dst, cap), op as usize) as i32;
-    }
     let output = std::slice::from_raw_parts_mut(dst.cast::<f32>(), cap / 4);
     let samples = match op {
         2 => effects::run(input, output, rate),

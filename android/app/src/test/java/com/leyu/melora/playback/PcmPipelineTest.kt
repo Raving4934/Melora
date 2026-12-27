@@ -27,6 +27,24 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PcmPipelineTest {
+    @Test fun unalignedFloatBlocksMatchPcmQuantizationAtBoundaries() {
+        for ((encoding, width) in listOf(C.ENCODING_PCM_16BIT to 2, C.ENCODING_PCM_24BIT to 3, C.ENCODING_PCM_32BIT to 4)) {
+            val scale = 1L shl (width * 8 - 1)
+            val half = 0.5f / scale
+            val input = data(42).put(7)
+            floatArrayOf(-2f, -1f, -half, 0f, half, 1f, 2f, Float.NaN, Float.NEGATIVE_INFINITY,
+                Float.POSITIVE_INFINITY).forEach { input.putFloat(it) }
+            input.flip().position(1)
+            val values = if (width == 2) {
+                longArrayOf(-32767, -32767, 0, 0, 0, 32767, 32767, 0, -32767, 32767)
+            } else {
+                longArrayOf(-scale, -scale, -1, 0, 1, scale - 1, scale - 1, 0, 0, 0)
+            }
+            val expected = ByteArray(values.size * width) { (values[it / width] shr ((it % width) * 8)).toByte() }
+            assertArrayEquals(expected, render(C.ENCODING_PCM_FLOAT, encoding, input, chunkFrames = 3, maxWrite = 1).array())
+        }
+    }
+
     private fun render(
         encoding: Int, target: Int, data: ByteBuffer,
         speed: Float = 1f, delay: Int = 0, padding: Int = 0, end: Boolean = true,

@@ -7,8 +7,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Timeline
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.common.AuxEffectInfo
@@ -630,87 +628,5 @@ internal class OutputTimeline(private val rate: Int, private val frameSize: Int,
         written = 0
         points.clear()
         playing = null
-    }
-}
-
-/** 将 Sonic 输出或解码器提供的浮点 PCM 写回宽整数音轨，24 位 FLAC 可逐样本精确还原。 */
-@androidx.annotation.OptIn(UnstableApi::class)
-internal class FloatToWidePcmProcessor(private val encoding: Int) : BaseAudioProcessor() {
-    private var floats = FloatArray(0)
-    private var bytes = ByteArray(0)
-
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) = AudioProcessor.AudioFormat(
-        inputAudioFormat.sampleRate, inputAudioFormat.channelCount, encoding,
-    )
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!inputBuffer.hasRemaining()) return
-        val count = inputBuffer.remaining() / Float.SIZE_BYTES
-        val stride = outputAudioFormat.bytesPerFrame / outputAudioFormat.channelCount
-        val outBytes = count * stride
-        if (floats.size < count) floats = FloatArray(count)
-        if (bytes.size < outBytes) bytes = ByteArray(outBytes)
-        inputBuffer.asFloatBuffer().get(floats, 0, count)
-        inputBuffer.position(inputBuffer.limit())
-        val fArr = floats
-        val bArr = bytes
-        when (encoding) {
-            C.ENCODING_PCM_24BIT -> {
-                var bi = 0
-                for (i in 0 until count) {
-                    val f = fArr[i]
-                    val v = if (f >= -1f && f < 1f) {
-                        val scaled = f * 8388608.0
-                        (if (scaled >= 0.0) (scaled + 0.5).toInt() else (scaled - 0.5).toInt())
-                            .coerceIn(-8388608, 8388607)
-                    } else if (f.isFinite()) {
-                        if (f >= 1f) 8388607 else -8388608
-                    } else {
-                        0
-                    }
-                    bArr[bi] = v.toByte()
-                    bArr[bi + 1] = (v shr 8).toByte()
-                    bArr[bi + 2] = (v shr 16).toByte()
-                    bi += 3
-                }
-            }
-            C.ENCODING_PCM_32BIT -> {
-                var bi = 0
-                for (i in 0 until count) {
-                    val f = fArr[i]
-                    val v = if (f >= -1f && f < 1f) {
-                        val scaled = f * 2147483648.0
-                        (if (scaled >= 0.0) (scaled + 0.5).toLong() else (scaled - 0.5).toLong())
-                            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-                    } else if (f.isFinite()) {
-                        if (f >= 1f) Int.MAX_VALUE else Int.MIN_VALUE
-                    } else {
-                        0
-                    }
-                    bArr[bi] = v.toByte()
-                    bArr[bi + 1] = (v shr 8).toByte()
-                    bArr[bi + 2] = (v shr 16).toByte()
-                    bArr[bi + 3] = (v shr 24).toByte()
-                    bi += 4
-                }
-            }
-            else -> {
-                val output = replaceOutputBuffer(outBytes)
-                for (i in 0 until count) {
-                    output.putPcmSample(i * stride, encoding, fArr[i].toDouble())
-                }
-                output.position(outBytes)
-                output.flip()
-                return
-            }
-        }
-        val output = replaceOutputBuffer(outBytes)
-        output.put(bArr, 0, outBytes)
-        output.flip()
-    }
-
-    override fun onReset() {
-        floats = FloatArray(0)
-        bytes = ByteArray(0)
     }
 }

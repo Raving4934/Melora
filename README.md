@@ -233,7 +233,7 @@ go build -o melora-server ./cmd/melora
 
 ### Android Client
 
-- On x86-64 Linux, use JDK 17 and the Android SDK and NDK specified in `android/app/build.gradle.kts`. Building the audio libraries requires Bash, curl, GNU Make, XZ, GNU coreutils, and flock. The first build downloads and verifies the FFmpeg source. See the [audio build guide](android/tools/audio/README.md) for offline setup and rebuild instructions.
+- On x86-64 Linux, use JDK 17 and the Android SDK and NDK specified in `android/app/build.gradle.kts`. Use Rust 1.88 or later for audio processing. Run `rustup target add aarch64-linux-android` and add `x86_64-linux-android` for x86_64 debug builds. Building the audio libraries requires Bash, curl, GNU Make, XZ, GNU coreutils, and flock. The first build downloads and verifies the FFmpeg source. See the [audio build guide](android/tools/audio/README.md) for offline setup and rebuild instructions.
 - Build Debug APK:
   ```bash
   cd android

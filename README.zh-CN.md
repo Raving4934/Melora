@@ -233,7 +233,7 @@ go build -o melora-server ./cmd/melora
 
 ### Android 客户端构建
 
-- 在 Linux x86-64 上使用 JDK 17 和 `android/app/build.gradle.kts` 指定的 Android SDK、NDK。构建扩展解码库需要 Bash、curl、GNU Make、XZ、GNU coreutils 和 flock。首次构建会下载并校验 FFmpeg 源码，离线预置和重编步骤见[音频库说明](android/tools/audio/README.md)。
+- 在 Linux x86-64 上使用 JDK 17 和 `android/app/build.gradle.kts` 指定的 Android SDK、NDK。播放 DSP 使用 Rust 1.88 及以上版本，执行 `rustup target add aarch64-linux-android`，x86_64 调试包另需 `x86_64-linux-android`。构建扩展解码库需要 Bash、curl、GNU Make、XZ、GNU coreutils 和 flock。首次构建会下载并校验 FFmpeg 源码，离线预置和重编步骤见[音频库说明](android/tools/audio/README.md)。
 - 编译 Debug 版本：
   ```bash
   cd android

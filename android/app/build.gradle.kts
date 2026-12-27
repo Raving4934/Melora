@@ -214,6 +214,26 @@ abstract class BuildMeloraUsbAudio @Inject constructor(private val execOperation
     }
 }
 
+// Android 与 JVM 回归均加载同一份 DSP 源码，测试不使用 Kotlin 替代品。
+abstract class BuildMeloraDsp : Exec() {
+    @get:OutputDirectory
+    abstract val libraries: DirectoryProperty
+}
+
+val dspSource = layout.projectDirectory.dir("src/main/rust")
+val rustVersion = providers.exec { commandLine("rustc", "--version") }.standardOutput.asText
+val hostDsp = tasks.register<BuildMeloraDsp>("buildHostMeloraDsp") {
+    libraries.set(layout.buildDirectory.dir("hostDsp"))
+    inputs.dir(dspSource)
+    inputs.property("rustc", rustVersion)
+    environment("JAVA_HOME", System.getProperty("java.home"))
+    commandLine("bash", dspSource.file("build.sh").asFile, libraries.get().asFile, temporaryDir, "host")
+}
+tasks.withType<Test>().configureEach {
+    inputs.files(hostDsp)
+    systemProperty("java.library.path", hostDsp.get().libraries.get().asFile.absolutePath)
+}
+
 val ffmpegCacheDirectory = providers.gradleProperty("melora.ffmpegCacheDir")
     .map { rootProject.file(it) }
     .orElse(gradle.gradleUserHomeDir.resolve("caches/melora-ffmpeg"))
@@ -222,6 +242,15 @@ val androidNdkInfo = androidComponents.sdkComponents.ndkDirectory.map { it.file(
 androidComponents.onVariants { variant ->
     val variantAbi = meloraAbiFor(variant.buildType)
     val variantName = variant.name
+    val dsp = tasks.register<BuildMeloraDsp>("build${variantName.replaceFirstChar(Char::uppercaseChar)}MeloraDsp") {
+        libraries.set(layout.buildDirectory.dir("generated/meloraDsp/$variantName/$variantAbi"))
+        inputs.dir(dspSource)
+        inputs.file(androidNdkInfo)
+        inputs.property("rustc", rustVersion)
+        commandLine("bash", dspSource.file("build.sh").asFile, libraries.get().asFile.resolve(variantAbi),
+            temporaryDir, variantAbi, androidNdkInfo.get().asFile.parentFile, variant.minSdk.apiLevel)
+    }
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(dsp, BuildMeloraDsp::libraries)
     val buildAudio = tasks.register<BuildMeloraAudio>("build${variantName.replaceFirstChar(Char::uppercaseChar)}MeloraAudio") {
         abi.set(variantAbi)
         minApi.set(variant.minSdk.apiLevel)
