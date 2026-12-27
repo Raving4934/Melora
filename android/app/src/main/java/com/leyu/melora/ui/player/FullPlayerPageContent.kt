@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.player
 
+import com.leyu.melora.ui.common.contentPressFeedback
 import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.ChromeBackButton
 import com.leyu.melora.ui.common.ChromeTitle
@@ -1989,16 +1990,20 @@ private fun PlayerReadingTabs(
         pages.forEachIndexed { index, page ->
             val active = selectedPage == page
             val title = when (page) { 0 -> "信息"; 1 -> "封面"; else -> "歌词" }
+            val interactions = remember { MutableInteractionSource() }
             Box(
                 Modifier
                     .widthIn(min = if (compact) CompactReadingTabMinWidth else 56.dp)
                     .heightIn(min = if (compact) CompactReadingBarHeight else 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
                     .testTag("$tabTagPrefix$page")
-                    .selectable(selected = active, role = Role.Tab) {
+                    .selectable(
+                        selected = active, role = Role.Tab,
+                        interactionSource = interactions, indication = null,
+                    ) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(index)
-                    },
+                    }
+                    .contentPressFeedback(interactions),
                 contentAlignment = if (compact) Alignment.CenterStart else Alignment.Center,
             ) {
                 UnderlinedTabLabel(

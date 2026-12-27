@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
@@ -45,11 +46,13 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.HostOrientationFixture
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -442,6 +445,71 @@ class PhoneLandscapePlayerInstrumentedTest {
         val before = leftControlBounds()
         selectLongTitle()
         assertEquals(before, leftControlBounds())
+    }
+
+    @Test
+    fun landscapeDeviceAndTabsKeepPressFeedbackOnContent() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+        val originalTheme = MeloraSettings.themeMode.value
+        val originalPlayerTheme = MeloraSettings.playerThemeMode.value
+        val originalInk = MeloraSettings.eInkMode.value
+        try {
+            MeloraSettings.themeMode.value = ThemeMode.Light
+            MeloraSettings.playerThemeMode.value = ThemeMode.Light
+            MeloraSettings.eInkMode.value = false
+            showPlayer(viewport = DpSize(780.dp, 380.dp), simulateHiddenBars = true)
+            val lyrics = tab(2)
+            val info = tab(0)
+            val controls = listOf(
+                Triple("device", Role.Button, deviceButton()),
+                Triple("lyrics", Role.Tab, lyrics),
+                Triple("info", Role.Tab, info),
+            )
+
+            for ((theme, ink) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = theme
+                    MeloraSettings.playerThemeMode.value = theme
+                    MeloraSettings.eInkMode.value = ink
+                }
+                compose.waitUntil(5_000) {
+                    MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark)
+                }
+                compose.mainClock.advanceTimeBy(640)
+                for ((name, role, control) in controls) {
+                    control.assertIsEnabled().assertHasClickAction()
+                        .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, role))
+                    val bounds = compose.awaitStable(control)
+                    val idle = control.captureToImage().toPixelMap()
+                    control.performTouchInput { down(center) }
+                    try {
+                        compose.mainClock.advanceTimeBy(640)
+                        val held = control.captureToImage().toPixelMap()
+                        assertEquals(bounds, compose.boundsInSameFrame(control).single())
+                        assertEquals("按住 $name 时，触控区内的上方留白应保持原色",
+                            idle[idle.width / 2, idle.height / 4], held[idle.width / 2, idle.height / 4])
+                        assertTrue("$name 的文字或图标应提供按压反馈", (0 until idle.height).any { y ->
+                            (0 until idle.width).any { x -> idle[x, y] != held[x, y] }
+                        })
+                        if (theme == ThemeMode.Light && !ink && name != "info") capture("press-$name")
+                    } finally {
+                        control.performTouchInput { cancel() }
+                    }
+                    val released = control.captureToImage().toPixelMap()
+                    assertTrue("取消按压后 $name 应恢复原样", (0 until idle.height).all { y ->
+                        (0 until idle.width).all { x -> idle[x, y] == released[x, y] }
+                    })
+                }
+                lyrics.assertIsSelected()
+                info.assertIsNotSelected()
+            }
+            selectTab(0)
+            selectTab(2)
+        } finally {
+            MeloraSettings.themeMode.value = originalTheme
+            MeloraSettings.playerThemeMode.value = originalPlayerTheme
+            MeloraSettings.eInkMode.value = originalInk
+        }
     }
 
     @Test

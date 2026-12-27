@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.setValue
 
+import com.leyu.melora.ui.common.contentPressFeedback
 import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.BadgePill
@@ -15,6 +16,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -384,10 +386,11 @@ internal val CompactLandscapeTitleSize = 20.sp
 internal fun CompactPlaybackDevice(onClick: () -> Unit) {
     val label = stringResource(R.string.audio_signal_device)
     val tint = FullPlayerTextMuted
+    val interactions = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
+            .contentPressFeedback(interactions)
             .semantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

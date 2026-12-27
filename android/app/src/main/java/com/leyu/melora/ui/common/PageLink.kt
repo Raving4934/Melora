@@ -27,13 +27,19 @@ internal fun Modifier.pageLink(
         return clickable(enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
     }
     val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val hovered by interactions.collectIsHoveredAsState()
-    val focused by interactions.collectIsFocusedAsState()
     return clickable(
         interactionSource = interactions, indication = null,
         enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick,
-    ).then(if (focused) Modifier.border(1.dp, MeloraAppearance.brand, RoundedCornerShape(12.dp)) else Modifier)
+    ).contentPressFeedback(interactions)
+}
+
+/** 与无涟漪的点击或选择控件共用交互源，只改变内容透明度，保留键盘焦点。 */
+@Composable
+internal fun Modifier.contentPressFeedback(interactions: MutableInteractionSource): Modifier {
+    val pressed by interactions.collectIsPressedAsState()
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    return then(if (focused) Modifier.border(1.dp, MeloraAppearance.brand, RoundedCornerShape(12.dp)) else Modifier)
         .graphicsLayer {
             alpha = when {
                 pressed -> 0.78f
