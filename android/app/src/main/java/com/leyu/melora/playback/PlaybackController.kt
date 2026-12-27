@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -793,13 +794,23 @@ object PlaybackController {
         lyricJob?.cancel()
         lyricJob = scope.launch {
             val preferences = if (localFile != null && !track.isBookChapter) MeloraSettings.localFillWordLyrics else flowOf(false)
-            preferences.collectLatest {
+            preferences.collectLatest { preferWords ->
                 recoverableOrNull {
+                    var previous: PlayerLyric? = null
                     LyricRepository.observe(context, track, localFile)
+                        .onEach { incoming ->
+                            val old = previous
+                            if (preferWords && old != null && incoming != null) {
+                                _state.awaitLyricHandoff(old, incoming, SystemClock::elapsedRealtime)
+                            }
+                            previous = incoming
+                        }
                         .forPlayback(track, _state.map { it.durationMs })
                         .collect { value ->
                             val current = _state.value
-                            if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri) _lyric.value = value
+                            if (current.current?.audioUid == uid && current.localPlaybackFile?.uri == localFile?.uri &&
+                                current.localPlaybackFile?.cue == localFile?.cue
+                            ) _lyric.value = value
                         }
                 }
             }

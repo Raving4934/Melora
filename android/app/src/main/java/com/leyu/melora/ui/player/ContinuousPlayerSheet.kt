@@ -79,6 +79,8 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.playback.LyricTimeline
+import com.leyu.melora.playback.nextLeadStart
+import com.leyu.melora.playback.readingEndMs
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
@@ -705,7 +707,7 @@ internal fun ContinuousPlayerSheet(
                                 modifier = slot.testTag("player-mini-lyric").then(transition),
                                 maxLines = 1,
                                 inactiveAlpha = 1f,
-                                scrollEndMs = if (follow) currentLine.scrollEndMs(nextStart, state.durationMs) else null,
+                                scrollEndMs = if (follow) currentLine.readingEndMs(nextStart, state.durationMs) else null,
                             )
                         } else {
                             Text(

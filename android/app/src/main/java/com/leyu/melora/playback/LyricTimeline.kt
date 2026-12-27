@@ -1,5 +1,9 @@
 package com.leyu.melora.playback
 
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
 internal val PlayerUiState.lyricClockRunning: Boolean
     get() = positionAdvancing && !buffering && !resolving && positionSampleSpeed.isFinite() && positionSampleSpeed > 0f
 
@@ -38,6 +42,42 @@ internal fun PlayerUiState.samplePosition(
         lyricPositionAt(this, nowMs)
     } else positionMs,
 )
+
+/** 换句和底栏滚动只跟随主唱。和声、同时间戳的译文不能提前截断当前句。 */
+internal fun nextLeadStart(lines: List<LyricLine>, index: Int): Long? {
+    for (i in index + 1..lines.lastIndex) {
+        if (!lines[i].isBackground && lines[i].startMs > lines[index].startMs) return lines[i].startMs
+    }
+    return null
+}
+
+internal fun LyricLine.readingEndMs(nextStart: Long?, durationMs: Long = 0): Long {
+    val boundary = minOf(nextStart ?: Long.MAX_VALUE, durationMs.takeIf { it > startMs } ?: Long.MAX_VALUE)
+    val timedEnd = simulatedWords.lastOrNull()?.endMs
+        ?: endMs?.takeIf { it > startMs } ?: words.lastOrNull()?.endMs?.takeIf { it > startMs }
+    if (timedEnd != null) return minOf(timedEnd, boundary)
+    // 普通 LRC 的长间奏和末句没有演唱结束时间，沿用间奏判断的阅读窗口。
+    return if (boundary - startMs >= PLAIN_LRC_INTERLUDE_MIN_SPAN_MS) startMs + PLAIN_LRC_INTERLUDE_LEAD_MS
+        else boundary
+}
+
+/** 只推迟同一次自动加载的二次补词。暂停、拖出当前句或取消订阅立即结束等待。 */
+internal suspend fun StateFlow<PlayerUiState>.awaitLyricHandoff(
+    old: PlayerLyric, incoming: PlayerLyric, clock: () -> Long,
+) {
+    var sample = value
+    val index = lyricIndexAt(old.lines, lyricPositionAt(sample, clock()))
+    val line = old.lines.getOrNull(index) ?: return
+    val next = incoming.lines.getOrNull(index) ?: return
+    if (line.startMs != next.startMs || line.text != next.text || line.words.isNotEmpty() && line == next) return
+    val nextStart = nextLeadStart(old.lines, index)
+    while (sample.lyricClockRunning && sample.current?.audioUid == old.uid) {
+        val now = clock()
+        val boundary = line.readingEndMs(nextStart, sample.durationMs)
+        if (lyricPositionAt(sample, now) !in line.startMs until boundary) return
+        sample = withTimeoutOrNull(sample.lyricDelayUntil(boundary, now)) { first { it !== sample } } ?: return
+    }
+}
 
 internal fun lyricIndexAt(lines: List<LyricLine>, positionMs: Long, includeBackground: Boolean = false): Int {
     var low = 0

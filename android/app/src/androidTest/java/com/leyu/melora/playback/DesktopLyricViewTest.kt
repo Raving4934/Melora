@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -164,6 +165,25 @@ class DesktopLyricViewTest {
         assertSame(originalText, focused.text)
         assertSame(originalLayout, focused.layout)
         assertSame(focused, row(viewport, "KARAOKE"))
+    }
+
+    @Test
+    fun lateWordTimingReusesVisibleRowsOnlyForTheSameSong() = onMain {
+        val viewport = DesktopLyricViewport(testContext())
+        val plain = listOf(LyricLine(0, "同一句"), LyricLine(3000, "下一句"))
+        val timed = plain.map { it.copy(words = listOf(LyricWord(it.text, it.startMs, it.startMs + 1000))) }
+        viewport.configure(24f, 3, Gravity.CENTER, Color.WHITE)
+        viewport.submit(plain, 0, "歌曲", animate = false)
+        layoutAutomaticViewport(viewport, 360)
+        val width = viewport.width
+        val original = row(viewport, "同一句")
+        viewport.submit(timed, 0, "歌曲", animate = true)
+        layoutAutomaticViewport(viewport, 360)
+        assertSame(original, row(viewport, "同一句"))
+        assertEquals(width, viewport.width)
+        assertEquals(500L, viewport.nextWordChangeAt(500))
+        viewport.submit(plain, 0, "另一首", animate = false)
+        assertNotSame(original, row(viewport, "同一句"))
     }
 
     @Test

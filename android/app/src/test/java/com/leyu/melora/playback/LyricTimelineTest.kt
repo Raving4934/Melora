@@ -1,9 +1,38 @@
 package com.leyu.melora.playback
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
 class LyricTimelineTest {
+    @Test fun incomingTimingWaitsOnlyWhileTheSameLineIsPlaying() = runBlocking {
+        val old = PlayerLyric("a", "歌", "歌手", listOf(LyricLine(0, "当前句"),
+            LyricLine(500, "和声", isBackground = true), LyricLine(3000, "下一句")), "本地")
+        val incoming = old.copy(lines = old.lines.map { it.copy(words = listOf(LyricWord(it.text, it.startMs, it.startMs + 400))) })
+        val playing = PlayerUiState(current = UiTrack("a", "歌", "", ""), positionAdvancing = true, durationMs = 5000)
+        val samples = MutableStateFlow(playing)
+        fun pending() = async(start = CoroutineStart.UNDISPATCHED) { samples.awaitLyricHandoff(old, incoming) { 1000L } }
+        for (next in listOf(playing.copy(positionAdvancing = false), playing.copy(positionMs = 3500),
+            playing.copy(current = UiTrack("b", "", "", "")), playing.copy(durationMs = 999))) {
+            samples.value = playing
+            val job = pending()
+            assertFalse(job.isCompleted)
+            samples.value = next
+            withTimeout(1000) { job.await() }
+        }
+        samples.value = playing
+        pending().cancelAndJoin()
+        samples.value = playing.copy(positionMs = 1990)
+        withTimeout(500) { pending().await() }
+        samples.value = playing.copy(positionAdvancing = false)
+        assertTrue(pending().isCompleted)
+    }
+
     @Test fun clockInterpolatesSpeedAndFreezesDuringPauseBufferOrResolve() {
         val anchor = PlayerUiState(positionMs = 1000, positionSampleRealtimeMs = 2000,
             positionAdvancing = true, durationMs = 10_000, positionSampleSpeed = 2f)

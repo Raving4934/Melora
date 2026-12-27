@@ -65,7 +65,12 @@ internal class DesktopLyricViewport(context: Context) : ViewGroup(context) {
 
     fun submit(lines: List<LyricLine>, index: Int, fallback: String, animate: Boolean) {
         if (this.lines === lines && currentIndex == index && this.fallback == fallback) return
-        val sameSong = this.lines === lines
+        // 同曲补全逐字时保留正在显示的行、测量宽度和滚动锚点。
+        val sameSong = this.lines === lines || (animate && this.lines.size == lines.size && lines.indices.all { i ->
+            val old = this.lines[i]
+            val new = lines[i]
+            old.startMs == new.startMs && old.text == new.text && old.translation == new.translation
+        })
         animateLayout = !eInk && animate && sameSong && currentIndex >= 0 && index >= 0 &&
             index != currentIndex && index in rows && lineLimit > 1 && isLaidOut
         scrollAnimator?.cancel()

@@ -189,24 +189,6 @@ internal fun eInkLyricRefreshDelay(timeline: LyricTimeline, state: PlayerUiState
     return state.lyricDelayUntil(next, nowMs)
 }
 
-/** 底栏只跟随主唱。和声、同时间戳的译文不能提前截断当前句。 */
-internal fun nextLeadStart(lines: List<LyricLine>, index: Int): Long? {
-    for (i in index + 1..lines.lastIndex) {
-        if (!lines[i].isBackground && lines[i].startMs > lines[index].startMs) return lines[i].startMs
-    }
-    return null
-}
-
-internal fun LyricLine.scrollEndMs(nextStart: Long?, durationMs: Long = 0): Long {
-    val boundary = minOf(nextStart ?: Long.MAX_VALUE, durationMs.takeIf { it > startMs } ?: Long.MAX_VALUE)
-    val timedEnd = simulatedWords.lastOrNull()?.endMs
-        ?: endMs?.takeIf { it > startMs } ?: words.lastOrNull()?.endMs?.takeIf { it > startMs }
-    if (timedEnd != null) return minOf(timedEnd, boundary)
-    // 普通 LRC 的长间奏和末句没有演唱结束时间，沿用间奏判断的阅读窗口。
-    return if (boundary - startMs >= PLAIN_LRC_INTERLUDE_MIN_SPAN_MS) startMs + PLAIN_LRC_INTERLUDE_LEAD_MS
-        else boundary
-}
-
 /** 匀速段两端各平滑一小段，等价于对线性进度做对称时间平均，拖动时无需历史状态。 */
 private fun smoothRange(x: Float, length: Float, radius: Float): Float {
     if (x <= -radius) return 0f
@@ -1035,7 +1017,7 @@ internal fun LyricsViewport(
                                     mutedColor = if (mini) null else muted,
                                     // 换句后保留原排版，已经唱完的行随纵向滚动从句尾离场。
                                     scrollEndMs = if (miniScale != null)
-                                        line.scrollEndMs(nextLeadStart(lines, index)) else null,
+                                        line.readingEndMs(nextLeadStart(lines, index)) else null,
                                     centerFraction = if (mini) centerFraction else null,
                                     miniScale = miniScale,
                                     miniWidth = miniWidth,

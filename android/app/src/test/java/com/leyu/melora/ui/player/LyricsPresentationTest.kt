@@ -5,6 +5,8 @@ import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.LyricFrame
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricTimeline
+import com.leyu.melora.playback.nextLeadStart
+import com.leyu.melora.playback.readingEndMs
 import com.leyu.melora.playback.LyricWord
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.PlayerUiState
@@ -21,13 +23,13 @@ class LyricsPresentationTest {
             LyricLine(5_000, "下一句"))
         val next = nextLeadStart(lyrics, 0)
         assertEquals(5_000L, next)
-        assertEquals(5_000L, line.scrollEndMs(next))
-        assertEquals(5_000L, line.copy(endMs = 7_000).scrollEndMs(next))
-        assertEquals(3_000L, line.copy(endMs = 3_000).scrollEndMs(next))
-        assertEquals(6_000L, line.scrollEndMs(null))
-        assertEquals(6_000L, line.scrollEndMs(30_000))
-        assertEquals(2_500L, line.scrollEndMs(null, durationMs = 2_500))
-        val scroll = LyricScroll(line, line.scrollEndMs(next), emptyList())
+        assertEquals(5_000L, line.readingEndMs(next))
+        assertEquals(5_000L, line.copy(endMs = 7_000).readingEndMs(next))
+        assertEquals(3_000L, line.copy(endMs = 3_000).readingEndMs(next))
+        assertEquals(6_000L, line.readingEndMs(null))
+        assertEquals(6_000L, line.readingEndMs(30_000))
+        assertEquals(2_500L, line.readingEndMs(null, durationMs = 2_500))
+        val scroll = LyricScroll(line, line.readingEndMs(next), emptyList())
         fun at(ms: Long) = scroll.offset(ms, viewport = 160f, distance = 120f)
         assertEquals(0f, at(1_300), 0f)
         assertEquals(120f, at(4_700), 0f)
@@ -44,7 +46,7 @@ class LyricsPresentationTest {
         val runs = words.zip(listOf(120f, 60f, 120f)) { word, width ->
             word to listOf(GlyphRun(Rect(0f, 0f, width, 20f), false))
         }
-        val scroll = LyricScroll(line, line.scrollEndMs(null), runs)
+        val scroll = LyricScroll(line, line.readingEndMs(null), runs)
         fun at(ms: Long) = scroll.offset(ms, 100f, 200f)
         val middle = at(1_750)
         assertEquals(94f, middle, 0.01f) // 120 + 60 / 2 - 56
