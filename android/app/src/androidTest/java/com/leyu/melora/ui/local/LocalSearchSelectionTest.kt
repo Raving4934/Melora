@@ -139,6 +139,31 @@ class LocalSearchSelectionTest {
         compose.runOnIdle { assertTrue(shown === songs) }
     }
 
+    @Test fun sameQueryFollowsRetaggingReorderingAndLibraryReplacement() {
+        val first = probeSong(0, "蓝鲸")
+        val second = probeSong(1, "蓝鲸回声")
+        val library = mutableStateOf(listOf(first, second))
+        val query = TextFieldState("蓝鲸")
+        val selection = SongSelectionState()
+        var shown: LocalMatches? = null
+        compose.setContent {
+            val results = rememberLocalSearchResults(library.value, query, selection)
+            SideEffect { shown = results }
+        }
+        fun expect(vararg songs: LocalSong) = compose.waitUntil(5_000) {
+            shown?.isCurrent(query.text, library.value) == true && shown?.songs == songs.toList()
+        }
+        expect(first, second)
+        compose.runOnIdle { library.value = listOf(second, first) }
+        expect(second, first)
+        compose.runOnIdle { library.value = listOf(second.copy(title = "风"), first) }
+        expect(first)
+        compose.runOnIdle { library.value = emptyList() }
+        expect()
+        compose.runOnIdle { library.value = listOf(second) }
+        expect(second)
+    }
+
     @Test fun compactSearchKeepsOldRowsVisibleWithActionsDisabled() {
         assertStaleResultsAreReadOnly(inline = false)
     }

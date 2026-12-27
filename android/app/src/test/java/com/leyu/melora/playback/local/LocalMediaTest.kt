@@ -1066,12 +1066,27 @@ class LocalMediaTest {
         val first = localSong("a", title = "First", artist = "Blue Whale", album = "Night")
         val second = localSong("b", uri = "file:///hidden/path/bluE.MP3")
         val library = listOf(second, first)
-        assertEquals(library, filterLocalSongs(library, "  BLUE  "))
-        assertEquals(listOf(first), filterLocalSongs(library, "nIGHT"))
-        assertEquals(listOf(second), filterLocalSongs(library, "blue.mp3"))
-        assertTrue(filterLocalSongs(library, "hidden").isEmpty())
-        assertTrue(filterLocalSongs(library, "FirstBlue").isEmpty())
-        assertTrue(filterLocalSongs(library, "   ") === library)
+        val search = LocalSongSearch(library)
+        assertEquals(library, search.filter("  BLUE  "))
+        assertEquals(listOf(first), search.filter("nIGHT"))
+        assertEquals(listOf(second), search.filter("blue.mp3"))
+        assertTrue(search.filter("hidden").isEmpty())
+        assertTrue(search.filter("FirstBlue").isEmpty())
+        assertTrue(search.filter("   ") === library)
+    }
+
+    @Test fun localSearchKeepsUnicodeCaseRulesAndRepeatedSlotsAcrossQueries() {
+        val first = localSong("a", title = "İzmir", artist = "ΟΣ", album = "春日")
+        val second = first.copy(title = "春日", artist = "车站", album = "Live")
+        val songs = listOf(first, second, first)
+        val search = LocalSongSearch(songs)
+        assertEquals(songs, search.filter("春日"))
+        assertEquals(listOf(first, first), search.filter("i\u0307zm"))
+        assertTrue(search.filter("izm").isEmpty())
+        assertEquals(listOf(first, first), search.filter("ος"))
+        assertEquals(listOf(second), search.filter("LIVE"))
+        assertTrue(search.filter("车站Live").isEmpty())
+        assertEquals(songs, search.filter("春日"))
     }
 
     private fun localSong(

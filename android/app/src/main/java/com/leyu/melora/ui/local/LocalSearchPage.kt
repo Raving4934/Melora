@@ -69,9 +69,9 @@ import com.leyu.melora.playback.UiTrack
 
 
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.local.LocalSongSearch
 import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.local.LocalSortField
-import com.leyu.melora.playback.local.filterLocalSongs
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.common.BrandBlue
@@ -108,9 +108,10 @@ internal fun rememberLocalSearchResults(
     }
     val query = queryState.text.toString()
     if (query.isBlank() || songs.isEmpty()) return LocalMatches(query, songs)
+    val search = remember(songs) { LocalSongSearch(songs) }
     // 计算时保留上一次的非空列表。列表与实际命中的关键词一起发布，批量操作只接受当前结果。
-    val matches by produceState<LocalMatches?>(null, songs, query) {
-        val filtered = withContext(Dispatchers.Default) { filterLocalSongs(songs, query) }
+    val matches by produceState<LocalMatches?>(null, search, query) {
+        val filtered = withContext(Dispatchers.Default) { search.filter(query) }
         if (queryState.text.toString() == query) {
             // 排序同一个关键词时保留原有选择。
             if (selection.active && value != null && value?.query != query) selection.finish()

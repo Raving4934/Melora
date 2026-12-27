@@ -6,18 +6,29 @@ import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReferenceArray
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 查询只规整一次；路径中的文件夹和相邻元数据字段都不参与匹配。 */
-internal fun filterLocalSongs(songs: List<LocalSong>, query: String): List<LocalSong> {
-    val text = query.trim().lowercase(Locale.ROOT)
-    if (text.isEmpty()) return songs
-    return songs.filter { song ->
-        song.title.lowercase(Locale.ROOT).contains(text) ||
-            song.artist.lowercase(Locale.ROOT).contains(text) ||
-            song.album.lowercase(Locale.ROOT).contains(text) ||
-            song.uri.substringAfterLast('/').lowercase(Locale.ROOT).contains(text)
+/** 一次搜索只对应一份有序曲库。换词时新旧查询可并行，只规整实际查到的字段。 */
+internal class LocalSongSearch(private val songs: List<LocalSong>) {
+    private val fields = arrayOf<(LocalSong) -> String>(
+        LocalSong::title, LocalSong::artist, LocalSong::album, { it.uri.substringAfterLast('/') },
+    )
+    private val keys by lazy { AtomicReferenceArray<String>(songs.size * fields.size) }
+
+    fun filter(query: String): List<LocalSong> {
+        val text = query.trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return songs
+        val cache = keys
+        return songs.filterIndexed { index, song ->
+            for (field in fields.indices) {
+                val slot = index * fields.size + field
+                val key = cache[slot] ?: fields[field](song).lowercase(Locale.ROOT).also { cache.lazySet(slot, it) }
+                if (text in key) return@filterIndexed true
+            }
+            false
+        }
     }
 }
 
