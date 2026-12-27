@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.LyricParser
 import com.leyu.melora.playback.PlaybackCandidateProbe
 import com.leyu.melora.playback.isPreviewDuration
 import com.leyu.melora.playback.PlatformSource
@@ -690,17 +691,24 @@ object SourceResolver {
     }
 
     /** 全平台兜底与内置定向解析共用匹配/缓存，不重复维护两套搜索。 */
-    suspend fun findAlternatives(context: Context, song: OnlineSong, background: Boolean = false, force: Boolean = false): List<OnlineSong> {
-        if (song.isBookChapter) return emptyList()
+    suspend fun findAlternatives(context: Context, song: OnlineSong, background: Boolean = false, force: Boolean = false): List<OnlineSong> =
+        findAlternatives(song, force, song.source) { source, keyword -> searchMatches(context, source, keyword, background) }
+
+    private suspend fun findAlternatives(
+        song: OnlineSong,
+        force: Boolean,
+        excludedSource: String,
+        search: suspend (String, String) -> List<OnlineSong>,
+    ): List<OnlineSong> {
+        if (!song.canMatchAlternatives()) return emptyList()
+        // 有可信歌手时，本地补全与逐字查找的同录音条件相同，可共享匹配结果。
+        val cacheNamespace = if (song.source == LOCAL_SOURCE) LOCAL_MATCH_CACHE else ""
         return parallelMapWithinBudget(
-            inputs = PlatformSource.musicIds.filterNot { it == song.source },
+            inputs = PlatformSource.musicIds.filterNot { it == excludedSource },
             budgetMs = ALT_SEARCH_TOTAL_BUDGET_MS,
         ) { source ->
-            findMatchedSongs(song, source, ALT_SEARCH_REQUEST_TIMEOUT_MS, force = force) { keyword ->
-                OnlineRepository.search(
-                    context, source, keyword, limit = 25,
-                    background = background, timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
-                ).entries
+            findMatchedSongs(song, source, ALT_SEARCH_REQUEST_TIMEOUT_MS, cacheNamespace = cacheNamespace, force = force) { keyword ->
+                search(source, keyword)
             }
         }.flatten().sortedByDescending { alternativeScore(song, it) }.distinctBy { it.uid }
     }
@@ -842,13 +850,13 @@ object SourceResolver {
         return versions.indices.filter { versions[it].containsMatchIn(text) }
     }
 
-    /** 本地歌曲联网取封面、歌词和下载时使用原有的默认平台解析。 */
+    /** 本地歌曲取封面和下载时使用默认平台解析。 */
     suspend fun matchOnline(context: Context, song: OnlineSong, background: Boolean = false, force: Boolean = false): OnlineSong? =
-        findLocalMatches(song, LOCAL_MATCH_SOURCE, force) { keyword ->
-            searchLocalMatches(context, LOCAL_MATCH_SOURCE, keyword, background)
+        findLocalMatches(song, force = force) { source, keyword ->
+            searchMatches(context, source, keyword, background)
         }.firstOrNull()
 
-    private suspend fun searchLocalMatches(context: Context, source: String, keyword: String, background: Boolean): List<OnlineSong> =
+    private suspend fun searchMatches(context: Context, source: String, keyword: String, background: Boolean): List<OnlineSong> =
         OnlineRepository.search(
             context, source, keyword, limit = 25,
             background = background, timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
@@ -856,9 +864,9 @@ object SourceResolver {
 
     private suspend fun findLocalMatches(
         song: OnlineSong,
-        source: String,
+        source: String = LOCAL_MATCH_SOURCE,
         force: Boolean = false,
-        search: suspend (String) -> List<OnlineSong>,
+        search: suspend (String, String) -> List<OnlineSong>,
     ): List<OnlineSong> =
         findMatchedSongs(
             song = song,
@@ -868,12 +876,11 @@ object SourceResolver {
             cacheNamespace = LOCAL_MATCH_CACHE,
             score = ::localMetadataScore,
             force = force,
-            search = search,
-        )
+        ) { keyword -> search(source, keyword) }
 
     /** 补全会保存匹配结果，需先比较各目录的同录音证据。 */
     internal suspend fun matchLocalInfo(context: Context, song: OnlineSong, background: Boolean = true): OnlineSong? =
-        matchLocalInfo(song) { source, keyword -> searchLocalMatches(context, source, keyword, background) }
+        matchLocalInfo(song) { source, keyword -> searchMatches(context, source, keyword, background) }
 
     internal suspend fun matchLocalInfo(
         song: OnlineSong,
@@ -888,7 +895,7 @@ object SourceResolver {
             localInfoSearchSlots.withPermit {
                 // 补全只等待这一小段时间。共享查询仍保留原预算，播放等待者可继续使用。
                 withTimeoutOrNull(LOCAL_INFO_PLATFORM_WAIT_MS) {
-                    findLocalMatches(song, source) { keyword -> search(source, keyword) }
+                    findLocalMatches(song, source, search = search)
                 }.orEmpty()
             }
         }.flatten()
@@ -951,23 +958,44 @@ object SourceResolver {
      * 歌词：由内置目录模块提供（音源脚本只负责播放解析）。
      * 当前平台无词时按同曲匹配换平台再取内置歌词。
      */
-    suspend fun lyric(context: Context, song: OnlineSong, background: Boolean = false, preferWordTimings: Boolean = false, force: Boolean = false): OnlineLyric? {
+    suspend fun lyric(context: Context, song: OnlineSong, background: Boolean = false, preferWordTimings: Boolean = false, force: Boolean = false): OnlineLyric? =
+        lyric(song, preferWordTimings, force, search = { source, keyword -> searchMatches(context, source, keyword, background) }) { target ->
+            OnlineRepository.lyric(context, target.source, target, background)
+        }
+
+    internal suspend fun lyric(
+        song: OnlineSong,
+        preferWordTimings: Boolean,
+        force: Boolean = false,
+        search: suspend (String, String) -> List<OnlineSong>,
+        loadLyrics: suspend (OnlineSong) -> OnlineLyric,
+    ): OnlineLyric? {
         return try {
-            val base = localAsOnline(context, song, background, force) ?: return null
-            suspend fun fetch(target: OnlineSong): OnlineLyric? = attempt {
-                // 仅缓存该平台成功完成的查询。网络失败或其它平台的失败不会封锁整首歌。
-                OnlineCache.refresh("${LYRIC_LOOKUP_PREFIX}${target.audioUid}", 30 * 60_000L, force = force, cancelWhenUnobserved = true) {
-                    OnlineRepository.lyric(context, target.source, target, background)
-                }
-            }?.takeIf { it.hasLyrics }
-            var fallback = fetch(base)
-            if (fallback != null && (!preferWordTimings || fallback.lxlyric.isNotBlank())) return fallback
-            // 本地补词复用现有同曲/版本匹配和最多三个候选；没有逐字时仍保留首个普通结果。
-            for (candidate in findAlternatives(context, base, background, force).take(3)) {
-                if (candidate.source == base.source) continue
-                val result = fetch(candidate) ?: continue
-                if (!preferWordTimings || result.lxlyric.isNotBlank()) return result
-                if (fallback == null) fallback = result
+            val generation = cacheGeneration
+            val base = if (song.source == LOCAL_SOURCE) {
+                findLocalMatches(song, force = force, search = search).firstOrNull()
+            } else song
+            var fallback: OnlineLyric? = null
+            suspend fun fetch(target: OnlineSong): OnlineLyric? {
+                val result = attempt {
+                    OnlineCache.refresh("$LYRIC_LOOKUP_PREFIX${target.audioUid}", 30 * 60_000L, force = force, cancelWhenUnobserved = true) {
+                        loadLyrics(target)
+                    }
+                }?.takeIf { it.hasLyrics } ?: return null
+                if (!preferWordTimings) return result
+                // 空壳、错版和损坏的逐字轨不能阻止后续候选；普通歌词仍可兜底。
+                val lines = LyricParser.parse(result.lyric, wordByWord = result.lxlyric)
+                if (lines.any { it.words.isNotEmpty() }) return result
+                if (fallback == null && lines.isNotEmpty()) fallback = result
+                return null
+            }
+            if (generation != cacheGeneration) return null
+            if (base != null) fetch(base)?.let { return it }
+            // 默认平台未找到本地歌曲时以本地版本为准，继续同录音匹配。
+            val alternatives = findAlternatives(base ?: song, force, base?.source ?: LOCAL_MATCH_SOURCE, search)
+            for (candidate in alternatives.take(3)) {
+                if (generation != cacheGeneration) return null
+                fetch(candidate)?.let { return it }
             }
             fallback
         } catch (_: FlightFencedException) {

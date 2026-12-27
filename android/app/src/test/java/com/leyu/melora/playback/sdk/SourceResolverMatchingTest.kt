@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 class SourceResolverMatchingTest {
@@ -371,6 +372,178 @@ class SourceResolverMatchingTest {
     }
 
     @Test
+    fun lyricLookupKeepsThePrimaryPlatformWhenItHasUsableLyrics() = runBlocking {
+        val local = song(source = "local")
+        val primary = local.copyRaw(source = "kw")
+        val online = song(source = "tx", songmid = "online")
+        val searches = ConcurrentLinkedQueue<String>()
+        val loads = ConcurrentLinkedQueue<OnlineSong>()
+        for ((input, expected) in listOf(local to primary, online to online)) {
+            val result = SourceResolver.lyric(input, preferWordTimings = false, search = { source, _ ->
+                searches += source
+                listOf(primary)
+            }) {
+                loads += it
+                plainLyric(it)
+            }
+            assertEquals(plainLyric(expected), result)
+        }
+        assertEquals(listOf("kw"), searches.toList())
+        assertEquals(listOf(primary, online), loads.toList())
+    }
+
+    @Test
+    fun localLyricsFallBackAfterKuwoMissWithoutAcceptingAnotherRecording() = runBlocking {
+        val local = song(source = "local")
+        val exact = local.copyRaw(source = "wy", songmid = "studio")
+        val remix = local.copyRaw(source = "kg", album = "Album (Remix)")
+        val cover = local.copyRaw(source = "tx", singer = "Another artist")
+        val otherDuration = local.copyRaw(source = "mg", interval = "04:15")
+        val searches = ConcurrentLinkedQueue<Pair<String, String>>()
+        val loads = ConcurrentLinkedQueue<OnlineSong>()
+        val result = SourceResolver.lyric(local, preferWordTimings = true, search = { source, keyword ->
+            searches += source to keyword
+            listOf(exact, remix, cover, otherDuration).filter { it.source == source }
+        }) {
+            loads += it
+            timedLyric(it)
+        }
+
+        assertEquals(timedLyric(exact), result)
+        assertEquals(PlatformSource.musicIds.map { it to "Track Artist" }.toSet(), searches.toSet())
+        assertEquals(PlatformSource.musicIds.size, searches.size)
+        assertEquals(listOf("kw"), searches.take(1).map { it.first })
+        assertEquals(listOf(exact), loads.toList())
+    }
+
+    @Test
+    fun localLyricFallbackRespectsWordPreferenceAndReusesMatchedSongs() = runBlocking {
+        val local = song(source = "local")
+        val plain = local.copyRaw(source = "kg")
+        val timed = local.copyRaw(source = "wy")
+        val searches = ConcurrentLinkedQueue<String>()
+        val loads = ConcurrentLinkedQueue<OnlineSong>()
+        suspend fun resolve(preferWords: Boolean): OnlineLyric? =
+            SourceResolver.lyric(local, preferWords, search = { source, _ ->
+                searches += source
+                listOf(plain, timed).filter { it.source == source }
+            }) {
+                loads += it
+                if (it == timed) timedLyric(it) else plainLyric(it)
+            }
+
+        assertEquals(timedLyric(timed), resolve(true))
+        assertEquals(listOf(plain, timed), loads.toList())
+        assertEquals(plainLyric(plain), resolve(false))
+        assertEquals(listOf(plain, timed), loads.toList()) // 两份歌词均命中缓存。
+        assertEquals(PlatformSource.musicIds.size + 3, searches.size)
+        assertEquals(2, searches.count { it == "kw" }) // 首轮空结果可以重试。
+        assertEquals(1, searches.count { it == plain.source })
+        assertEquals(1, searches.count { it == timed.source })
+    }
+
+    @Test fun unusableWordTrackDoesNotBlockRealTimingOrForceAnotherLookupForEnhancedLrc() = runBlocking {
+        val local = song(source = "local")
+        val first = local.copyRaw(source = "kw")
+        val next = local.copyRaw(source = "kg")
+        val result = SourceResolver.lyric(local, preferWordTimings = true, search = { source, _ ->
+            listOf(first, next).filter { it.source == source }
+        }) {
+            if (it == first) plainLyric(it).copy(lxlyric = "bad timing") else timedLyric(it)
+        }
+        assertEquals(timedLyric(next), result)
+        val enhanced = timedLyric(first).let { it.copy(lyric = it.lxlyric, lxlyric = "") }
+        val requested = ConcurrentLinkedQueue<String>()
+        assertEquals(enhanced, SourceResolver.lyric(local, preferWordTimings = true, force = true, search = { source, _ ->
+            requested += source
+            listOf(first)
+        }) { enhanced })
+        assertEquals(listOf("kw"), requested.toList())
+    }
+
+    @Test
+    fun localLyricFallbackSharesMatchingResultsWithLibraryCompletion() = runBlocking {
+        val local = song(source = "local")
+        val found = local.copyRaw(source = "wy")
+        assertEquals(found, SourceResolver.matchLocalInfo(local) { source, _ ->
+            if (source == found.source) listOf(found) else emptyList()
+        })
+
+        val searches = ConcurrentLinkedQueue<String>()
+        val result = SourceResolver.lyric(local, preferWordTimings = true, search = { source, _ ->
+            searches += source
+            emptyList()
+        }, loadLyrics = ::timedLyric)
+        assertEquals(timedLyric(found), result)
+        assertEquals((PlatformSource.musicIds - found.source).sorted(), searches.sorted())
+    }
+
+    @Test
+    fun localLyricFallbackKeepsTheFirstPlainResultWithinThreeCandidates() = runBlocking {
+        val local = song(source = "local")
+        val candidates = PlatformSource.musicIds.filterNot { it == "kw" }.associateWith { local.copyRaw(source = it) }
+        val loads = ConcurrentLinkedQueue<String>()
+        val result = SourceResolver.lyric(local, preferWordTimings = true, search = { source, _ ->
+            listOfNotNull(candidates[source])
+        }) {
+            loads += it.source
+            when (it.source) {
+                "kg" -> plainLyric(it)
+                "wy" -> error("offline")
+                "tx" -> OnlineLyric("")
+                else -> timedLyric(it)
+            }
+        }
+        assertEquals(plainLyric(candidates.getValue("kg")), result)
+        assertEquals(listOf("kg", "wy", "tx"), loads.toList())
+    }
+
+    @Test
+    fun localLyricsOnlyFetchValidatedCandidatesAndCanRetryAfterAllMisses() = runBlocking {
+        val local = song(source = "local")
+        val recovered = local.copyRaw(source = "tx", songmid = "recovered")
+        val searches = ConcurrentLinkedQueue<String>()
+        val loads = ConcurrentLinkedQueue<OnlineSong>()
+        suspend fun resolve(retry: Boolean): OnlineLyric? =
+            SourceResolver.lyric(local, preferWordTimings = false, search = { source, _ ->
+                searches += source
+                if (retry && source == recovered.source) listOf(recovered) else emptyList()
+            }) {
+                loads += it
+                plainLyric(it)
+            }
+
+        assertNull(resolve(false))
+        assertTrue(loads.isEmpty())
+        assertEquals(plainLyric(recovered), resolve(true))
+        assertEquals(PlatformSource.musicIds.size * 2, searches.size)
+        assertEquals(listOf(recovered), loads.toList())
+    }
+
+    @Test
+    fun clearingLocalMatchWhileKuwoIsPendingDoesNotStartFallback() = runBlocking {
+        withTimeout(3_000) {
+            val local = song(source = "local")
+            val searches = ConcurrentLinkedQueue<String>()
+            val started = CompletableDeferred<Unit>()
+            val pending = CompletableDeferred<List<OnlineSong>>()
+            val request = async {
+                SourceResolver.lyric(local, preferWordTimings = false, search = { source, _ ->
+                    searches += source
+                    if (source == "kw") {
+                        started.complete(Unit)
+                        pending.await()
+                    } else listOf(local.copyRaw(source = source))
+                }, loadLyrics = ::plainLyric)
+            }
+            started.await()
+            SourceResolver.clearCache()
+            assertNull(request.await())
+            assertEquals(listOf("kw"), searches.toList())
+        }
+    }
+
+    @Test
     fun findMatchedSongsFiltersTargetSourceSortsByScoreAndDeduplicatesByUid() = runBlocking {
         val original = song(source = "wy", songmid = "original")
         val low = song(source = "kg", songmid = "low", album = "", interval = "03:34")
@@ -670,6 +843,11 @@ class SourceResolverMatchingTest {
         assertEquals(2, searchCalls.get())
     }
 }
+
+private fun plainLyric(song: OnlineSong) = OnlineLyric("[00:00.000]海边的风", source = song.source, song = song)
+
+private fun timedLyric(song: OnlineSong) =
+    plainLyric(song).copy(lxlyric = "[00:00.000]<00:00.000>海边的风<00:02.000>")
 
 private fun song(
     source: String = "kw",
