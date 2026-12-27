@@ -2,4 +2,5 @@
 pub mod effects;
 pub mod library;
 pub mod pcm;
+pub mod resample;
 pub mod tempo;

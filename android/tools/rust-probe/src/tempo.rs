@@ -289,7 +289,7 @@ fn process(
 /// Returns the number of interleaved samples written, or zero for invalid sizes.
 /// Output needs room for round(input frames × 2/3) stereo frames.
 pub fn run(input: &[f32], output: &mut [f32], rate: usize) -> usize {
-    if !(4_000..=384_000).contains(&rate) || input.len() % CHANNELS != 0 {
+    if !(4_000..=384_000).contains(&rate) || !input.len().is_multiple_of(CHANNELS) {
         return 0;
     }
     let output_samples = ((input.len() + 1) / 3) * CHANNELS;

@@ -123,7 +123,7 @@ fn process_room(
 
 /// 处理交错立体声 Float32。每次调用从静音状态开始。
 pub fn run(input: &[f32], output: &mut [f32], rate: usize) -> usize {
-    if input.is_empty() || !(4_000..=384_000).contains(&rate) || input.len() % 2 != 0 {
+    if input.is_empty() || !(4_000..=384_000).contains(&rate) || !input.len().is_multiple_of(2) {
         return 0;
     }
     let Some(samples) = output.get_mut(..input.len()) else {
