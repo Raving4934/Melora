@@ -11,12 +11,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 纯 JVM 的客观校准：用确定性的多音测量RMS电平、频带倾向和极端输入边界（不是LUFS/主观试听）。
+ * 在宿主机上通过实际音效处理器测量多音 RMS 电平、频带倾向和极端输入边界。
  *
  * 这里不读取预设的实现参数。这样测试校准结果，而不是把当前 EQ 曲线重新编码一遍；
  * 预设可以调整内部参数，测试契约仍保持在 PCM 输出行为层。
  */
-class PcmEffectsVoicingTest {
+class PcmEffectsVoicingTest : FloatEffectsTest() {
     @Test
     fun broadbandMultisineRmsGainStaysWithinTwoDbAcrossSampleRates() {
         val frequencies = logSpacedFrequencies(count = 24, firstHz = 60.0, lastHz = 12_000.0)
@@ -126,13 +126,13 @@ class PcmEffectsVoicingTest {
         val burstPeriod = sampleRate / 400 // 2.5 ms high-amplitude polarity changes.
 
         for (initialPresetId in CALIBRATION_PRESET_IDS) {
-            val engine = PcmEffectsEngine(sampleRate, 2, AudioEffects.preset(initialPresetId))
+            val engine = processor(sampleRate, 2, AudioEffects.preset(initialPresetId))
             var inputPeak = 0.0
 
             for (frame in 0 until frames) {
                 if (frame % requestPeriod == 0) {
                     val nextPresetId = CALIBRATION_PRESET_IDS[(frame / requestPeriod) % CALIBRATION_PRESET_IDS.size]
-                    engine.request(AudioEffects.preset(nextPresetId))
+                    engine.select(AudioEffects.preset(nextPresetId))
                 }
 
                 val polarity = if ((frame / burstPeriod) % 2 == 0) 1.0 else -1.0
@@ -142,7 +142,7 @@ class PcmEffectsVoicingTest {
                 input[1] = right.toFloat()
                 inputPeak = max(inputPeak, abs(left))
 
-                engine.processFrame(input, output)
+                engine.render(input, output)
                 for (channel in output.indices) {
                     val value = output[channel]
                     assertTrue(
@@ -181,7 +181,7 @@ class PcmEffectsVoicingTest {
         presetId: String,
         frequencies: DoubleArray,
     ): Double {
-        val engine = PcmEffectsEngine(sampleRate, 1, AudioEffects.preset(presetId))
+        val engine = processor(sampleRate, 1, AudioEffects.preset(presetId))
         val input = FloatArray(1)
         val output = FloatArray(1)
         val warmupFrames = sampleRate / 8
@@ -198,7 +198,7 @@ class PcmEffectsVoicingTest {
                 amplitudePerTone = amplitudePerTone,
             )
             input[0] = sample.toFloat()
-            engine.processFrame(input, output)
+            engine.render(input, output)
             if (frame >= warmupFrames) {
                 inputEnergy += sample * sample
                 val processed = output[0].toDouble()

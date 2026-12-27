@@ -114,3 +114,57 @@ extern "C" fn dsp_flush(state: &mut Processor) {
 unsafe extern "C" fn dsp_release(state: *mut Processor) {
     drop(Box::from_raw(state));
 }
+
+mod effects;
+use effects::Effects;
+
+#[no_mangle]
+extern "C" fn effects_create(rate: i32, channels: i32, release: f64, damping: f64) -> *mut Effects {
+    if !(4000..=384000).contains(&rate) || !(1..=8).contains(&channels) {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Effects::new(
+        rate as usize,
+        channels as usize,
+        release,
+        damping,
+    )))
+}
+
+#[no_mangle]
+unsafe extern "C" fn effects_configure(
+    state: &mut Effects,
+    concert: u8,
+    params: *const f64,
+    len: usize,
+    reset: u8,
+) {
+    let coefficients = std::slice::from_raw_parts(params, len);
+    state.configure(concert != 0, coefficients, reset != 0);
+}
+
+#[no_mangle]
+unsafe extern "C" fn effects_process(
+    state: &mut Effects,
+    input: *const u8,
+    output: *mut u8,
+    size: usize,
+    width: i32,
+) -> i32 {
+    let bytes = match width {
+        2..=4 => width as usize,
+        0 | -1 => 4,
+        _ => return -1,
+    };
+    if size % (bytes * state.channels) != 0 || (input as usize).abs_diff(output as usize) < size {
+        return -1;
+    }
+    let src = std::slice::from_raw_parts(input, size);
+    let dst = std::slice::from_raw_parts_mut(output, size);
+    state.process(src, dst, width)
+}
+
+#[no_mangle]
+unsafe extern "C" fn effects_release(state: *mut Effects) {
+    drop(Box::from_raw(state));
+}

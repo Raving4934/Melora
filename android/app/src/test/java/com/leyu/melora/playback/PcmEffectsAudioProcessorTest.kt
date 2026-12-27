@@ -13,10 +13,15 @@ import kotlin.math.log10
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 
 class PcmEffectsAudioProcessorTest {
+    private val processors = mutableListOf<PcmEffectsAudioProcessor>()
+
+    @After fun releaseProcessors() = processors.forEach { it.reset() }
+
     private fun configured(
         preset: String = AudioEffects.OFF,
         encoding: Int = C.ENCODING_PCM_16BIT,
@@ -24,6 +29,7 @@ class PcmEffectsAudioProcessorTest {
         rate: Int = 48_000,
         report: (AudioEffects.State) -> Unit = {},
     ): PcmEffectsAudioProcessor = PcmEffectsAudioProcessor(AudioEffects.preset(preset), report).also {
+        processors.add(it)
         val format = AudioProcessor.AudioFormat(rate, channels, encoding)
         assertEquals(format, it.configure(format))
         assertTrue("off must remain active for hot switching", it.isActive)
@@ -188,6 +194,48 @@ class PcmEffectsAudioProcessorTest {
     }
 
     @Test
+    fun reselectingTheFadingManualCurveCancelsOnlyTheQueuedChange() {
+        val curve = AudioEffects.Preset("manual", equalizer = AudioEffects.preset("pop").equalizer)
+        val other = curve.copy(equalizer = AudioEffects.preset("bass").equalizer)
+        val uninterrupted = configured()
+        val processor = configured()
+        uninterrupted.select(curve)
+        processor.select(curve)
+        for ((frames, request) in listOf(512 to curve, 100 to other, 1787 to curve, 1 to curve)) {
+            processor.select(request)
+            val data = pcm(frames).bytes()
+            uninterrupted.queueInput(ByteBuffer.wrap(data))
+            val offset = ByteBuffer.allocateDirect(data.size + 1).put(0).put(data).apply { position(1) }
+            processor.queueInput(offset)
+            assertFalse(offset.hasRemaining())
+            assertArrayEquals(uninterrupted.output.bytes(), processor.output.bytes())
+            assertEquals(uninterrupted.renderedPreset, processor.renderedPreset)
+        }
+        assertEquals(curve, processor.renderedPreset)
+    }
+
+    @Test
+    fun repeatedBypassKeepsAll32BitsAtDryEndpointsAndAfterTheFade() {
+        val processor = configured(encoding = C.ENCODING_PCM_32BIT, channels = 1)
+        val raw = 0x3456789a
+        fun render(preset: String): ByteBuffer {
+            processor.select(AudioEffects.preset(preset))
+            val input = ByteBuffer.allocate(2402 * 4).order(ByteOrder.LITTLE_ENDIAN)
+            repeat(2402) { input.putInt(raw) }
+            processor.queueInput(input.apply { flip() })
+            assertEquals(preset, processor.renderedPreset?.id)
+            return processor.output
+        }
+        repeat(3) {
+            val wet = render("pop")
+            assertEquals(raw, wet.getInt(0))
+            assertNotEquals(raw, wet.getInt(2399 * 4))
+            val dry = render(AudioEffects.OFF)
+            for (frame in 2399..2401) assertEquals(raw, dry.getInt(frame * 4))
+        }
+    }
+
+    @Test
     fun bufferBoundariesDoNotChangeProcessedAudio() {
         val all = configured(preset = "concert")
         val chunked = configured(preset = "concert")
@@ -279,7 +327,7 @@ class PcmEffectsAudioProcessorTest {
     @Test
     fun selectingBeforeFormatPreparationUsesLatestSavedChoice() {
         val states = mutableListOf<AudioEffects.State>()
-        val processor = PcmEffectsAudioProcessor(report = states::add)
+        val processor = PcmEffectsAudioProcessor(report = states::add).also(processors::add)
         processor.select(AudioEffects.preset("concert")); processor.select(AudioEffects.preset("vocal"))
         assertEquals(AudioEffects.State(AudioEffects.preset("vocal"), AudioEffects.Phase.Idle), states.last())
         processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
@@ -290,7 +338,7 @@ class PcmEffectsAudioProcessorTest {
 
     @Test
     fun realMedia3PipelineCanFlushAndResetBeforePreparationAndRepeatedlyAfterStop() {
-        val processor = PcmEffectsAudioProcessor()
+        val processor = PcmEffectsAudioProcessor().also(processors::add)
         val pipeline = AudioProcessingPipeline(ImmutableList.of(processor))
         pipeline.flush(AudioProcessor.StreamMetadata.DEFAULT)
         repeat(2) { pipeline.reset() }
@@ -307,7 +355,7 @@ class PcmEffectsAudioProcessorTest {
 
     @Test
     fun realMedia3PipelineHotSwitchProducesDifferentStablePcmAndRestoresOffExactly() {
-        val processor = PcmEffectsAudioProcessor()
+        val processor = PcmEffectsAudioProcessor().also(processors::add)
         val pipeline = AudioProcessingPipeline(ImmutableList.of(processor))
         val format = AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT)
         assertEquals(format, pipeline.configure(format))
@@ -344,7 +392,7 @@ class PcmEffectsAudioProcessorTest {
 
     @Test
     fun realMedia3PipelineCanCleanUpAFailedReconfiguration() {
-        val processor = PcmEffectsAudioProcessor()
+        val processor = PcmEffectsAudioProcessor().also(processors::add)
         val pipeline = AudioProcessingPipeline(ImmutableList.of(processor))
         pipeline.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         pipeline.flush(AudioProcessor.StreamMetadata.DEFAULT)
@@ -358,7 +406,7 @@ class PcmEffectsAudioProcessorTest {
     @Test
     fun invalidFormatAndPartialFramesFailExplicitlyInsteadOfCorruptingChannels() {
         val states = mutableListOf<AudioEffects.State>()
-        val processor = PcmEffectsAudioProcessor(report = states::add)
+        val processor = PcmEffectsAudioProcessor(report = states::add).also(processors::add)
         for (format in listOf(
             AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_8BIT),
             AudioProcessor.AudioFormat(48_000, 9, C.ENCODING_PCM_16BIT),

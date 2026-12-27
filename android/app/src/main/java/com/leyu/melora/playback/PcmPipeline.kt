@@ -130,6 +130,10 @@ internal object NativeDsp {
     external fun read(handle: Long, output: ByteBuffer, size: Int): Int
     external fun flush(handle: Long)
     external fun release(handle: Long)
+    external fun createEffects(rate: Int, channels: Int, release: Double, damping: Double): Long
+    external fun configureEffects(handle: Long, concert: Boolean, values: DoubleArray?, reset: Boolean): Boolean
+    external fun processEffects(handle: Long, input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer, width: Int): Int
+    external fun releaseEffects(handle: Long)
 }
 
 /** 只在浮点处理后的输出边界量化一次。原始整数直通不进入这里。 */

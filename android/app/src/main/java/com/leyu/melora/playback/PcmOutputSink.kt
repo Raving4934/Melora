@@ -230,6 +230,7 @@ internal class PcmOutputSink(
         pipeline = null
         val current = stream ?: openOutput(session, request, pcm, carrier) ?: return false
         val directDsd = route.dsdDecision is DsdCarrier
+        if ((directDsd || route.direct) && effects.isActive) effects.reset()
         if (!directDsd) pipeline = buildPipeline(request, current.format, speed, presentationTimeUs)
         current.timeline.mark(presentationTimeUs, speed.speed, discontinuity && !newTrack, request.takeIf { directDsd })
         applied = speed
@@ -271,7 +272,6 @@ internal class PcmOutputSink(
     }
 
     private fun buildPipeline(request: PlaybackInput, output: Format, speed: PlaybackParameters, timeUs: Long): AudioPipeline {
-        if (route.direct && effects.isActive) effects.reset()
         val start = newTrack && (offsetUs == C.TIME_UNSET || timeUs <= offsetUs)
         val pcm = PcmPipeline(request.pcm, request.mappingFor(output.channelCount), output.pcmEncoding, start,
             effectsEnabled = !route.direct, speed = speed, chain = processors, outputRate = output.sampleRate)
@@ -422,6 +422,7 @@ internal class PcmOutputSink(
     private fun resetPipeline(reuseOutput: Boolean = false) {
         processors.onDiscontinuity()
         pipeline?.reset()
+        if (effects.isActive) effects.reset()
         pipeline = null
         probe.reset()
         writing = false

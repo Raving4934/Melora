@@ -5,7 +5,17 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal val PCM_PROCESSING_RATES = 4_000..384_000
 
 /** 常驻Media3 PCM节点：主线程只发布目标，全部滤波/淡化状态留在音频线程。 */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -23,9 +33,7 @@ internal class PcmEffectsAudioProcessor(
     @Volatile private var configured = false
     private var lastReported: AudioEffects.State? = null
     var retainHistoryOnNextFlush = false
-    private var engine: PcmEffectsEngine? = null
-    private var floatBlock = FloatArray(0)
-    private var byteBlock = ByteArray(0)
+    private var engine: EffectStream? = null
 
     fun select(preset: AudioEffects.Preset) = synchronized(requestLock) {
         val phase = lastReported?.phase
@@ -64,7 +72,8 @@ internal class PcmEffectsAudioProcessor(
             // Sonic 切速仅重配时间拉伸器，同一 PCM 流的滤波器和混响应继续使用已有样本。
             if (!retainHistory) current.reset(request.preset)
         } else {
-            engine = PcmEffectsEngine(rate, channels, request.preset)
+            current?.close()
+            engine = EffectStream(rate, channels, request.preset)
         }
         configured = true
         publish(request, AudioEffects.Phase.Idle)
@@ -78,116 +87,11 @@ internal class PcmEffectsAudioProcessor(
             val frameBytes = inputAudioFormat.bytesPerFrame
             val totalBytes = inputBuffer.remaining()
             check(totalBytes % frameBytes == 0) { "PCM帧不完整" }
-            processor.request(request.preset)
-            val output = replaceOutputBuffer(totalBytes)
-            val encoding = inputAudioFormat.encoding
-            val channels = inputAudioFormat.channelCount
-            if (processor.isBypassed) {
-                output.put(inputBuffer).flip()
-            } else if (encoding == C.ENCODING_PCM_FLOAT) {
-                val totalFrames = totalBytes / frameBytes
-                val totalSamples = totalFrames * channels
-                if (floatBlock.size < totalSamples) floatBlock = FloatArray(totalSamples)
-                inputBuffer.asFloatBuffer().get(floatBlock, 0, totalSamples)
-                inputBuffer.position(inputBuffer.limit())
-                processor.processBlock(floatBlock, totalFrames)
-                output.asFloatBuffer().put(floatBlock, 0, totalSamples)
-                output.position(0)
-                output.limit(totalBytes)
-            } else {
-                output.put(inputBuffer).flip()
-                val totalFrames = totalBytes / frameBytes
-                val totalSamples = totalFrames * channels
-                if (byteBlock.size < totalBytes) byteBlock = ByteArray(totalBytes)
-                if (floatBlock.size < totalSamples) floatBlock = FloatArray(totalSamples)
-                output.get(byteBlock, 0, totalBytes)
-                val bytes = byteBlock
-                val floats = floatBlock
-                when (encoding) {
-                    C.ENCODING_PCM_16BIT -> {
-                        var bi = 0
-                        for (si in 0 until totalSamples) {
-                            val s = ((bytes[bi].toInt() and 0xFF) or (bytes[bi + 1].toInt() shl 8)).toShort()
-                            floats[si] = (s / 32768.0).toFloat()
-                            bi += 2
-                        }
-                    }
-                    C.ENCODING_PCM_24BIT -> {
-                        var bi = 0
-                        for (si in 0 until totalSamples) {
-                            val v = (bytes[bi].toInt() and 0xFF) or
-                                ((bytes[bi + 1].toInt() and 0xFF) shl 8) or
-                                (bytes[bi + 2].toInt() shl 16)
-                            floats[si] = (v / 8388608.0).toFloat()
-                            bi += 3
-                        }
-                    }
-                    C.ENCODING_PCM_32BIT -> {
-                        var bi = 0
-                        for (si in 0 until totalSamples) {
-                            val v = (bytes[bi].toInt() and 0xFF) or
-                                ((bytes[bi + 1].toInt() and 0xFF) shl 8) or
-                                ((bytes[bi + 2].toInt() and 0xFF) shl 16) or
-                                (bytes[bi + 3].toInt() shl 24)
-                            floats[si] = (v / 2147483648.0).toFloat()
-                            bi += 4
-                        }
-                    }
-                    else -> error("无效的 PCM 编码 $encoding")
-                }
-                if (processor.processBlock(floats, totalFrames)) {
-                    val modStart = processor.modifiedStartFrame
-                    val modEnd = processor.modifiedEndFrame
-                    val startSample = modStart * channels
-                    val endSample = modEnd * channels
-                    val startByte = modStart * frameBytes
-                    val byteCount = (modEnd - modStart) * frameBytes
-                    when (encoding) {
-                        C.ENCODING_PCM_16BIT -> {
-                            var bi = startByte
-                            for (si in startSample until endSample) {
-                                val f = floats[si]
-                                val d = if (f.isFinite()) f.toDouble() else 0.0
-                                val v = (d * 32768.0).roundToInt().coerceIn(-32768, 32767)
-                                bytes[bi] = v.toByte()
-                                bytes[bi + 1] = (v shr 8).toByte()
-                                bi += 2
-                            }
-                        }
-                        C.ENCODING_PCM_24BIT -> {
-                            var bi = startByte
-                            for (si in startSample until endSample) {
-                                val f = floats[si]
-                                val d = if (f.isFinite()) f.toDouble() else 0.0
-                                val v = (d * 8388608.0).roundToInt().coerceIn(-8388608, 8388607)
-                                bytes[bi] = v.toByte()
-                                bytes[bi + 1] = (v shr 8).toByte()
-                                bytes[bi + 2] = (v shr 16).toByte()
-                                bi += 3
-                            }
-                        }
-                        C.ENCODING_PCM_32BIT -> {
-                            var bi = startByte
-                            for (si in startSample until endSample) {
-                                val f = floats[si]
-                                val d = if (f.isFinite()) f.toDouble() else 0.0
-                                val v = (d * 2147483648.0).roundToInt()
-                                bytes[bi] = v.toByte()
-                                bytes[bi + 1] = (v shr 8).toByte()
-                                bytes[bi + 2] = (v shr 16).toByte()
-                                bytes[bi + 3] = (v shr 24).toByte()
-                                bi += 4
-                            }
-                        }
-                        else -> error("无效的 PCM 编码 $encoding")
-                    }
-                    output.position(startByte)
-                    output.put(bytes, startByte, byteCount)
-                }
-                output.position(0)
-                output.limit(totalBytes)
-            }
-            renderedPreset = request.preset.takeIf { processor.settledPresetId == it.id }
+            val width = if (inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
+                frameBytes / inputAudioFormat.channelCount
+            } else if (inputBuffer.order() == ByteOrder.LITTLE_ENDIAN) 0 else -1
+            val settled = processor.process(inputBuffer, replaceOutputBuffer(totalBytes), width, request.preset)
+            renderedPreset = request.preset.takeIf { settled }
             publish(request, if (renderedPreset != null) {
                 AudioEffects.Phase.Applied
             } else AudioEffects.Phase.Applying)
@@ -202,9 +106,8 @@ internal class PcmEffectsAudioProcessor(
         renderedPreset = null
         retainHistoryOnNextFlush = false
         configured = false
+        engine?.close()
         engine = null
-        floatBlock = FloatArray(0)
-        byteBlock = ByteArray(0)
         publish(selection, AudioEffects.Phase.Idle)
     }
 
@@ -217,6 +120,116 @@ internal class PcmEffectsAudioProcessor(
             report(next)
         }
     }
+}
+
+/** 播放线程独占。常态原声不创建混响延迟线，只有切换时才传入新的滤波器系数。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class EffectStream(
+    val sampleRate: Int,
+    val channelCount: Int,
+    initial: AudioEffects.Preset,
+) : AutoCloseable {
+    private var handle = 0L
+    private var target = initial
+    private var sent = initial
+    private var scratch = AudioProcessor.EMPTY_BUFFER
+
+    fun reset(preset: AudioEffects.Preset) {
+        target = preset
+        sent = preset
+        if (!preset.enabled) close() else if (handle != 0L) configure(true)
+    }
+
+    private fun configure(reset: Boolean) {
+        // 再次选中正在淡入的目标时，仅撤销排队的曲线。同一手调 ID 可以有不同参数。
+        val values = if (!reset && sent == target) null else sent.equalizer.coefficients(sampleRate.toDouble())
+        check(NativeDsp.configureEffects(handle, sent.concert, values, reset))
+    }
+
+    fun process(input: ByteBuffer, output: ByteBuffer, width: Int, preset: AudioEffects.Preset): Boolean {
+        if (handle == 0L) {
+            if (!sent.enabled && sent == preset) {
+                output.put(input).flip()
+                return true
+            }
+            handle = NativeDsp.createEffects(sampleRate, channelCount,
+                1.0 - exp(-1.0 / (sampleRate * 0.12)), 1.0 - exp(-2.0 * PI * 4_000.0 / sampleRate))
+            configure(true)
+        }
+        if (sent != preset) {
+            sent = preset
+            configure(false)
+        }
+        val size = input.remaining()
+        val source = if (input.isDirect) input else {
+            if (scratch.capacity() < size) scratch = ByteBuffer.allocateDirect(size)
+            scratch.clear()
+            scratch.put(input).flip()
+            scratch
+        }
+        val phase = NativeDsp.processEffects(handle, source, source.position(), size, output, width)
+        check(phase >= 0)
+        input.position(input.limit())
+        output.limit(size)
+        // 0 已完成，1 正在淡入，2 前一次淡入未结束且还有排队的请求。
+        if (phase != 2) target = sent
+        if (phase == 0 && !sent.enabled) close()
+        return phase == 0
+    }
+
+    override fun close() {
+        if (handle != 0L) NativeDsp.releaseEffects(handle)
+        handle = 0L
+    }
+}
+
+/** 保留 JVM 数学函数的舍入。首项是补偿增益，随后每段为 RBJ 的 b0/b1/b2/a1/a2。 */
+private fun GraphicEq.coefficients(rate: Double): DoubleArray {
+    if (!active) return doubleArrayOf(1.0)
+    val frequencies = GraphicEq.frequencies
+    val values = DoubleArray(1 + frequencies.lastIndex * 5)
+    var n = 1
+    for (i in 1 until frequencies.size) {
+        val frequency = sqrt(frequencies[i - 1].toDouble() * frequencies[i])
+        val delta = (gains[i] - gains[i - 1]).toDouble()
+        if (frequency >= rate * 0.45 || abs(delta) <= 0.0001) continue
+        val a = 10.0.pow(delta / 40.0)
+        val omega = 2.0 * PI * frequency / rate
+        val c = cos(omega)
+        val beta = sqrt(a) * sin(omega) * sqrt((a + 1.0 / a) * 0.25 + 2.0)
+        val plus = a + 1.0
+        val minus = a - 1.0
+        val numerator = plus + minus * c
+        val denominator = plus - minus * c
+        val d = denominator + beta
+        values[n++] = a * (numerator + beta) / d
+        values[n++] = -2.0 * a * (minus + plus * c) / d
+        values[n++] = a * (numerator - beta) / d
+        values[n++] = 2.0 * (minus - plus * c) / d
+        values[n++] = (denominator - beta) / d
+    }
+    val gain = 10.0.pow(gains.first() / 20.0)
+    val upperHz = minOf(12_000.0, rate * 0.45)
+    var sum = 0.0
+    for (i in 0 until 64) {
+        val hz = 60.0 * (upperHz / 60.0).pow((i + 0.5) / 64.0)
+        val omega = 2.0 * PI * hz / rate
+        val c = cos(omega)
+        val s = sin(omega)
+        val c2 = 2.0 * c * c - 1.0
+        val s2 = 2.0 * s * c
+        var power = gain * gain
+        for (j in 1 until n step 5) {
+            val nr = values[j] + values[j + 1] * c + values[j + 2] * c2
+            val ni = values[j + 1] * s + values[j + 2] * s2
+            val dr = 1.0 + values[j + 3] * c + values[j + 4] * c2
+            val di = values[j + 3] * s + values[j + 4] * s2
+            power *= (nr * nr + ni * ni) / (dr * dr + di * di)
+        }
+        sum += power
+    }
+    values[0] = gain / sqrt(sum / 64.0)
+    return values.copyOf(n)
 }
 
 /** 按既有字宽读取样本。观察播放数据时校正字节序，不改变缓冲区。 */
