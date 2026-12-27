@@ -6,6 +6,7 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -23,25 +24,44 @@ class FastSonicAudioProcessorTest {
         source: ByteBuffer,
         format: AudioProcessor.AudioFormat,
         chunkFrames: Int = 1_024,
+        outputRate: Int = format.sampleRate,
     ): ByteArray {
-        assertEquals(format, processor.configure(format))
+        assertEquals(
+            AudioProcessor.AudioFormat(outputRate, format.channelCount, format.encoding),
+            processor.configure(format),
+        )
         processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
         val out = ByteArrayOutputStream()
+        queueChunks(processor, source, format, chunkFrames, out)
+        finish(processor, out)
+        return out.toByteArray()
+    }
+
+    private fun queueChunks(
+        processor: AudioProcessor,
+        source: ByteBuffer,
+        format: AudioProcessor.AudioFormat,
+        chunkFrames: Int,
+        out: ByteArrayOutputStream,
+    ) {
         val input = source.duplicate().order(ByteOrder.nativeOrder())
         val limit = input.limit()
         val chunkBytes = chunkFrames * format.bytesPerFrame
         while (input.position() < limit) {
             input.limit(minOf(limit, input.position() + chunkBytes))
             processor.queueInput(input)
+            assertEquals("chunk must be fully consumed", input.limit(), input.position())
             drain(processor, out)
         }
+    }
+
+    private fun finish(processor: AudioProcessor, out: ByteArrayOutputStream) {
         processor.queueEndOfStream()
         var spins = 0
         while (!processor.isEnded) {
             drain(processor, out)
             check(++spins < 10_000) { "processor did not end" }
         }
-        return out.toByteArray()
     }
 
     private fun drain(processor: AudioProcessor, out: ByteArrayOutputStream) {
@@ -165,6 +185,94 @@ class FastSonicAudioProcessorTest {
                 }
             }
         }
+    }
+
+    private fun makeFixedInput(format: AudioProcessor.AudioFormat, frames: Int): ByteBuffer {
+        val input = ByteBuffer.allocateDirect(frames * format.bytesPerFrame).order(ByteOrder.nativeOrder())
+        for (frame in 0 until frames) {
+            for (channel in 0 until format.channelCount) {
+                val wave = (frame * (107 + 23 * channel) % 4093) * 12 - 24_552
+                val noise = (((frame * 61 xor channel * 13) and 127) - 64) * 13
+                val sample = if (frame % 521 < 9) 0 else wave + noise
+                if (format.encoding == C.ENCODING_PCM_FLOAT) {
+                    input.putFloat(sample / 32_768f)
+                } else {
+                    input.putShort(sample.toShort())
+                }
+            }
+        }
+        return input.apply { flip() }
+    }
+
+    private data class GoldenCase(
+        val input: AudioProcessor.AudioFormat,
+        val rate: Int,
+        val speed: Float,
+        val pitch: Float,
+        val sha256: String,
+    )
+
+    @Test
+    fun matchesKotlinBaselineForChunkedHighRateTempoPitchAndRateChanges() {
+        // SHA-256 取自 1a7db22d 的 Kotlin FastSonic，输入只用整数运算构造。
+        val cases = listOf(
+            GoldenCase(AudioProcessor.AudioFormat(88_200, 1, C.ENCODING_PCM_FLOAT), 88_200, 0.75f, 1f,
+                "4bfee07aa55fd0dc850f4189ddbb710f5d996b9ccbf8473f579867b70a97301b"),
+            GoldenCase(AudioProcessor.AudioFormat(96_000, 3, C.ENCODING_PCM_16BIT), 48_000, 0.4f, 1.25f,
+                "8f6ee6c1663a207771d6afe8eff3abbad367ebb7019cdfb80ccea503fb8bc89e"),
+            GoldenCase(AudioProcessor.AudioFormat(192_000, 2, C.ENCODING_PCM_FLOAT), 176_400, 1.5f, 1.1f,
+                "6978839ad507c404232c502ed24e8a7a6924f1efe55748586d4b9d25c86be13c"),
+            GoldenCase(AudioProcessor.AudioFormat(384_000, 2, C.ENCODING_PCM_16BIT), 192_000, 2.75f, 1.1f,
+                "63be51620909fcca516c53324e9fccc250894bfe1da1ffc1c4ee469b4bf52d07"),
+        )
+        for ((format, rate, speed, pitch, expected) in cases) {
+            val processor = FastSonicAudioProcessor().apply {
+                setSpeed(speed)
+                setPitch(pitch)
+                setOutputSampleRateHz(rate)
+            }
+            val source = makeFixedInput(format, format.sampleRate / 5 + 31)
+            val actual = runProcessor(processor, source, format, chunkFrames = 509, outputRate = rate)
+            val digest = MessageDigest.getInstance("SHA-256").digest(actual).joinToString("") { "%02x".format(it) }
+            assertEquals(format.toString(), expected, digest)
+            assertEquals(source.remaining().toLong(), processor.getProcessedInputBytes())
+        }
+    }
+
+    @Test
+    fun drainsOldSpeedBeforeSwitchAndDiscardsQueuedFramesOnSameFormatFlush() {
+        val format = AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_FLOAT)
+        val source = makeFixedInput(format, 9_421)
+        val oldOutput = runProcessor(FastSonicAudioProcessor().apply { setSpeed(0.75f) }, source, format, 509)
+        val newOutput = runProcessor(FastSonicAudioProcessor().apply { setSpeed(1.8f) }, source, format, 509)
+        val processor = FastSonicAudioProcessor().apply { setSpeed(0.75f) }
+        assertEquals(format, processor.configure(format))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        val draining = ByteArrayOutputStream()
+        queueChunks(processor, source, format, 509, draining)
+        assertTrue(draining.size() > 0)
+        assertTrue(processor.getProcessedInputBytes() < source.remaining().toLong())
+
+        processor.setSpeed(1.8f)
+        finish(processor, draining)
+        assertArrayEquals(oldOutput, draining.toByteArray())
+        assertEquals(source.remaining().toLong(), processor.getProcessedInputBytes())
+
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        processor.queueInput(source.duplicate().order(ByteOrder.nativeOrder()))
+        assertTrue(processor.getProcessedInputBytes() > 0)
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        assertFalse(processor.isEnded)
+        assertFalse(processor.output.hasRemaining())
+        assertEquals(0L, processor.getProcessedInputBytes())
+
+        val resumed = ByteArrayOutputStream()
+        queueChunks(processor, source, format, 509, resumed)
+        finish(processor, resumed)
+        assertArrayEquals(newOutput, resumed.toByteArray())
+        processor.reset()
+        assertFalse(processor.isActive)
+        assertFalse(processor.output.hasRemaining())
     }
 
     @Test

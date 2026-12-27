@@ -2,7 +2,6 @@
 pub mod effects;
 pub mod library;
 pub mod resample;
-pub mod tempo;
 
 // 唯一 JNI 入口的内部 C ABI。两个 direct buffer 由隔离评测端独占，均从偏移 0 开始。
 #[cfg(target_os = "android")]
@@ -49,7 +48,6 @@ unsafe extern "C" fn melora_probe(
     let samples = match op {
         2 => effects::run(input, output, rate),
         3 => resample::run(input, output, rate),
-        4 => tempo::run(input, output, rate),
         _ => return -1,
     };
     (samples * 4) as i32

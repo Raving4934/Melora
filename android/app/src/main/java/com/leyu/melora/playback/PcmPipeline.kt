@@ -122,6 +122,11 @@ internal object NativeDsp {
     init { System.loadLibrary("melora_dsp") }
 
     external fun pack(input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer, capacity: Int, width: Int): Int
+    external fun create(rate: Int, channels: Int, speed: Float, pitch: Float, outputRate: Int, floats: Boolean): Long
+    external fun queue(handle: Long, input: ByteBuffer?, offset: Int, size: Int): Long
+    external fun read(handle: Long, output: ByteBuffer, size: Int): Int
+    external fun flush(handle: Long)
+    external fun release(handle: Long)
 }
 
 /** 只在浮点处理后的输出边界量化一次。原始整数直通不进入这里。 */

@@ -38,10 +38,10 @@ class RustProbe : Instrumentation() {
             if (only != "kt") System.loadLibrary("probe")
             for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
                 val input = signal(rate)
-                for (op in listOf(2, 3, 4)) compare(op, rate, input)
+                for (op in listOf(2, 3)) compare(op, rate, input)
             }
             compare(5, 0, library())
-            report.appendLine("OK rows=13 mode=$only pssKiB=${Debug.getPss()}")
+            report.appendLine("OK rows=9 mode=$only pssKiB=${Debug.getPss()}")
         }.exceptionOrNull()
         if (status != null) report.appendLine(status.stackTraceToString())
         finish(if (status == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -116,11 +116,7 @@ class RustProbe : Instrumentation() {
     }
 
     private fun compare(op: Int, rate: Int, input: ByteBuffer) {
-        val capacity = when (op) {
-            3 -> 48_000 * 8
-            4 -> (rate * 2 + 1) / 3 * 8
-            else -> input.capacity()
-        }
+        val capacity = if (op == 3) 48_000 * 8 else input.capacity()
         val key = "$op/$rate"
         val native = if (only == "kt") null else direct(capacity)
         val kotlin = if (only == "rs") null else reference(op, rate, input)
@@ -147,11 +143,11 @@ class RustProbe : Instrumentation() {
         check(actual.remaining() == ref.remaining()) { "$key bytes Kotlin=${ref.remaining()} Rust=${actual.remaining()}" }
         val bytes = ref.remaining()
         var error = 0f
-        if (op in 2..4) {
+        if (op in 2..3) {
             while (actual.hasRemaining()) error = maxOf(error, abs(actual.float - ref.float))
             check(error <= 1e-6f) { "$key maxAbs=$error" }
         } else {
-            check(actual == ref) { "$key PCM or index mismatch" }
+            check(actual == ref) { "$key index mismatch" }
         }
         val times = Array(2) { LongArray(10) }
         val wall = Array(2) { LongArray(10) }
@@ -191,11 +187,7 @@ class RustProbe : Instrumentation() {
                 output.apply { flip() }
             }
         }
-        val processor: AudioProcessor = when (op) {
-            2 -> PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
-            4 -> FastSonicAudioProcessor().apply { setSpeed(1.5f) }
-            else -> error("unknown operation")
-        }
+        val processor = PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
         processor.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))
         return {
             processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
