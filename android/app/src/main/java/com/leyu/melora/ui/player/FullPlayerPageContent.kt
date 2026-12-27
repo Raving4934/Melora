@@ -261,6 +261,9 @@ import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.PlaybackSignalKey
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.leyu.melora.ui.settings.GraphicEqualizer
+import com.leyu.melora.ui.settings.GraphicEqualizerInset
+import com.leyu.melora.ui.settings.GraphicEqualizerLayout
+import com.leyu.melora.ui.settings.graphicEqualizerLayout
 import com.leyu.melora.ui.settings.graphicEqGainLabel
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.MAX_PLAYBACK_SPEED
@@ -2957,6 +2960,7 @@ private val audioEffectIcons by lazy {
 }
 
 private val ToneIconSize = 42.dp
+private val EqualizerPageSpacing = 12.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -3000,14 +3004,17 @@ internal fun AudioEffectsBottomSheet(
                     maxWidth >= cell * 2 + 36.dp -> 2
                     else -> 1
                 }
-                // 两页共享高度，短窗口由各页整体滚动。切换选项和推页都不改变抽屉锚点。
+                val equalizer = graphicEqualizerLayout(maxWidth - GraphicEqualizerInset * 2)
+                // 为两页中较高的一页预留空间，短窗口内整页滚动，推入或返回时把手不跳动。
                 val extraRows = presets.size / columns - 2
-                val height = 324.dp + 84.dp * extraRows + with(LocalDensity.current) { 54.sp.toDp() - 54.dp }
+                val presetHeight = 324.dp + 84.dp * extraRows
+                val editorHeight = 48.dp + EqualizerPageSpacing * 2 + equalizer.height
+                val fontGrowth = with(LocalDensity.current) { (54.sp.toDp() - 54.dp).coerceAtLeast(0.dp) }
                 DetailPageHost(
                     target = Unit.takeIf { editing },
-                    modifier = Modifier.height(height),
+                    modifier = Modifier.height(maxOf(presetHeight, editorHeight) + fontGrowth),
                     detailBackground = Color.Transparent,
-                    detail = { EqualizerPage(tuning, onBack = { editing = false }, onChange = ::update) },
+                    detail = { EqualizerPage(tuning, equalizer, onBack = { editing = false }, onChange = ::update) },
                 ) {
                     TuningPresets(tuning, presets.chunked(columns), onOpen = { editing = true }, onChange = ::update)
                 }
@@ -3085,13 +3092,18 @@ private fun TuningPresets(
 }
 
 @Composable
-private fun EqualizerPage(tuning: SoundTuning, onBack: () -> Unit, onChange: (SoundTuning) -> Unit) {
+private fun EqualizerPage(
+    tuning: SoundTuning,
+    layout: GraphicEqualizerLayout,
+    onBack: () -> Unit,
+    onChange: (SoundTuning) -> Unit,
+) {
     val palette = currentMeloraSheetPalette()
     val manual = tuning.isManual
     var band by remember { mutableStateOf<Int?>(null) }
     val pageActive = LocalPageActive.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-        .focusProperties { canFocus = pageActive }.padding(horizontal = 8.dp)) {
+        .focusProperties { canFocus = pageActive }.padding(horizontal = GraphicEqualizerInset)) {
         Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
                 Icon(MeloraIcons.Back, stringResource(R.string.dsp_back), tint = palette.textMain)
@@ -3125,11 +3137,11 @@ private fun EqualizerPage(tuning: SoundTuning, onBack: () -> Unit, onChange: (So
                 } else Spacer(slot)
             }
         }
-        Spacer(Modifier.height(12.dp))
-        GraphicEqualizer(tuning.curve, tuning.baseCurve, band, onActiveBandChange = { band = it }) { index, gain ->
+        Spacer(Modifier.height(EqualizerPageSpacing))
+        GraphicEqualizer(layout, tuning.curve, tuning.baseCurve, band, onActiveBandChange = { band = it }) { index, gain ->
             onChange(MeloraSettings.soundTuning.value.withGain(index, gain))
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(EqualizerPageSpacing))
     }
 }
 

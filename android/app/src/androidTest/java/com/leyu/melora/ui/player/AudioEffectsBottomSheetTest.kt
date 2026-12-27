@@ -2,6 +2,7 @@ package com.leyu.melora.ui.player
 
 import android.content.res.Configuration
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -9,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -194,6 +196,42 @@ class AudioEffectsBottomSheetTest {
         compose.runOnIdle { assertEquals(GraphicEq(), MeloraSettings.soundTuning.value.curve) }
     }
 
+    @Test fun standardPhoneWidthsKeepTenBandsOnOneBaselineAtExtremeGains() {
+        // 固定真实 Dialog 在窄屏内，通过内容密度改变可用宽度，避免目标宽度超过宿主窗口。
+        val dialogWidth = 300
+        val contentWidth = mutableIntStateOf(320)
+        compose.setContent {
+            val density = LocalDensity.current.density * dialogWidth / contentWidth.intValue
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1f)) {
+                AudioEffectsBottomSheet(onDismiss = {}, colors = DarkPlayerColors)
+            }
+        }
+        compose.awaitStable(option(R.string.dsp_equalizer))
+        val sliders = GraphicEq.frequencies.indices.map { compose.onNodeWithTag("eq-graphic-band-$it") }.toTypedArray()
+        compose.withDialogViewport(widthDp = dialogWidth, heightDp = 460) {
+            for (width in listOf(320, 360, 393)) {
+                compose.runOnIdle { contentWidth.intValue = width }
+                openEditor()
+                compose.awaitStable(sliders.first())
+                sliders.forEach { it.assertIsDisplayed() }
+                val before = compose.boundsInSameFrame(*sliders)
+                before.zipWithNext().forEach { (left, right) ->
+                    assertTrue("${width}dp 下滑杆应从左到右顺序排列", left.right <= right.left + 1f)
+                    assertEquals("${width}dp 下滑杆应共用零增益基准线", left.center.y, right.center.y, 1f)
+                }
+
+                sliders[0].performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(29.9f)) }
+                sliders[1].performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(-29.9f)) }
+                compose.runOnIdle {
+                    assertEquals(listOf(29.9f, -29.9f), MeloraSettings.soundTuning.value.curve.gains.take(2))
+                }
+                assertEquals("${width}dp 下增益标签变化不能移动滑杆", before, compose.boundsInSameFrame(*sliders))
+                backToPresets()
+                compose.runOnIdle { MeloraSettings.updateSoundTuning(SoundTuning()) }
+            }
+        }
+    }
+
     @Test fun englishLargeTextKeepsBandsStillWhenHeaderActionChanges() {
         val config = Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) }
         val english = context.createConfigurationContext(config).resources
@@ -299,9 +337,14 @@ class AudioEffectsBottomSheetTest {
             compose.withDialogViewport(widthDp = 300, heightDp = 220) {
                 option(R.string.dsp_tone_speech).performScrollTo().assertIsDisplayed().performClick()
                 openEditor()
+                compose.onNodeWithTag("eq-graphic-band-0").performScrollTo().assertIsDisplayed()
                 val lastBand = compose.onNodeWithTag("eq-graphic-band-9")
-                lastBand.performScrollTo().assertIsDisplayed()
-                    .performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(3f)) }
+                lastBand.assertIsNotDisplayed()
+                val visibleBand = lastBand.performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+                compose.runOnIdle {
+                    assertEquals("滚动后应完整显示最末滑杆", visibleBand.size.height.toFloat(), visibleBand.boundsInRoot.height, 1f)
+                }
+                lastBand.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(3f)) }
                 compose.runOnIdle {
                     assertEquals(SoundTuning.MANUAL, MeloraSettings.soundTuning.value.tone)
                     assertEquals(3f, MeloraSettings.soundTuning.value.curve.gains.last())

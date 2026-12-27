@@ -10,7 +10,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,6 +70,12 @@ private val gainSteps = ((gainRange.endInclusive - gainRange.start) * gainStepsP
 private const val fineGainDb = 6f
 private const val fineTravel = 0.3f
 private val railInset = 12.dp
+internal val GraphicEqualizerInset = 6.dp
+private val bandRowSpacing = 12.dp
+private val bandLabelSpacing = 4.dp
+private val groupTopSpacing = 6.dp
+private val groupLabelSpacing = 3.dp
+private val groupDividerThickness = 1.dp
 private val bandGroups = listOf(
     R.string.graphic_eq_low to 0..2,
     R.string.graphic_eq_mid to 3..6,
@@ -98,8 +103,51 @@ private fun snapGain(gain: Float): Float = (gain * gainStepsPerDb).roundToInt() 
 internal fun graphicEqGainLabel(gain: Float): String =
     snapGain(gain).let { (if (it > 0f) "+" else "") + it.toString().removeSuffix(".0") }
 
+internal data class GraphicEqualizerLayout(
+    val columns: Int,
+    val labels: TextStyle,
+    val railHeight: Dp,
+    val height: Dp,
+)
+
+@Composable
+internal fun graphicEqualizerLayout(width: Dp): GraphicEqualizerLayout {
+    val regular = LocalTextStyle.current.copy(
+        fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium,
+    )
+    val compact = regular.copy(fontSize = 10.sp)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    fun bandWidth(style: TextStyle): Dp = with(density) {
+        val widerGain = maxOf(
+            measurer.measure("+29.9", style = style, softWrap = false).size.width,
+            measurer.measure("-29.9", style = style, softWrap = false).size.width,
+        )
+        maxOf(30.dp, widerGain.toDp() + 2.dp)
+    }
+    val count = GraphicEq.frequencies.size
+    val availablePerBand = width / count
+    val regularBandWidth = bandWidth(regular)
+    // 按最宽增益预留列宽，保证推杆拖到正负极值时不会触发重排。
+    val singleRowStyle = when {
+        availablePerBand >= regularBandWidth -> regular
+        availablePerBand >= bandWidth(compact) -> compact
+        else -> null
+    }
+    val columns = if (singleRowStyle != null) count else (width / regularBandWidth).toInt().coerceIn(1, count / 2)
+    val labels = singleRowStyle ?: regular
+    val railHeight = if (columns == count) 174.dp else 138.dp
+    val rows = (count + columns - 1) / columns
+    val lineHeight = with(density) { labels.lineHeight.toDp() }
+    val rowHeight = railHeight + lineHeight * 3 + bandLabelSpacing * 2 + groupTopSpacing +
+        groupDividerThickness + groupLabelSpacing
+    return GraphicEqualizerLayout(columns, labels, railHeight, rowHeight * rows + bandRowSpacing * (rows - 1))
+}
+
 @Composable
 internal fun GraphicEqualizer(
+    layout: GraphicEqualizerLayout,
     curve: GraphicEq,
     baseCurve: GraphicEq,
     activeBand: Int?,
@@ -107,55 +155,40 @@ internal fun GraphicEqualizer(
     onGainChange: (Int, Float) -> Unit,
 ) {
     val palette = currentMeloraSheetPalette()
-    val labels = LocalTextStyle.current.copy(
-        fontSize = 11.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium,
-    )
-    val measurer = rememberTextMeasurer()
-    val bandWidth = with(LocalDensity.current) {
-        maxOf(34.dp, measurer.measure("+29.9", style = labels).size.width.toDp() + 4.dp)
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val bands = GraphicEq.frequencies.indices
-        val columns = when {
-            maxWidth >= bandWidth * bands.count() -> bands.count()
-            maxWidth >= bandWidth * 5 -> 5
-            else -> (maxWidth / bandWidth).toInt().coerceAtLeast(1)
-        }
-        val railHeight = if (columns == bands.count()) 174.dp else 138.dp
-        val guideColor = palette.textMain.copy(alpha = if (palette.isEInk) 0.4f else 0.16f)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (row in bands.chunked(columns)) {
-                Column {
-                    Row(Modifier.fillMaxWidth()) {
-                        for (index in row) {
-                            key(index) {
-                                GraphicBand(
-                                    index, GraphicEq.frequencies[index], curve.gains[index], labels, railHeight,
-                                    resetGain = baseCurve.gains[index], active = activeBand == index,
-                                    modifier = Modifier.weight(1f),
-                                    onDragChange = { dragging ->
-                                        onActiveBandChange(index.takeIf { dragging })
-                                    },
-                                ) { onGainChange(index, it) }
-                            }
+    val (columns, labels, railHeight) = layout
+    val guideColor = palette.textMain.copy(alpha = if (palette.isEInk) 0.4f else 0.16f)
+    Column(verticalArrangement = Arrangement.spacedBy(bandRowSpacing)) {
+        for (row in GraphicEq.frequencies.indices.chunked(columns)) {
+            Column {
+                Row(Modifier.fillMaxWidth()) {
+                    for (index in row) {
+                        key(index) {
+                            GraphicBand(
+                                index, GraphicEq.frequencies[index], curve.gains[index], labels, railHeight,
+                                resetGain = baseCurve.gains[index], active = activeBand == index,
+                                modifier = Modifier.weight(1f),
+                                onDragChange = { dragging ->
+                                    onActiveBandChange(index.takeIf { dragging })
+                                },
+                            ) { onGainChange(index, it) }
                         }
-                        if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
                     }
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        for ((label, group) in bandGroups) {
-                            val count = row.count { it in group }
-                            if (count == 0) continue
-                            Column(
-                                Modifier.weight(count.toFloat()).padding(horizontal = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                HorizontalDivider(color = guideColor)
-                                Text(stringResource(label), color = palette.textSub, style = labels)
-                            }
+                    if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
+                }
+                Row(Modifier.fillMaxWidth().padding(top = groupTopSpacing)) {
+                    for ((label, group) in bandGroups) {
+                        val count = row.count { it in group }
+                        if (count == 0) continue
+                        Column(
+                            Modifier.weight(count.toFloat()).padding(horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(groupLabelSpacing),
+                        ) {
+                            HorizontalDivider(thickness = groupDividerThickness, color = guideColor)
+                            Text(stringResource(label), color = palette.textSub, style = labels)
                         }
-                        if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
                     }
+                    if (row.size < columns) Spacer(Modifier.weight((columns - row.size).toFloat()))
                 }
             }
         }
@@ -203,7 +236,7 @@ private fun GraphicBand(
     val labelModifier = Modifier.clearAndSetSemantics {}
     val gainColor = if (active) ink else palette.titleAction
     val frequencyColor = if (active) ink else palette.textSub
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(bandLabelSpacing)) {
         Text(graphicEqGainLabel(value), modifier = labelModifier, color = gainColor, style = labels, maxLines = 1)
         Box(
             Modifier.fillMaxWidth().drawBehind {
