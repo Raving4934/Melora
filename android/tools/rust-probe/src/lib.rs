@@ -18,7 +18,7 @@ unsafe extern "C" fn melora_probe(
 ) -> i32 {
     if len == 0
         || len > 32 << 20
-        || cap < len
+        || cap == 0
         || cap > 64 << 20
         || src.is_null()
         || dst.is_null()

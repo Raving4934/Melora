@@ -9,7 +9,7 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_RustProbe_process(
     (void) self;
     jlong size = (*env)->GetDirectBufferCapacity(env, input);
     jlong capacity = (*env)->GetDirectBufferCapacity(env, output);
-    if (size <= 0 || capacity < size) return -1;
+    if (size <= 0 || capacity <= 0) return -1;
     return melora_probe(op, rate, (*env)->GetDirectBufferAddress(env, input), size,
                         (*env)->GetDirectBufferAddress(env, output), capacity);
 }

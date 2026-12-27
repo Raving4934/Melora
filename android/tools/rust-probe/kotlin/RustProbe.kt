@@ -58,10 +58,9 @@ class RustProbe : Instrumentation() {
                 2f, Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)
             val input = direct(samples.size * 4)
             input.asFloatBuffer().put(samples)
-            val output = direct(input.capacity())
+            val output = direct(samples.size * (bits / 8))
             val n = process(bits, 44_100, input, output)
-            check(n == samples.size * (bits / 8))
-            output.limit(n)
+            check(n == output.capacity())
             check(output == reference(bits, 44_100, input)()) { "PCM$bits boundary mismatch" }
         }
     }
@@ -79,8 +78,12 @@ class RustProbe : Instrumentation() {
     }
 
     private fun compare(op: Int, rate: Int, input: ByteBuffer) {
-        val size = if (op == 3) 48_000 * 8 else if (op == 5) input.capacity() else rate * 8
-        val capacity = maxOf(size, input.capacity())
+        val capacity = when (op) {
+            16, 24, 32 -> rate * 2 * (op / 8)
+            3 -> 48_000 * 8
+            4 -> (rate * 2 + 1) / 3 * 8
+            else -> input.capacity()
+        }
         val key = "$op/$rate"
         val native = if (only == "kt") null else direct(capacity)
         val kotlin = if (only == "rs") null else reference(op, rate, input)
