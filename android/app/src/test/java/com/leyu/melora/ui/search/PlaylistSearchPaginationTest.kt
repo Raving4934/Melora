@@ -6,6 +6,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.PlaylistPage
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -53,7 +54,7 @@ class PlaylistSearchPaginationTest {
     }
 
     @Test fun aggregateAdvancesEachSourceAndRetriesOnlyItsFailedCursor() = runBlocking {
-        val requests = mutableListOf<Pair<String, Int>>()
+        val requests = CopyOnWriteArrayList<Pair<String, Int>>()
         var rejectTencent = true
         suspend fun load(batch: Int, cursors: Map<String, Int>? = null): SearchResults =
             searchResultPage(
@@ -84,6 +85,8 @@ class PlaylistSearchPaginationTest {
         val first = load(1)
         assertEquals(mapOf("tx" to 1, "wy" to 2, "mg" to 2), first.nextSourcePages)
         val firstSize = requests.size
+        assertEquals(PlatformSource.musicIds.associateWith { 1 }, requests.toMap())
+        assertEquals(PlatformSource.musicIds.size, firstSize)
         rejectTencent = false
         val second = first.withPage(load(2, first.nextSourcePages))
         assertEquals(setOf("tx" to 1, "wy" to 2, "mg" to 2), requests.drop(firstSize).toSet())
