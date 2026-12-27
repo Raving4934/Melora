@@ -7,15 +7,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
 
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.withDialogViewport
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,19 +32,33 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeLeft
-import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -47,12 +67,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.theme.MeloraAppearance
+import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.math.abs
+import kotlin.math.ceil
 
 @Composable
 internal fun testPlayerArtwork(url: String? = null): PlayerArtwork {
@@ -112,6 +135,54 @@ class PlayerCoverPickerTest {
     }
 
     @Test
+    fun fluidStylesHaveDistinctPreviewContoursWithoutArtworkInBothThemes() {
+        val dark = mutableStateOf(false)
+        compose.setContent {
+            PlayerAppearanceProvider(dark = dark.value, eInk = false) {
+                PlayerCoverPicker(
+                    selected = PlayerCoverStyle.Default,
+                    artwork = testPlayerArtwork(),
+                    immersive = false,
+                    motionEnabled = false,
+                    themeMode = if (dark.value) ThemeMode.Dark else ThemeMode.Light,
+                    onThemeModeChange = {},
+                    onSelect = {},
+                    onToggleImmersive = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.awaitStable("player-cover-picker")
+        for (isDark in listOf(false, true)) {
+            compose.runOnIdle { dark.value = isDark }
+            val previews = listOf(PlayerCoverStyle.FluidGlow, PlayerCoverStyle.LiquidPlanet).map { style ->
+                val option = compose.revealCover(style)
+                compose.awaitStable(option)
+                val pixels = compose.onNodeWithTag("player-cover-preview-${style.storageValue}", useUnmergedTree = true)
+                    .assertIsDisplayed().captureToImage().toPixelMap()
+                val background = pixels[0, 0]
+                // 在中心音符之外取样，确认无图时可见的仍是各自的轮廓。
+                val ringSamples = buildList {
+                    for (y in -12..12) for (x in -12..12) {
+                        val distanceSquared = x * x + y * y
+                        if (distanceSquared in 40..144) {
+                            add(pixels[(x + 13) * pixels.width / 26, (y + 13) * pixels.height / 26])
+                        }
+                    }
+                }
+                assertTrue("无图时 $style 外圈可辨，dark=$isDark",
+                    ringSamples.count { colorDistance(it, background) >= 0.025f } >= 8)
+                ringSamples
+            }
+            assertTrue("两种无图预览的外圈不同，dark=$isDark",
+                previews[0].zip(previews[1]).count { (glow, planet) -> colorDistance(glow, planet) >= 0.025f } >= 8)
+        }
+    }
+
+    private fun colorDistance(a: Color, b: Color): Float =
+        maxOf(abs(a.red - b.red), abs(a.green - b.green), abs(a.blue - b.blue))
+
+    @Test
     fun lighterPlayerPickerHasOnlyItsScrimInBothAppThemes() {
         val originalDark = MeloraAppearance.isDark
         try {
@@ -136,7 +207,7 @@ class PlayerCoverPickerTest {
                 compose.awaitStable(picker)
                 // 在居中的标题旁取样，此处只有窗口遮罩透出。
                 val pixel = picker.captureToImage().toPixelMap()[2, 2]
-                assertEquals("Picker background alpha when appDark=$appDark", 0.82f, pixel.alpha, 0.02f)
+                assertEquals("Picker background alpha when appDark=$appDark", 0.94f, pixel.alpha, 0.02f)
             }
         } finally {
             compose.runOnIdle { MeloraAppearance.isDark = originalDark }
@@ -166,20 +237,20 @@ class PlayerCoverPickerTest {
             }
         }
 
-        val options = listOf(
-            PlayerCoverStyle.Default to "player-cover-default",
-            PlayerCoverStyle.Circle to "player-cover-circle",
-            PlayerCoverStyle.Vinyl to "player-cover-vinyl",
-        )
+        val options = PlayerCoverStyle.entries
         fun awaitPickerClosed() = compose.waitUntil("等待抽屉收起后的回调", timeoutMillis = 5_000) {
             !visible.value
         }
         compose.onNodeWithTag("player-cover-default").assertIsNotSelected()
         compose.onNodeWithTag("player-cover-circle").assertIsSelected()
-        compose.onNodeWithTag("player-cover-vinyl").assertIsNotSelected()
-        options.forEach { (style, tag) ->
-            compose.awaitStable(tag)
-            compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
+        options.forEach { style ->
+            compose.awaitStable("player-cover-picker")
+            val option = compose.revealCover(style)
+            compose.awaitStable(option)
+            option.assertIsDisplayed().assertHasClickAction()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            if (compose.runOnIdle { selected.value == style }) option.assertIsSelected() else option.assertIsNotSelected()
+            option.performClick()
             awaitPickerClosed()
             compose.runOnIdle {
                 assertEquals(style, selected.value)
@@ -190,15 +261,20 @@ class PlayerCoverPickerTest {
             // 与实际播放页宿主一致：选择后卸载，下次打开保留选中样式。
             compose.onNodeWithTag("player-cover-picker").assertDoesNotExist()
             compose.runOnIdle { visible.value = true }
-            compose.awaitStable(tag)
-            compose.onNodeWithTag(tag).assertIsSelected()
+            val reopenedChoice = cover(style)
+            compose.awaitStable(reopenedChoice)
+            reopenedChoice.assertIsDisplayed().assertIsSelected()
+            compose.onNodeWithTag("player-cover-check-${style.storageValue}", useUnmergedTree = true).assertIsDisplayed()
+            options.filter { it != style }.forEach {
+                compose.onNodeWithTag("player-cover-check-${it.storageValue}", useUnmergedTree = true).assertDoesNotExist()
+            }
             compose.onNodeWithTag("player-cover-picker").assertIsDisplayed()
         }
-        compose.runOnIdle { assertEquals(options.map { it.first }, selections.toList()) }
+        compose.runOnIdle { assertEquals(options.toList(), selections.toList()) }
         compose.onNodeWithTag("player-cover-immersive").performScrollTo().also { compose.awaitStable(it) }.performClick()
         awaitPickerClosed()
         compose.runOnIdle {
-            assertEquals(3, selections.size)
+            assertEquals(options.size, selections.size)
             assertEquals(1, immersiveCount.intValue)
             assertEquals(0, dismissCount.intValue)
         }
@@ -208,7 +284,7 @@ class PlayerCoverPickerTest {
         compose.onNodeWithTag("player-cover-cancel").performScrollTo().also { compose.awaitStable(it) }.performClick()
         awaitPickerClosed()
         compose.runOnIdle {
-            assertEquals(3, selections.size)
+            assertEquals(options.size, selections.size)
             assertEquals(1, immersiveCount.intValue)
             assertEquals(1, dismissCount.intValue)
         }
@@ -254,6 +330,14 @@ class PlayerCoverPickerTest {
         )
         compose.awaitStable("player-cover-theme-auto")
         options.forEach { (_, tag) -> compose.onNodeWithTag(tag).assertIsDisplayed() }
+        val cards = compose.boundsInSameFrame(*options.map { (_, tag) -> compose.onNodeWithTag(tag) }.toTypedArray())
+        val gap = with(compose.density) { 7.dp.toPx() }
+        cards.sortedBy { it.left }.zipWithNext().forEach { (left, right) ->
+            assertEquals("主题选项应分为三张独立卡片", gap, right.left - left.right, 1f)
+            assertEquals(left.top, right.top, 1f)
+            assertEquals(left.width, right.width, 1f)
+            assertEquals(left.height, right.height, 1f)
+        }
         compose.onNodeWithTag("player-cover-theme-auto").assertIsSelected()
         compose.onNodeWithTag("player-cover-theme-light").assertIsNotSelected()
         compose.onNodeWithTag("player-cover-theme-dark").assertIsNotSelected()
@@ -358,7 +442,9 @@ class PlayerCoverPickerTest {
     private fun assertPickerTextColors(primary: Color, secondary: Color, selectedMode: ThemeMode) {
         assertTextColor("封面类型", primary)
         assertTextColor("进入沉浸模式", primary)
-        assertTextColor("滑动聚焦 · 点击应用", secondary)
+        if (compose.onAllNodesWithText("滑动聚焦 · 点击应用").fetchSemanticsNodes().isNotEmpty()) {
+            assertTextColor("滑动聚焦 · 点击应用", secondary)
+        }
         assertTextColor("主题模式", secondary)
         assertTextColor("取消", secondary)
 
@@ -388,54 +474,258 @@ class PlayerCoverPickerTest {
     }
 
     @Test
-    fun coverCardsStayInOneRowAndSwipeDoesNotApplySelection() {
-        val initial = PlayerCoverStyle.Default
+    fun compactFanMovesContinuouslyAndWrapsWithoutApplyingTheFocusedCard() {
+        val initial = PlayerCoverStyle.Circle
         val selected = mutableStateOf(initial)
+        val selections = mutableStateListOf<PlayerCoverStyle>()
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1f)) {
+                PlayerAppearanceProvider(dark = true) {
+                    PlayerCoverPicker(
+                        selected = selected.value,
+                        artwork = testPlayerArtwork(),
+                        immersive = false,
+                        motionEnabled = true,
+                        themeMode = ThemeMode.Auto,
+                        onThemeModeChange = {},
+                        onSelect = { selections.add(it); selected.value = it },
+                        onToggleImmersive = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        compose.awaitStable("player-cover-cards")
+        compose.withDialogViewport(widthDp = 360, heightDp = 550) {
+            compose.onNodeWithText("滑动聚焦 · 点击应用").assertIsDisplayed()
+            val cards = PlayerCoverStyle.entries.map { cover(it) }
+            val deck = coverCarousel()
+            cards.take(3).forEach { it.assertIsDisplayed() }
+            cards.drop(3).forEach { it.assertIsNotDisplayed() }
+            val (deckBounds, bounds) = compose.boundsInSameFrame(deck, *cards.take(3).toTypedArray())
+                .let { it.first() to it.drop(1) }
+            val lift = with(compose.density) { 12.dp.toPx() }
+            assertTrue(bounds.zipWithNext().all { (left, right) -> right.center.x > left.center.x })
+            assertTrue(bounds[1].center.y + lift < minOf(bounds[0].center.y, bounds[2].center.y))
+            assertTrue("选中的卡片应位于滑轨中央", abs(bounds[1].center.x - deckBounds.center.x) < 2f)
+            val circle = cover(PlayerCoverStyle.Circle)
+            deck.performTouchInput {
+                down(Offset(width * 0.68f, center.y))
+                moveTo(Offset(width * 0.56f, center.y), delayMillis = 160)
+            }
+            try {
+                val partway = compose.boundsInSameFrame(circle).single()
+                deck.performTouchInput {
+                    moveTo(Offset(width * 0.45f, center.y), delayMillis = 160)
+                }
+                val farther = compose.boundsInSameFrame(circle).single()
+                assertTrue(farther.center.x < partway.center.x && partway.center.x < bounds[1].center.x)
+                assertTrue(farther.center.y > partway.center.y && partway.center.y > bounds[1].center.y)
+            } finally {
+                deck.performTouchInput { up() }
+            }
+            val snapped = compose.awaitStable(cover(PlayerCoverStyle.Vinyl))
+            assertTrue("慢速横滑松手后应吸附到一个完整卡片", abs(snapped.center.x - deckBounds.center.x) < 3f)
+
+            val planet = cover(PlayerCoverStyle.LiquidPlanet)
+            val square = cover(PlayerCoverStyle.Default)
+            deck.performScrollToIndex(PlayerCoverStyle.LiquidPlanet.ordinal)
+            assertEquals(deckBounds.center.x, compose.awaitStable(planet).center.x, 2f)
+            deck.performTouchInput {
+                swipe(Offset(width * 0.70f, center.y), Offset(width * 0.36f, center.y), durationMillis = 700)
+            }
+            assertEquals("末尾继续左滑回到方形", deckBounds.center.x, compose.awaitStable(square).center.x, 2f)
+            deck.performTouchInput {
+                swipe(Offset(width * 0.36f, center.y), Offset(width * 0.70f, center.y), durationMillis = 700)
+            }
+            assertEquals("首项继续右滑回到液态星球", deckBounds.center.x, compose.awaitStable(planet).center.x, 2f)
+            compose.runOnIdle {
+                assertEquals(initial, selected.value)
+                assertTrue(selections.isEmpty())
+            }
+            planet.assertIsNotSelected().performTouchInput { click() }
+            compose.waitUntil(5_000) { selections.isNotEmpty() }
+            compose.runOnIdle {
+                assertEquals(PlayerCoverStyle.LiquidPlanet, selected.value)
+                assertEquals(listOf(PlayerCoverStyle.LiquidPlanet), selections.toList())
+            }
+        }
+    }
+
+    @Test
+    fun compactFanKeyboardFocusWrapsWithoutSelectingUntilEnter() {
         val selections = mutableStateListOf<PlayerCoverStyle>()
         compose.setContent {
             PlayerAppearanceProvider(dark = true) {
                 PlayerCoverPicker(
-                    selected = selected.value,
+                    selected = PlayerCoverStyle.LiquidPlanet,
                     artwork = testPlayerArtwork(),
                     immersive = false,
                     motionEnabled = false,
                     themeMode = ThemeMode.Auto,
                     onThemeModeChange = {},
-                    onSelect = { selections.add(it); selected.value = it },
+                    onSelect = { selections.add(it) },
                     onToggleImmersive = {},
                     onDismiss = {},
                 )
             }
         }
+        compose.awaitStable(coverCarousel())
+        compose.withDialogViewport(widthDp = 360, heightDp = 550) {
+            val planet = cover(PlayerCoverStyle.LiquidPlanet)
+            val square = cover(PlayerCoverStyle.Default)
+            val dialogView = (planet.fetchSemanticsNode().root as ViewRootForTest).view
+            val wasInTouchMode = compose.runOnUiThread { dialogView.isInTouchMode }
+            try {
+                // 焦点属于抽屉的独立窗口，先在这个窗口退出触摸模式。
+                compose.runOnUiThread { dialogView.requestFocusFromTouch() }
+                compose.waitUntil(5_000) { compose.runOnUiThread { !dialogView.isInTouchMode } }
+                planet.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+                planet.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+                square.assertIsFocused().assertIsNotSelected()
+                val (deckBounds, squareBounds) = compose.boundsInSameFrame(coverCarousel(), square)
+                assertEquals(deckBounds.center.x, squareBounds.center.x, 2f)
+                planet.assertIsSelected()
+                compose.runOnIdle { assertTrue(selections.isEmpty()) }
+                square.performKeyInput { pressKey(Key.Enter) }
+                compose.waitUntil(5_000) { selections.isNotEmpty() }
+                compose.runOnIdle { assertEquals(listOf(PlayerCoverStyle.Default), selections.toList()) }
+            } finally {
+                if (wasInTouchMode) InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+            }
+        }
+    }
 
-        val tags = listOf("player-cover-default", "player-cover-circle", "player-cover-vinyl")
-        // motionEnabled 只控制卡片自身动效，原生抽屉仍会入场；等可见稳定后同帧比较。
+    @Test
+    fun allFiveCardsFitInOneRowWhenThePickerHasEnoughWidth() {
+        var windowScale = 1f
+        var systemBarsDp = 0f
+        compose.setContent {
+            val density = LocalDensity.current
+            val windowWidth = LocalWindowInfo.current.containerSize.width
+            val scale = (windowWidth / (680f * density.density)).coerceIn(0.1f, 1f)
+            windowScale = scale
+            val bars = WindowInsets.safeDrawing
+            systemBarsDp = (bars.getTop(density) + bars.getBottom(density)) / density.density
+            CompositionLocalProvider(LocalDensity provides Density(density.density * scale, fontScale = 1f)) {
+                PlayerAppearanceProvider(dark = true) {
+                    PlayerCoverPicker(
+                        selected = PlayerCoverStyle.FluidGlow,
+                        artwork = testPlayerArtwork(),
+                        immersive = false,
+                        motionEnabled = false,
+                        themeMode = ThemeMode.Dark,
+                        onThemeModeChange = {},
+                        onSelect = {},
+                        onToggleImmersive = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
         compose.awaitStable("player-cover-cards")
-        val bounds = compose.boundsInSameFrame(*tags.map { compose.onNodeWithTag(it) }.toTypedArray())
-        assertEquals(3, bounds.size)
-        assertTrue("卡片应从左至右排列: $bounds", bounds.zipWithNext().all { (left, right) -> right.center.x > left.center.x })
-        assertTrue((bounds.maxOf { it.center.y } - bounds.minOf { it.center.y }) < with(compose.density) { 48.dp.toPx() })
-        val deck = compose.onNodeWithTag("player-cover-cards").fetchSemanticsNode().boundsInRoot
-        if (deck.width <= with(compose.density) { 400.dp.toPx() }) {
-            assertTrue(bounds.all { it.height >= it.width * 1.2f })
+        compose.onNodeWithText("滑动聚焦 · 点击应用").assertDoesNotExist()
+        val cards = PlayerCoverStyle.entries.map { compose.onNodeWithTag("player-cover-${it.storageValue}").assertIsDisplayed() }
+        val bounds = compose.boundsInSameFrame(*cards.toTypedArray())
+        assertEquals(5, bounds.size)
+        assertTrue(bounds.zipWithNext().all { (left, right) -> left.right < right.left })
+        assertTrue(bounds.maxOf { it.center.y } - bounds.minOf { it.center.y } < with(compose.density) { 12.dp.toPx() })
+        compose.onNodeWithTag("player-cover-fluid_glow").assertIsSelected()
+        // 模拟 360dp 横屏扣除上下各 24dp 后的可用高度。系统栏按宿主像素占位，不随内容密度缩小。
+        val width = (640 * windowScale).toInt()
+        val dark = compose.onNodeWithTag("player-cover-theme-dark")
+        compose.withDialogViewport(width, ceil(312 * windowScale + systemBarsDp).toInt()) {
+            val (cancel, title, toggle, deck, theme) = compose.boundsInSameFrame(
+                compose.onNodeWithTag("player-cover-cancel").assertIsDisplayed(),
+                compose.onNodeWithText("封面类型").assertIsDisplayed(),
+                compose.onNodeWithTag("player-cover-immersive").assertIsDisplayed(),
+                coverCarousel().assertIsDisplayed(),
+                dark.assertIsDisplayed(),
+            )
+            assertTrue(cancel.right <= title.left && title.right <= toggle.left)
+            assertEquals(title.center.y, cancel.center.y, 2f)
+            assertEquals(title.center.y, toggle.center.y, 2f)
+            assertTrue(toggle.bottom <= deck.top && deck.bottom < theme.top)
+            assertEquals("横屏主题卡片下沿不应被裁切", dark.fetchSemanticsNode().size.height.toFloat(), theme.height, 1f)
         }
+        compose.withDialogViewport(width, ceil(220 * windowScale + systemBarsDp).toInt()) {
+            dark.performScrollTo().assertIsDisplayed()
+            val card = dark.fetchSemanticsNode()
+            assertEquals("矮窗滚动后应露出完整主题卡片", card.size.height.toFloat(), card.boundsInRoot.height, 1f)
+        }
+    }
 
-        compose.onNodeWithTag("player-cover-cards").performTouchInput {
-            swipeLeft()
-            swipeRight()
+    @Test
+    fun inkPickerKeepsCardsAndActionsReachableWithLargeTextInAShortWindow() {
+        val changedTheme = mutableStateOf(ThemeMode.Auto)
+        val selected = mutableStateOf(PlayerCoverStyle.FluidGlow)
+        val open = mutableStateOf(true)
+        val originalInk = MeloraAppearance.isEInk
+        try {
+            compose.runOnUiThread { MeloraAppearance.isEInk = true }
+            compose.setContent {
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                    WithMeloraSheetTheme(darkTheme = false) {
+                        if (open.value) PlayerAppearanceProvider(dark = false, eInk = true) {
+                            PlayerCoverPicker(
+                                selected = selected.value,
+                                artwork = testPlayerArtwork(),
+                                immersive = false,
+                                motionEnabled = false,
+                                themeMode = changedTheme.value,
+                                onThemeModeChange = { changedTheme.value = it },
+                                onSelect = { selected.value = it; open.value = false },
+                                onToggleImmersive = {},
+                                onDismiss = { open.value = false },
+                            )
+                        }
+                    }
+                }
+            }
+            compose.awaitStable("player-cover-cards")
+            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+                cover(PlayerCoverStyle.FluidGlow).assertIsSelected()
+                compose.revealCover(PlayerCoverStyle.FluidGlow).assertIsDisplayed()
+                assertTitleFits("流体光晕")
+                compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertIsNotSelected()
+                assertTitleFits("液态星球")
+                compose.onNodeWithTag("player-cover-theme-light").performScrollTo().assertIsDisplayed().performClick()
+                compose.onNodeWithTag("player-cover-immersive").performScrollTo().assertIsDisplayed()
+                compose.onNodeWithTag("player-cover-cancel").performScrollTo().assertIsDisplayed()
+                compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertHasClickAction().performClick()
+                compose.waitUntil(5_000) { !open.value }
+                compose.runOnIdle {
+                    assertEquals(PlayerCoverStyle.LiquidPlanet, selected.value)
+                    assertEquals(ThemeMode.Light, changedTheme.value)
+                }
+            }
+            compose.onNodeWithTag("player-cover-picker").assertDoesNotExist()
+        } finally {
+            compose.runOnUiThread { MeloraAppearance.isEInk = originalInk }
         }
-        compose.runOnIdle {
-            assertEquals(initial, selected.value)
-            assertEquals(0, selections.size)
-        }
-        compose.onNodeWithTag("player-cover-default").assertIsSelected()
+    }
 
-        compose.awaitStable("player-cover-vinyl")
-        compose.onNodeWithTag("player-cover-vinyl").performClick()
-        compose.runOnIdle {
-            assertEquals(PlayerCoverStyle.Vinyl, selected.value)
-            assertEquals(listOf(PlayerCoverStyle.Vinyl), selections.toList())
+    private fun coverCarousel() = compose.onNodeWithTag("player-cover-cards")
+
+    private fun cover(style: PlayerCoverStyle) = compose.onNodeWithTag("player-cover-${style.storageValue}")
+
+    private fun assertTitleFits(title: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(title, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+        val layout = layouts.single()
+        assertFalse(
+            "$title 的字号倍率为 ${layout.layoutInput.density.fontScale}，排版尺寸为 ${layout.size}，约束为 ${layout.layoutInput.constraints}，" +
+                "段落尺寸为 ${layout.multiParagraph.width} × ${layout.multiParagraph.height}，行数为 ${layout.lineCount}",
+            layout.hasVisualOverflow,
+        )
+        (0 until layout.lineCount).forEach { line ->
+            assertFalse("$title 的第 ${line + 1} 行应完整显示", layout.isLineEllipsized(line))
         }
+        assertEquals(title.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
     }
     @Test fun sameArtworkMorphsContinuouslyIntoVinylAndCanReverse() {
         verifyArtworkMorph(motionEnabled = true)
@@ -579,4 +869,15 @@ class PlayerCoverPickerTest {
         return red.toFloat() / total
     }
 
+}
+
+internal fun ComposeTestRule.revealCover(style: PlayerCoverStyle): SemanticsNodeInteraction {
+    val tag = "player-cover-${style.storageValue}"
+    // 短窗先滚回整排卡片，再使用循环卡片轨道的定位语义。
+    val deck = onNodeWithTag("player-cover-cards").performScrollTo()
+    awaitStable(deck)
+    if (deck.fetchSemanticsNode().config.contains(SemanticsActions.ScrollToIndex)) {
+        deck.performScrollToIndex(style.ordinal)
+    }
+    return onNodeWithTag(tag).performScrollTo().also { awaitStable(it) }
 }

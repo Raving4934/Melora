@@ -302,9 +302,15 @@ internal fun ContinuousPlayerSheet(
                 }
             },
             recordChange = recordChange,
+            backdrop = playerBackdropEntry,
             onLoadFailure = { failed ->
                 if (track.artwork == failed) PlaybackController.recoverArtwork(context, OnlineSong.from(track.raw), failed)
             },
+        )
+
+        val fluidMotion = rememberFluidMotion(
+            active = playerCoverStyle.isFluid && playerMotionEnabled && expanded && artworkVisible &&
+                state.positionAdvancing && playerArtwork.hasImage,
         )
 
         // 直接拖动与内层分页传来的拖动共用判定和收尾。直接拖动已持有滚动锁，不能再次申请。
@@ -568,6 +574,7 @@ internal fun ContinuousPlayerSheet(
                                 coverStyle = playerCoverStyle,
                                 artworkRotation = vinylRotation,
                                 recordChange = recordChange,
+                                fluidMotion = fluidMotion,
                                 onPageVisualChanged = { pageVisual = it },
                                 onDetailCoveredChange = { detailCovered = it },
                                 onSeek = onSeek,
@@ -647,7 +654,7 @@ internal fun ContinuousPlayerSheet(
                         }
                     val miniTrackArtwork: @Composable (Dp, Int, Modifier) -> Unit = { artworkSize, cornerRadius, extraModifier ->
                         NowPlayingArtwork(
-                            style = playerCoverStyle,
+                            style = if (playerCoverStyle.isFluid) PlayerCoverStyle.Circle else playerCoverStyle,
                             artwork = playerArtwork,
                             rotationDegrees = vinylRotation,
                             motionEnabled = playerMotionEnabled,
@@ -966,6 +973,8 @@ internal fun ContinuousPlayerSheet(
                             rotationDegrees = vinylRotation, motionEnabled = playerMotionEnabled,
                             miniShadowAlpha = miniShadowAlpha,
                             recordChange = recordChange,
+                            fluidMotion = fluidMotion,
+                            fluidReveal = progress,
                             frameCornerRadius = {
                                 val start = if (bottomMode && !desktopMiniBar) 11.dp else 10.dp
                                 (start + (fullRadius - start) * progress()) / scaleFor(sharedBounds)

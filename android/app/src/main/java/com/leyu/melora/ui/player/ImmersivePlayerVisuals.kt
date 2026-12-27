@@ -24,8 +24,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path as ComposePath
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
@@ -279,8 +287,7 @@ internal fun measureImmersiveWatermark(
  */
 @Composable
 internal fun ImmersiveCoverProgress(
-    position: State<Long>,
-    durationMs: Long,
+    progress: State<Float>,
     immersion: State<Float>,
     roundness: State<Float>,
     modifier: Modifier = Modifier,
@@ -288,7 +295,6 @@ internal fun ImmersiveCoverProgress(
     val colors = LocalPlayerColors.current
     val trackColor = colors.textPrimary
     val activeColor = colors.progressActive
-    val progress = rememberImmersiveProgress(position, durationMs)
 
     Box(
         modifier = modifier
@@ -347,6 +353,98 @@ internal fun ImmersiveCoverProgress(
                 }
             },
     )
+}
+
+/** 在相邻轮廓顶点之间插值，不把光点吸附到整段，也不让鼓点改变时间刻度。 */
+internal fun FluidContours.progressPoint(sample: Float, radius: Float): Offset {
+    val i = sample.toInt()
+    val t = sample - i
+    val a = progressRadius(i) * (1f - t)
+    val b = progressRadius(i + 1) * t
+    return Offset(
+        radius * (1f + fluidX[i] * a + fluidX[i + 1] * b),
+        radius * (1f + fluidY[i] * a + fluidY[i + 1] * b),
+    )
+}
+
+/** 与封面同一帧的内沿。只绘制底部 126°，控件和触摸仍由封面承接。 */
+@Composable
+internal fun ImmersiveFluidProgress(lens: FluidLens, progress: State<Float>, immersion: State<Float>) {
+    val ink = MeloraAppearance.isEInk
+    Box(Modifier.fillMaxSize().drawWithCache {
+        val radius = size.minDimension * 0.5f
+        val track = ComposePath()
+        val sector = ComposePath()
+        val bounds = Rect(Offset(radius, radius), radius)
+        fun stroke(dp: Float) = Stroke(dp.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val edgeStroke = stroke(2.65f)
+        val trackStroke = stroke(1.05f)
+        val shadeStroke = stroke(2.55f)
+        val lightStroke = stroke(1.65f)
+        // 以角度控制两端的淡出，避免强拍时径向形变切掉光带的起点。
+        val left = FluidArcStart / FluidSegments
+        val right = FluidArcEnd / FluidSegments
+        val span = left - right
+        val edge = Brush.sweepGradient(
+            right to Color(0x00091D2A), right + span * 0.06f to Color(0x40091D2A),
+            0.25f to Color(0x4A091D2A), left - span * 0.075f to Color(0x3B091D2A), left to Color(0x00091D2A),
+        )
+        val pearl = Brush.sweepGradient(
+            right to Color(0x00FFFBEF), right + span * 0.11f to Color(0x47FFFBEF),
+            0.25f to Color(0x61FFFBEF), left - span * 0.095f to Color(0x52FFFBEF), left to Color(0x00FFFBEF),
+        )
+        val light = Brush.sweepGradient(
+            right to Color(0xFFFFFBEF), left - span * 0.35f to Color(0xF7FFFBEF),
+            left - span * 0.035f to Color(0xE3FFFBEF), left to Color(0x2EFFFBEF),
+        )
+        val glintRadius = min(7.7.dp.toPx(), radius * 0.10f).coerceAtLeast(1f)
+        val glint = Brush.radialGradient(
+            0f to Color.White, 0.22f to Color(0xDEFFFFFF),
+            0.43f to Color(0x66FFF0C7), 1f to Color(0x00FFECB9),
+            center = Offset.Zero, radius = glintRadius,
+        )
+        onDrawBehind {
+            val alpha = (immersion.value * lens.amount()).coerceIn(0f, 1f)
+            if (alpha <= 0f || radius <= 0f) return@onDrawBehind
+            val frame = lens.frame()
+            val fraction = progress.value
+            val stop = FluidArcStart + (FluidArcEnd - FluidArcStart) * fraction
+            val start = frame.progressPoint(FluidArcStart, radius)
+            val end = frame.progressPoint(FluidArcEnd, radius)
+            track.rewind()
+            track.moveTo(start.x, start.y)
+            for (i in FluidArcStart.toInt() downTo FluidArcEnd.toInt() + 1) {
+                val r = radius * frame.progressRadius(i)
+                track.lineTo(radius + fluidX[i] * r, radius + fluidY[i] * r)
+            }
+            track.lineTo(end.x, end.y)
+            if (ink) {
+                drawPath(track, Color.White, alpha, style = edgeStroke)
+                drawPath(track, Color.Gray, alpha, style = trackStroke)
+            } else {
+                drawPath(track, edge, alpha, style = edgeStroke)
+                drawPath(track, pearl, alpha, style = trackStroke)
+            }
+            if (fraction <= 0f) return@onDrawBehind
+            // 仅改变扇形的裁切角，已播放部分与底轨使用相同路径和抗锯齿边界。
+            sector.rewind()
+            sector.moveTo(radius, radius)
+            sector.arcTo(bounds, 180f, stop * (360f / FluidSegments) - 180f, false)
+            sector.close()
+            clipPath(sector) {
+                if (ink) {
+                    drawPath(track, Color.Black, alpha, style = lightStroke)
+                } else {
+                    drawPath(track, Color(0x730F2C43), alpha, style = shadeStroke)
+                    drawPath(track, light, alpha, style = lightStroke)
+                }
+            }
+            if (!ink) {
+                val tip = frame.progressPoint(stop, radius)
+                translate(tip.x, tip.y) { drawCircle(glint, glintRadius, Offset.Zero, alpha) }
+            }
+        }
+    })
 }
 
 private fun buildImmersiveCoverPath(

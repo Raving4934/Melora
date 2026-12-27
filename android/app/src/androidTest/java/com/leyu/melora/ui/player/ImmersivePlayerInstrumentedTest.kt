@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -74,6 +75,7 @@ import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.LyricsUiConfig
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.PlayerLyric
@@ -117,8 +119,11 @@ class ImmersivePlayerInstrumentedTest {
         positionMs: Long = 2_000L,
         playerVisible: androidx.compose.runtime.State<Boolean>? = null,
         simulateSystemBars: Boolean = false,
+        positionOverride: State<Long>? = null,
+        playing: State<Boolean>? = null,
+        onSeek: (Long) -> Unit = { PlaybackController.seekTo(it) },
     ) {
-        val position = mutableLongStateOf(positionMs)
+        val position = positionOverride ?: mutableLongStateOf(positionMs)
         val defaultLines = listOf(LyricLine(0, "慢慢听见海风"), LyricLine(5_000, "灯火落在远方"))
         compose.setContent {
             if (playerVisible?.value == false) return@setContent
@@ -138,6 +143,7 @@ class ImmersivePlayerInstrumentedTest {
                         miniLyricsEnabled = MeloraSettings.miniLyricsEnabled.collectAsStateWithLifecycle().value,
                         state = PlayerUiState(
                             current = UiTrack("immersive-test", "晚风与海", "测试歌手", "测试专辑", artwork = artworkUrl),
+                            playing = playing?.value ?: false,
                             durationMs = 180_000,
                         ),
                         sampledPosition = position,
@@ -150,6 +156,7 @@ class ImmersivePlayerInstrumentedTest {
                         coverStyle = coverStyle, artworkRotation = { 0f },
                         detailTarget = null, onDetailChange = {},
                         onPageVisualChanged = {},
+                        onSeek = onSeek,
                         modifier = if (compact) Modifier.fillMaxWidth().height(340.dp)
                             else Modifier.fillMaxSize().testTag("immersive-test-viewport"),
                     )
@@ -215,7 +222,9 @@ class ImmersivePlayerInstrumentedTest {
     @Test
     fun selectingCoverFromLongPressPersistsAndReopensSelectedWithoutEnteringImmersion() {
         val original = MeloraSettings.playerCoverStyle.value
-        val selectedStyle = PlayerCoverStyle.entries.first { it != original }
+        val selectedStyle = if (original == PlayerCoverStyle.LiquidPlanet) {
+            PlayerCoverStyle.FluidGlow
+        } else PlayerCoverStyle.LiquidPlanet
         val selectedTag = "player-cover-${selectedStyle.storageValue}"
         try {
             showPlayer(observeCoverStyle = true)
@@ -223,7 +232,7 @@ class ImmersivePlayerInstrumentedTest {
             compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
             compose.awaitStable("player-cover-picker")
             compose.runOnIdle { assertFalse(immersive.value) }
-            compose.onNodeWithTag(selectedTag).performClick()
+            compose.revealCover(selectedStyle).assertIsDisplayed().performClick()
             // 选择在抽屉退场后的 onHidden 回调提交，Compose 空闲不等于该回调已执行。
             compose.waitUntil(5_000) { MeloraSettings.playerCoverStyle.value == selectedStyle }
             compose.runOnIdle {
@@ -236,7 +245,7 @@ class ImmersivePlayerInstrumentedTest {
 
             compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
             compose.awaitStable("player-cover-picker")
-            compose.onNodeWithTag(selectedTag).assertIsSelected()
+            compose.onNodeWithTag(selectedTag).assertIsDisplayed().assertIsSelected()
             compose.runOnIdle { assertFalse(immersive.value) }
         } finally {
             MeloraSettings.updatePlayerCoverStyle(original)
@@ -289,7 +298,8 @@ class ImmersivePlayerInstrumentedTest {
             showPlayer()
             compose.runOnIdle { immersive.value = true }
             compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
-            compose.onNodeWithTag("player-cover-vinyl").performClick()
+            compose.awaitStable("player-cover-picker")
+            compose.revealCover(PlayerCoverStyle.Vinyl).assertIsDisplayed().performClick()
             compose.waitUntil(5_000) { MeloraSettings.playerCoverStyle.value == PlayerCoverStyle.Vinyl }
             compose.runOnIdle {
                 assertEquals(PlayerCoverStyle.Vinyl, MeloraSettings.playerCoverStyle.value)
@@ -325,6 +335,86 @@ class ImmersivePlayerInstrumentedTest {
         tapExposedArtwork()
         compose.onNodeWithContentDescription("退出沉浸播放").performClick()
         compose.runOnIdle { assertFalse(immersive.value) }
+    }
+
+    @Test
+    fun fluidImmersiveTimeFollowsPauseAndCoverControlsWithoutMovingLyricsOrSeeking() {
+        val originalCoverStyle = MeloraSettings.playerCoverStyle.value
+        val position = mutableLongStateOf(2_000L)
+        val playing = mutableStateOf(true)
+        val seekRequests = mutableListOf<Long>()
+        try {
+            MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.FluidGlow)
+            showPlayer(
+                viewport = portrait, observeCoverStyle = true, simulateSystemBars = true,
+                positionOverride = position, playing = playing, onSeek = { seekRequests.add(it) },
+            )
+            compose.onNodeWithTag("player-seek-slider", useUnmergedTree = true).assertIsDisplayed()
+            compose.runOnIdle { immersive.value = true }
+            val artwork = compose.onNodeWithTag("player-artwork")
+            val lyric = compose.onNodeWithText("慢慢听见海风", useUnmergedTree = true)
+            val controls = compose.onNodeWithTag("immersive-playback-controls")
+            val initialTime = compose.onNodeWithText("00:02 / 03:00", useUnmergedTree = true)
+            val updatedTime = compose.onNodeWithText("00:03 / 03:00", useUnmergedTree = true)
+            compose.awaitStable(artwork)
+            compose.mainClock.autoAdvance = false
+            for (style in listOf(PlayerCoverStyle.FluidGlow, PlayerCoverStyle.LiquidPlanet)) {
+                compose.runOnIdle {
+                    MeloraSettings.updatePlayerCoverStyle(style)
+                    position.longValue = 2_000L
+                    playing.value = true
+                }
+                compose.mainClock.advanceTimeBy(500L)
+                initialTime.assertDoesNotExist()
+                lyric.assertIsDisplayed()
+                val originalLayout = compose.boundsInSameFrame(artwork, lyric)
+
+                artwork.performTouchInput { click(percentOffset(0.5f, 0.84f)) }
+                compose.mainClock.advanceTimeBy(500L)
+                controls.assertIsDisplayed()
+                initialTime.assertIsDisplayed()
+                assertEquals(originalLayout, compose.boundsInSameFrame(artwork, lyric))
+                compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+                    .assertCountEquals(0)
+
+                compose.mainClock.advanceTimeBy(3_000L)
+                controls.assertDoesNotExist()
+                initialTime.assertDoesNotExist()
+                compose.runOnIdle { position.longValue = 3_000L }
+                compose.mainClock.advanceTimeBy(500L)
+                updatedTime.assertDoesNotExist()
+
+                compose.runOnIdle { playing.value = false }
+                compose.mainClock.advanceTimeBy(500L)
+                updatedTime.assertIsDisplayed()
+                controls.assertDoesNotExist()
+                assertEquals(originalLayout, compose.boundsInSameFrame(artwork, lyric))
+                compose.runOnIdle { assertTrue(seekRequests.isEmpty()) }
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+            MeloraSettings.updatePlayerCoverStyle(originalCoverStyle)
+        }
+    }
+
+    @Test
+    fun originalCoversKeepImmersiveTimeVisibleDuringPlayback() {
+        val originalCoverStyle = MeloraSettings.playerCoverStyle.value
+        try {
+            showPlayer(
+                viewport = portrait, observeCoverStyle = true, simulateSystemBars = true,
+                playing = mutableStateOf(true),
+            )
+            compose.runOnIdle { immersive.value = true }
+            compose.awaitStable("player-artwork")
+            val time = compose.onNodeWithText("00:02 / 03:00", useUnmergedTree = true)
+            for (style in listOf(PlayerCoverStyle.Default, PlayerCoverStyle.Circle, PlayerCoverStyle.Vinyl)) {
+                compose.runOnIdle { MeloraSettings.updatePlayerCoverStyle(style) }
+                time.assertIsDisplayed()
+            }
+        } finally {
+            MeloraSettings.updatePlayerCoverStyle(originalCoverStyle)
+        }
     }
 
     @Test

@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.BitmapImage
 import coil3.Image as CoilImage
 import coil3.SingletonImageLoader
 import coil3.compose.asPainter
@@ -167,6 +168,8 @@ internal enum class NowPlayingArtworkShape {
 internal fun nowPlayingArtworkShape(style: PlayerCoverStyle): NowPlayingArtworkShape = when (style) {
     PlayerCoverStyle.Default -> NowPlayingArtworkShape.Rounded
     PlayerCoverStyle.Circle,
+    PlayerCoverStyle.FluidGlow,
+    PlayerCoverStyle.LiquidPlanet,
     PlayerCoverStyle.Vinyl -> NowPlayingArtworkShape.Circle
 }
 
@@ -185,6 +188,9 @@ internal fun NowPlayingArtwork(
     frameCornerRadius: (() -> Dp)? = null,
     recordChange: VinylRecordChange? = null,
     miniShadowAlpha: (() -> Float)? = null,
+    fluidMotion: FluidMotion? = null,
+    fluidOverlay: (@Composable (FluidLens) -> Unit)? = null,
+    fluidReveal: () -> Float = { 1f },
 ) {
     val roundness = animateFloatAsState(
         if (nowPlayingArtworkShape(style) == NowPlayingArtworkShape.Circle) 1f else 0f,
@@ -192,6 +198,10 @@ internal fun NowPlayingArtwork(
     )
     val vinyl = animateFloatAsState(if (style == PlayerCoverStyle.Vinyl) 1f else 0f,
         if (motionEnabled) PlayerCoverMorphSpec else snap(), label = "coverVinyl")
+    val glow = animateFloatAsState(if (style == PlayerCoverStyle.FluidGlow) 1f else 0f,
+        if (motionEnabled) PlayerCoverMorphSpec else snap(), label = "coverGlow")
+    val planet = animateFloatAsState(if (style == PlayerCoverStyle.LiquidPlanet) 1f else 0f,
+        if (motionEnabled) PlayerCoverMorphSpec else snap(), label = "coverPlanet")
     val rotationAlignment = animateFloatAsState(
         if (style == PlayerCoverStyle.Vinyl) 0f else artworkRestingRotation(rotationDegrees()),
         if (motionEnabled) PlayerCoverMorphSpec else snap(), label = "coverRotationAlignment",
@@ -217,6 +227,13 @@ internal fun NowPlayingArtwork(
         if (style == PlayerCoverStyle.Vinyl || vinyl.value > 0f) {
             VinylDisc(Modifier.fillMaxSize().graphicsLayer { alpha = vinyl.value })
         }
+        val glowLens = if (style == PlayerCoverStyle.FluidGlow || glow.value > 0f) {
+            remember(fluidMotion, fluidReveal) { FluidLens(fluidMotion, glow = true) { glow.value * fluidReveal() } }
+        } else null
+        if (glowLens != null) FluidGlow(artwork, glowLens)
+        val planetLens = if (style == PlayerCoverStyle.LiquidPlanet || planet.value > 0f) {
+            remember(fluidMotion, fluidReveal) { FluidLens(fluidMotion, glow = false) { planet.value * fluidReveal() } }
+        } else null
         // 转场裁切只作用于封面，保留盘面外缘的柔光。
         val frameClip = if (frameCornerRadius == null) Modifier else Modifier.graphicsLayer {
             shape = coverShape(frameCornerRadius())
@@ -224,14 +241,23 @@ internal fun NowPlayingArtwork(
         }
         // 同一张已加载图片只改变裁切和变换，切换封面样式时继续使用原图。
         val artworkModifier = Modifier.fillMaxSize().then(frameClip).graphicsLayer {
-            val scale = 1f - vinyl.value * (1f - VinylDiscFraction * VinylLabelFraction)
+            val scale = 1f - vinyl.value * (1f - VinylDiscFraction * VinylLabelFraction) -
+                glow.value * fluidReveal() * (1f - GlowCore)
             scaleX = scale
             scaleY = scale
             rotationZ = rotationDegrees() + rotationAlignment.value
             shape = coverShape()
             clip = true
         }
-        artwork.Draw(artworkModifier, style)
+        val surface = if (planetLens == null) artworkModifier else {
+            artworkModifier.planetSurface(planetLens, MeloraAppearance.isEInk) { roundness.value }
+        }
+        artwork.Draw(surface, style, planetLens)
+        // 光晕的丝带在照片后面，进度需跨过照片与丝带的交界，不能一起被裁切。
+        if (fluidOverlay != null && style.isFluid) {
+            val lens = if (style == PlayerCoverStyle.FluidGlow) glowLens else planetLens
+            if (lens != null) fluidOverlay(lens)
+        }
     }
 }
 
@@ -304,7 +330,10 @@ private fun freezeArtworkLayers(layers: List<ArtworkLayer>, limit: Int): List<Ar
 }
 
 @Stable
-internal class PlayerArtwork(val darkness: () -> Float) {
+internal class PlayerArtwork(
+    val backdrop: () -> PlayerBackdropCacheEntry? = { null },
+    val darkness: () -> Float,
+) {
     private data class Frame(
         val layers: List<ArtworkLayer> = emptyList(),
         val showsNote: Boolean = false,
@@ -352,7 +381,7 @@ internal class PlayerArtwork(val darkness: () -> Float) {
     }
 
     @Composable
-    fun Draw(modifier: Modifier, style: PlayerCoverStyle) {
+    fun Draw(modifier: Modifier, style: PlayerCoverStyle, lens: FluidLens? = null) {
         Box(modifier, contentAlignment = Alignment.Center) {
             if (frame.showsNote) {
                 val ink = MeloraAppearance.isEInk
@@ -364,21 +393,25 @@ internal class PlayerArtwork(val darkness: () -> Float) {
                     }
                 }, null, Modifier.fillMaxSize(0.28f))
             }
-            frame.layers.forEach { it.Draw(Modifier.matchParentSize()) }
+            frame.layers.forEach { it.Draw(Modifier.matchParentSize(), lens) }
         }
     }
 }
 
 @Composable
-private fun ArtworkLayer.Draw(modifier: Modifier) {
+private fun ArtworkLayer.Draw(modifier: Modifier, lens: FluidLens?) {
     val layer = modifier.graphicsLayer { alpha = opacity() }
     when (this) {
         is ArtworkLayer.Cover -> {
-            val context = LocalContext.current
-            Image(remember(image, context) { image.asPainter(context) }, null, layer, contentScale = ContentScale.Crop)
+            if (lens != null && image is BitmapImage) {
+                PlanetImage(image.bitmap, lens, layer)
+            } else {
+                val context = LocalContext.current
+                Image(remember(image, context) { image.asPainter(context) }, null, layer, contentScale = ContentScale.Crop)
+            }
         }
         is ArtworkLayer.Group -> Box(layer) {
-            layers.forEach { it.Draw(Modifier.matchParentSize()) }
+            layers.forEach { it.Draw(Modifier.matchParentSize(), lens) }
         }
     }
 }
@@ -392,13 +425,15 @@ internal fun rememberPlayerArtwork(
     motionEnabled: Boolean,
     darkness: () -> Float,
     recordChange: VinylRecordChange? = null,
+    backdrop: PlayerBackdropCacheEntry? = null,
     onLoadFailure: suspend (String) -> Unit = {},
 ): PlayerArtwork {
     val context = LocalContext.current
     val currentDarkness by rememberUpdatedState(darkness)
+    val currentBackdrop by rememberUpdatedState(backdrop)
     val onFailed by rememberUpdatedState(onLoadFailure)
     val retryAllowed by rememberUpdatedState(retryOnError)
-    val artwork = remember { PlayerArtwork { currentDarkness() } }
+    val artwork = remember { PlayerArtwork({ currentBackdrop }) { currentDarkness() } }
     val source = url?.takeIf(::isLoadableArtworkUri)
     val request = remember(context, source, sizePx) {
         source?.takeIf { sizePx > 0 }?.let {

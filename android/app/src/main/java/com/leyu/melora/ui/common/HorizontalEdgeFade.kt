@@ -4,14 +4,18 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.ui.theme.MeloraAppearance
 
 /** 只在绘制阶段读取横向列表的位置，未被裁切的卡片始终保留原色。 */
-internal fun Modifier.horizontalEdgeFade(state: LazyListState, width: Dp): Modifier {
-    val canvas = MeloraAppearance.canvas
+internal fun Modifier.horizontalEdgeFade(
+    state: LazyListState,
+    width: Dp,
+    canvas: Color = MeloraAppearance.canvas,
+): Modifier {
     return drawWithCache {
         val edge = minOf(width.toPx(), size.width / 4)
         val ramp = 8.dp.toPx()

@@ -7,11 +7,13 @@ import org.junit.Test
 
 class PlayerArtworkStyleTest {
     @Test
-    fun defaultKeepsRoundedArtworkWhileCircleAndVinylShareOneOuterShape() {
+    fun onlyDefaultUsesRoundedArtworkAndTheOtherStylesKeepOneCenter() {
         assertEquals(NowPlayingArtworkShape.Rounded, nowPlayingArtworkShape(PlayerCoverStyle.Default))
-        assertEquals(NowPlayingArtworkShape.Circle, nowPlayingArtworkShape(PlayerCoverStyle.Circle))
-        assertEquals(NowPlayingArtworkShape.Circle, nowPlayingArtworkShape(PlayerCoverStyle.Vinyl))
+        for (style in PlayerCoverStyle.entries - PlayerCoverStyle.Default) {
+            assertEquals(NowPlayingArtworkShape.Circle, nowPlayingArtworkShape(style))
+        }
     }
+
     @Test
     fun vinylResumesFromCurrentAngleAtTheSameSpeed() {
         assertEquals(24_000, vinylRotationRemainingMillis(0f))

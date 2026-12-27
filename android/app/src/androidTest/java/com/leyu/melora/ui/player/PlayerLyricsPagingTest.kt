@@ -286,7 +286,7 @@ class PlayerLyricsPagingTest {
         assertEquals(original, bounds("player-transport-content"))
         val square = bounds("player-artwork")
         val title = bounds("player-poster-heading")
-        for (style in listOf(PlayerCoverStyle.Circle, PlayerCoverStyle.Vinyl)) {
+        for (style in PlayerCoverStyle.entries - PlayerCoverStyle.Default) {
             compose.runOnIdle { coverStyleState.value = style }
             val artwork = compose.awaitStable("player-artwork")
             assertEquals("$style 海报圆心 X", square.center.x, artwork.center.x, 1f)
@@ -335,7 +335,7 @@ class PlayerLyricsPagingTest {
             val lyrics = bounds("player-mini-lyrics")
             val controls = bounds("player-transport")
             assertTrue("$size 歌词不能盖住封面或控制区", lyrics.top >= square.bottom && lyrics.bottom <= controls.top)
-            for (style in listOf(PlayerCoverStyle.Circle, PlayerCoverStyle.Vinyl)) {
+            for (style in PlayerCoverStyle.entries - PlayerCoverStyle.Default) {
                 compose.runOnIdle { coverStyleState.value = style }
                 val artwork = compose.awaitStable("player-artwork")
                 assertEquals("$size $style 圆心 X", square.center.x, artwork.center.x, 1f)

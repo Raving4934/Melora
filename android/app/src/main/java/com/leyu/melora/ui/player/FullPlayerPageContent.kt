@@ -328,6 +328,7 @@ internal fun FullPlayerPageContent(
     onDetailCoveredChange: (Boolean) -> Unit = {},
     lyricSource: String? = null,
     recordChange: VinylRecordChange? = null,
+    fluidMotion: FluidMotion? = null,
     isVisible: Boolean = true,
     isCollapsed: Boolean = false,
     onCollapse: () -> Unit = {},
@@ -594,8 +595,10 @@ internal fun FullPlayerPageContent(
                 cameraDistance = 16f * density
             }, contentAlignment = Alignment.Center) {
                 val t = immersion.value
-                ImmersiveCoverProgress(lyricPosition, state.durationMs, immersion, roundness = roundness,
-                    modifier = Modifier.matchParentSize())
+                val progress = rememberImmersiveProgress(lyricPosition, state.durationMs)
+                if (!coverStyle.isFluid) {
+                    ImmersiveCoverProgress(progress, immersion, roundness, Modifier.matchParentSize())
+                }
                 NowPlayingArtwork(
                     style = coverStyle,
                     modifier = Modifier.fillMaxSize().padding(6.dp * t)
@@ -603,9 +606,9 @@ internal fun FullPlayerPageContent(
                         .semantics { contentDescription = "${track?.title.orEmpty()}，${track?.artist.orEmpty()}" }
                         .onGloballyPositioned(onArtworkPositioned)
                         .graphicsLayer {
-                            // 黑胶外圈透明且自带径向投影，不叠加 HWUI 阴影；其余样式用透明度淡出阴影并维持足够海拔，避免 Skia 低海拔圆形阴影退化为八边形切角。
+                            // 黑胶和流体外缘透明，不在整张画布叠加圆形投影。
                             val imageAlpha = playerArtwork.imageAlpha
-                            val shadowAlpha = if (coverStyle == PlayerCoverStyle.Vinyl || MeloraAppearance.isEInk) 0f else immersion.value.coerceIn(0f, 1f) * imageAlpha
+                            val shadowAlpha = if (coverStyle == PlayerCoverStyle.Vinyl || coverStyle.isFluid || MeloraAppearance.isEInk) 0f else immersion.value.coerceIn(0f, 1f) * imageAlpha
                             shadowElevation = if (shadowAlpha > 0.005f) 14.dp.toPx() * (0.35f + 0.65f * shadowAlpha) else 0f
                             ambientShadowColor = Color.Black.copy(alpha = shadowAlpha)
                             spotShadowColor = Color.Black.copy(alpha = shadowAlpha)
@@ -617,7 +620,7 @@ internal fun FullPlayerPageContent(
                                 Modifier
                             } else if (compactLandscape && !immersive && coverStyle == PlayerCoverStyle.Default) {
                                 Modifier.border(0.6.dp, FullPlayerTextPrimary.copy(alpha = 0.08f * (1f - t)), RoundedCornerShape(16.dp))
-                            } else if (MeloraAppearance.isEInk && coverStyle != PlayerCoverStyle.Vinyl) {
+                            } else if (MeloraAppearance.isEInk && coverStyle != PlayerCoverStyle.Vinyl && !coverStyle.isFluid) {
                                 Modifier.border(1.dp, Color.Black, if (centered) CircleShape else RoundedCornerShape(radius.dp))
                             } else {
                                 Modifier
@@ -631,6 +634,10 @@ internal fun FullPlayerPageContent(
                     artwork = playerArtwork,
                     rotationDegrees = artworkRotation, motionEnabled = motionEnabled,
                     recordChange = recordChange,
+                    fluidMotion = fluidMotion,
+                    fluidOverlay = { lens ->
+                        if (t > 0f) ImmersiveFluidProgress(lens, progress, immersion)
+                    },
                 )
             }
             val eInk = MeloraAppearance.isEInk
@@ -655,6 +662,7 @@ internal fun FullPlayerPageContent(
         val currentCover by rememberUpdatedState<@Composable () -> Unit> {
             PlayerCoverPage(
                 state = state, immersive = immersive, immersion = immersion,
+                showTrackTime = !coverStyle.isFluid || !state.playing || controlsVisible,
                 track = track, lyrics = lyricLines, compact = compactLandscape, lyricsInCover = !expandedLayout,
                 largePortrait = largePortrait, portraitSpace = portraitCoverSpace,
                 miniLyricsEnabled = miniLyricsEnabled, wordLiftEnabled = lyricsConfig.isWordLiftEnabled,
@@ -2188,6 +2196,7 @@ private fun PlayerCoverPage(
     state: PlayerUiState,
     immersive: Boolean,
     immersion: State<Float>,
+    showTrackTime: Boolean,
     track: UiTrack?,
     lyrics: List<LyricLine>,
     compact: Boolean,
@@ -2304,6 +2313,21 @@ private fun PlayerCoverPage(
                 )
             }
         }
+        // 时间显隐只影响文字，保留原来的高度和歌词焦点。
+        val trackTime: @Composable () -> Unit = {
+            if (t > 0f) {
+                val animate = motionEnabled && !MeloraAppearance.isEInk
+                Box(Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value }) {
+                    AnimatedVisibility(
+                        visible = showTrackTime,
+                        enter = if (animate) fadeIn(tween(180, easing = LinearOutSlowInEasing)) else EnterTransition.None,
+                        exit = if (animate) fadeOut(tween(220)) else ExitTransition.None,
+                    ) {
+                        ImmersiveTrackTime(position, state.durationMs, Modifier.fillMaxHeight())
+                    }
+                }
+            }
+        }
         if (targetLandscape != null) {
             Box(Modifier.fillMaxSize()) {
                 Column(
@@ -2311,8 +2335,7 @@ private fun PlayerCoverPage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(Modifier.size(slot), contentAlignment = Alignment.Center) { artwork(18) }
-                    ImmersiveTrackTime(position, state.durationMs,
-                        Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
+                    trackTime()
                 }
                 lyricsContent(Modifier.offset(x = targetLandscape.lyricsXDp.dp, y = targetLandscape.lyricsYDp.dp)
                     .size(targetLandscape.lyricsWidthDp.dp, targetLandscape.lyricsHeightDp.dp)
@@ -2328,8 +2351,7 @@ private fun PlayerCoverPage(
                         artwork(if (album != null) playerCoverRadius(side) else 18)
                     }
                 }
-                if (t > 0f) ImmersiveTrackTime(position, state.durationMs,
-                    Modifier.height(timeHeight).graphicsLayer { alpha = immersion.value })
+                trackTime()
                 // 海报标题和沉浸歌词依次使用封面下方的空间，避免隐形标题挤动歌词焦点。
                 if (album != null && t < posterFadeEnd) {
                     Spacer(Modifier.height((album.gap + extraCoverToTitle) * (1f - t)))
