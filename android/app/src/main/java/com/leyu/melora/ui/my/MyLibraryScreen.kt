@@ -15,6 +15,7 @@ import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.chromeActionTint
 import com.leyu.melora.ui.common.isPhonePortrait
 import com.leyu.melora.ui.common.OnHomeListReselect
+import com.leyu.melora.ui.common.horizontalEdgeFade
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.aspectRatio
@@ -158,6 +159,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -256,6 +258,8 @@ import com.leyu.melora.ui.common.toUiTracks
 import com.leyu.melora.ui.player.SongsCollection
 import com.leyu.melora.ui.player.platformLabel
 import com.leyu.melora.ui.player.SongsCollectionPage
+import com.leyu.melora.ui.theme.DarkGlass
+import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.Job
@@ -2840,7 +2844,68 @@ internal fun DownloadRecordSheet(
     }
 }
 
-// ---------- 歌单编辑/新建弹窗 ----------
+// ---------- 歌单编辑/新建抽屉 ----------
+
+@Composable
+internal fun PlaylistCreateHeader(onImportClick: (() -> Unit)?) {
+    val palette = currentMeloraSheetPalette()
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.playlist_create_action),
+            modifier = Modifier.weight(1f).semantics { heading() },
+            fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold, color = palette.textMain,
+        )
+        if (onImportClick != null) {
+            Row(
+                Modifier.heightIn(min = 48.dp).pageLink(onClick = onImportClick),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(DuotoneIcons.Link, null, tint = palette.textSub, modifier = Modifier.size(16.dp))
+                Text(stringResource(R.string.playlist_import_link), color = palette.textSub,
+                    fontSize = 13.sp, lineHeight = 18.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistNameSuggestions(name: TextFieldState) {
+    val suggestions = stringArrayResource(R.array.playlist_name_suggestions)
+    val palette = currentMeloraSheetPalette()
+    val state = rememberLazyListState()
+    val fill = when {
+        palette.isEInk -> palette.card
+        palette.isDark -> DarkGlass.chip
+        else -> LightSheetFrost.chip
+    }
+    val shape = RoundedCornerShape(12.dp)
+    val chip = Modifier.background(fill, shape)
+        .then(if (palette.isEInk) Modifier.border(palette.chipBorder, shape) else Modifier)
+    LazyRow(
+        state = state,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().testTag("playlist-name-suggestions")
+            .then(if (palette.isEInk) Modifier else Modifier.horizontalEdgeFade(state, 24.dp, Color.Unspecified)),
+    ) {
+        items(suggestions) { suggestion ->
+            // 标签保持轻薄，触控区覆盖整行，横滑取消按压时不留下水波纹。
+            Box(
+                Modifier.pageLink { name.setTextAndPlaceCursorAtEnd(suggestion) }.heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    suggestion, fontSize = 12.sp, lineHeight = 18.sp, color = palette.titleAction,
+                    maxLines = 1, modifier = chip.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2869,8 +2934,9 @@ internal fun PlaylistEditSheet(
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = { MeloraSheetHandle(bottomPadding = 14.dp) },
+        dragHandle = { MeloraSheetHandle(bottomPadding = if (isRename) 14.dp else 6.dp) },
     ) {
+        val palette = currentMeloraSheetPalette()
         LaunchedEffect(sheetState) {
             snapshotFlow {
                 sheetState.currentValue == SheetValue.Expanded && !sheetState.isAnimationRunning
@@ -2881,34 +2947,27 @@ internal fun PlaylistEditSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
-                .imePadding()
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
         ) {
-            PlaylistSheetHeader(
-                icon = if (isRename) DuotoneIcons.Rename else DuotoneIcons.Playlist,
-                title = if (isRename) "重命名歌单" else "新建歌单",
-                subtitle = if (isRename) "输入新的歌单标题" else "为喜欢的音乐留一个位置",
-                onImportClick = onImport.takeUnless { isRename }?.let { onImportClick ->
-                    { closeSheet(onImportClick) }
-                },
-            )
-            Spacer(Modifier.height(16.dp))
+            if (isRename) {
+                PlaylistSheetHeader(DuotoneIcons.Rename, "重命名歌单", "输入新的歌单标题")
+                Spacer(Modifier.height(16.dp))
+            } else {
+                PlaylistCreateHeader(onImport?.let { open -> { closeSheet(open) } })
+                Spacer(Modifier.height(6.dp))
+            }
 
-            // 精致圆角输入胶囊框
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MeloraAppearance.card,
-                border = MeloraAppearance.chipBorder,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
+                color = palette.sheetCard,
+                border = palette.chipBorder,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BasicTextField(
@@ -2917,21 +2976,22 @@ internal fun PlaylistEditSheet(
                         textStyle = TextStyle(
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = TextMain,
+                            color = palette.textMain,
                         ),
-                        cursorBrush = SolidColor(BrandBlue),
+                        cursorBrush = SolidColor(palette.brand),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         onKeyboardAction = { submit() },
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(focusRequester),
                         decorator = { innerTextField ->
-                            Box(contentAlignment = Alignment.CenterStart) {
+                            Box(Modifier.fillMaxWidth().heightIn(min = 50.dp), contentAlignment = Alignment.CenterStart) {
                                 if (name.text.isEmpty()) {
                                     Text(
-                                        text = "歌单名称…",
+                                        text = if (isRename) "歌单名称…" else stringResource(R.string.playlist_name_hint),
                                         fontSize = 15.sp,
-                                        color = TextSub,
+                                        color = palette.textSub,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 innerTextField()
@@ -2939,14 +2999,11 @@ internal fun PlaylistEditSheet(
                         },
                     )
                     if (name.text.isNotEmpty()) {
-                        IconButton(
-                            onClick = { name.clearText() },
-                            modifier = Modifier.size(28.dp),
-                        ) {
+                        IconButton(onClick = { name.clearText() }, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 MeloraIcons.Close,
-                                contentDescription = "清空",
-                                tint = TextMuted,
+                                contentDescription = stringResource(R.string.playlist_name_clear),
+                                tint = palette.textMuted,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -2954,43 +3011,20 @@ internal fun PlaylistEditSheet(
                 }
             }
 
-            // 快捷灵感推荐标签（仅新建时展示）
             if (!isRename) {
-                Spacer(Modifier.height(14.dp))
-                val suggestions = listOf("我的私藏", "单曲循环", "夜晚微醺", "车载流行", "工作伴听", "宝藏旋律")
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    suggestions.forEach { tag ->
-                        Surface(
-                            onClick = {
-                                name.setTextAndPlaceCursorAtEnd(tag)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MeloraAppearance.card,
-                            border = MeloraAppearance.chipBorder,
-                        ) {
-                            Text(
-                                text = tag,
-                                fontSize = 12.sp,
-                                color = TextSub,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
+                Spacer(Modifier.height(6.dp))
+                PlaylistNameSuggestions(name)
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (isRename) 20.dp else 16.dp))
 
             PlaylistSheetActions(
                 onSecondary = { closeSheet(onDismiss) },
                 onConfirm = submit,
-                confirmText = if (isRename) "保存修改" else "立即创建",
+                secondaryText = if (isRename) "取消" else stringResource(android.R.string.cancel),
+                confirmText = if (isRename) "保存修改" else stringResource(R.string.playlist_create_confirm),
                 confirmEnabled = name.text.isNotBlank(),
+                primaryWeight = if (isRename) 1.6f else 1f,
             )
         }
     }

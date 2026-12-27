@@ -13,7 +13,6 @@ import androidx.compose.animation.core.tween
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -434,14 +433,11 @@ internal fun PlaylistSheetHeader(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    onImportClick: (() -> Unit)? = null,
 ) {
     val palette = currentMeloraSheetPalette()
     BoxWithConstraints {
-        // 窄窗优先留出六个标题字的宽度，带导入按钮时还需要容纳链接和间距。
-        val textWidth = with(LocalDensity.current) {
-            if (onImportClick == null) 102.sp.toDp() else 133.sp.toDp() + 28.dp
-        }
+        // 窄窗优先留出六个标题字的宽度。
+        val textWidth = with(LocalDensity.current) { 102.sp.toDp() }
         val showIcon = maxWidth >= 52.dp + textWidth
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (showIcon) {
@@ -451,22 +447,8 @@ internal fun PlaylistSheetHeader(
                 Spacer(Modifier.width(12.dp))
             }
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.textMain,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).semantics { heading() })
-                    if (onImportClick != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Row(
-                            modifier = Modifier.heightIn(min = 32.dp)
-                                .clickable(role = Role.Button, onClick = onImportClick),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(DuotoneIcons.Link, null, tint = palette.brand, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("从链接导入", fontSize = 13.sp, lineHeight = 18.sp, color = palette.brand, maxLines = 1)
-                        }
-                    }
-                }
+                Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.textMain,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().semantics { heading() })
                 Text(subtitle, fontSize = 12.sp, lineHeight = 18.sp, color = palette.textSub, modifier = Modifier.padding(top = 2.dp))
             }
         }

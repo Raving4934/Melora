@@ -25,6 +25,27 @@ import org.junit.Test
 class HorizontalEdgeFadeTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun translucentSheetRevealsItsBackdropOnlyAtTheClippedEnd() {
+        compose.setContent {
+            val state = rememberLazyListState()
+            LazyRow(
+                modifier = Modifier.size(100.dp, 40.dp).testTag("sheet")
+                    .background(Color.Red).horizontalEdgeFade(state, 16.dp, Color.Unspecified),
+                state = state,
+            ) {
+                item { Box(Modifier.size(200.dp, 40.dp).background(Color.Blue)) }
+            }
+        }
+        val row = compose.onNodeWithTag("sheet")
+        compose.awaitStable(row)
+        val pixels = row.captureToImage().toPixelMap()
+        val right = pixels[pixels.width - 1, pixels.height / 2]
+        assertEquals(Color.Blue, pixels[0, pixels.height / 2])
+        assertEquals(1f, right.red, 0.1f)
+        assertEquals(0f, right.green, 0.1f)
+        assertEquals(0f, right.blue, 0.1f)
+    }
+
     @Test fun onlyClippedEdgesFadeAndResizingRemovesBothFades() {
         val wide = mutableStateOf(false)
         val card = if (MeloraAppearance.canvas.red > 0.5f) Color.Black else Color.White

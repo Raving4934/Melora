@@ -42,6 +42,18 @@
     <string name="playlist_delete_cancel">Cancel</string>
     <string name="playlist_import_action">Import playlist</string>
     <string name="playlist_create_action">Create playlist</string>
+    <string name="playlist_import_link">Import link</string>
+    <string name="playlist_name_hint">Playlist name</string>
+    <string name="playlist_name_clear">Clear</string>
+    <string name="playlist_create_confirm">Create</string>
+    <string-array name="playlist_name_suggestions">
+        <item>Personal picks</item>
+        <item>On repeat</item>
+        <item>Late nights</item>
+        <item>Road trip</item>
+        <item>Work tunes</item>
+        <item>Hidden gems</item>
+    </string-array>
     <string name="usb_direct_title">Enable bit-perfect USB audio?</string>
     <string name="usb_direct_warning">At normal speed with effects off, audio can play directly through USB.\nSystem volume may be bypassed. Turn down the USB device first. If it has no volume control, keep system volume.</string>
     <string name="usb_direct_allow">Enable for this connection</string>

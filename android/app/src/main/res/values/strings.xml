@@ -41,6 +41,18 @@
     <string name="playlist_delete_cancel">取消</string>
     <string name="playlist_import_action">导入歌单</string>
     <string name="playlist_create_action">新建歌单</string>
+    <string name="playlist_import_link">从链接导入</string>
+    <string name="playlist_name_hint">输入歌单名称</string>
+    <string name="playlist_name_clear">清空</string>
+    <string name="playlist_create_confirm">创建</string>
+    <string-array name="playlist_name_suggestions">
+        <item>我的私藏</item>
+        <item>单曲循环</item>
+        <item>夜晚微醺</item>
+        <item>车载流行</item>
+        <item>工作伴听</item>
+        <item>宝藏旋律</item>
+    </string-array>
     <string name="usb_direct_title">启用 USB 位完美输出？</string>
     <string name="usb_direct_warning">原速播放并关闭音效时，可自动直出。\n系统音量可能失效，请先调低 USB 设备音量。\n设备没有独立音量控制时，请选「使用系统音量」。</string>
     <string name="usb_direct_allow">本次连接启用</string>

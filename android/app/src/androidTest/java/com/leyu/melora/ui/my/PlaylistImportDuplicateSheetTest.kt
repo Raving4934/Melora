@@ -326,7 +326,9 @@ class PlaylistImportDuplicateSheetTest {
         assertFalse("按钮文案被省略：$text", layout.isLineEllipsized(lastLine))
         assertEquals(text.length, layout.getLineEnd(lastLine, visibleEnd = true))
         val finalGlyph = layout.getBoundingBox(text.lastIndex)
-        assertTrue("按钮末字应完整可见：$text", finalGlyph.right <= layout.size.width + 1f &&
+        // 居中段落的字形坐标包含行首留白，和文字节点宽度比较前先扣除该偏移。
+        val visibleWidth = finalGlyph.right - layout.getLineLeft(lastLine)
+        assertTrue("按钮末字应完整可见：$text", visibleWidth <= layout.size.width + 1f &&
             finalGlyph.bottom <= layout.size.height + 1f)
     }
 }
