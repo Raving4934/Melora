@@ -141,7 +141,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -172,6 +172,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -238,7 +240,9 @@ import com.leyu.melora.ui.common.SongActions
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.CoverImage
 import com.leyu.melora.ui.common.LocalSongListState
-import com.leyu.melora.ui.common.rememberLocalSongArtwork
+import com.leyu.melora.ui.common.RecentCoverSnapshot
+import com.leyu.melora.ui.common.preferredLocalArtwork
+import com.leyu.melora.ui.common.rememberLocalThumbnail
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.SongPlaybackPrefix
 import com.leyu.melora.ui.leaderboard.BoardDetailContent
@@ -589,6 +593,10 @@ private fun MyHubPage(
     val downloads by DownloadCenter.records.collectAsStateWithLifecycle()
     // 首页的计数、顺序播放和随机播放都取自「最近播放 → 单曲」。
     val music = remember(recentSongs) { recentSongs.musicOnly() }
+    if (music.isEmpty()) {
+        val shared = LocalSongListState.current
+        SideEffect { shared.recentCovers = null }
+    }
     // 最近节目卡：按平台与听书专辑去重，点击续听最后章节。
     val recentPrograms = remember(recentSongs) {
         recentSongs.asSequence()
@@ -915,18 +923,16 @@ internal fun recentSongCovers(
     .take(RecentCoverCount)
     .toList()
 
-// 首次排版直接占好每张封面的位置。之后只有播放记录换到另一首歌时才移动叠图。
+// 显示中的组合只在整组替换图准备好后切换。只有在本页看到播放记录换歌时才移动。
 internal data class RecentCoverStack(
     val firstSong: String,
     val urls: List<String>,
     val moving: Boolean = false,
 ) {
-    fun update(first: String, candidates: List<String>, loaded: List<String>): RecentCoverStack {
+    fun update(first: String, candidates: List<String>, loaded: Collection<String>): RecentCoverStack {
         if (candidates == urls) return if (first == firstSong) this else RecentCoverStack(first, urls)
-        // 空位可逐张补齐。若会挤走旧图，就等替换图就绪，避免把旧图暂时挪到队尾。
-        val ready = candidates.filter { it in urls || it in loaded }
-        if (ready == urls || (ready.size < candidates.size && !ready.containsAll(urls))) return this
-        return RecentCoverStack(first, ready, moving = first != firstSong && urls.isNotEmpty())
+        if (candidates.any { it !in urls && it !in loaded }) return this
+        return RecentCoverStack(first, candidates, moving = first != firstSong && urls.isNotEmpty())
     }
 }
 
@@ -934,32 +940,72 @@ internal data class RecentCoverStack(
 private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modifier) {
     val shared = LocalSongListState.current
     val ink = MeloraAppearance.isEInk
+    val context = LocalContext.current
+    val history = remember(songs) { songs.map { it.audioUid } }
+    // 只在卡片重新进入组合时恢复。历史已换或有图被淘汰时，不拼接新旧两组残图。
+    val restored = remember {
+        val saved = shared.recentCovers?.takeIf { it.history == history } ?: return@remember null
+        val cache = SingletonImageLoader.get(context).memoryCache
+        saved.takeIf { it.keys.values.all { key -> cache?.get(key) != null } }
+    }
+    val first = history.first()
+    val initial = restored?.keys.orEmpty()
+    var previous by remember { mutableStateOf(RecentCoverStack(first, initial.keys.toList())) }
+    val loaded = remember { mutableStateMapOf<String, MemoryCache.Key?>().apply { putAll(initial) } }
     var failed by remember(songs) { mutableStateOf(emptySet<String>()) }
     val limit = RecentCoverCount + failed.size.coerceAtMost(RecentCoverCount)
+    var pendingLocal = false
     val live = songs.take(limit).map { song ->
         key(song.audioUid) {
             if (song.source == LocalSong.SOURCE) {
                 val local = remember(song, shared.localSongs.value) { LocalMediaStore.matchSong(song) }
                 val playing = shared.currentTrack.value?.takeIf { it.audioUid == song.audioUid }
-                if (local == null) playing?.artwork ?: song.img else rememberLocalSongArtwork(local, playing?.artwork)
+                if (local == null) playing?.artwork ?: song.img else {
+                    val thumbnail = rememberLocalThumbnail(local)
+                    if (thumbnail == null) pendingLocal = true
+                    preferredLocalArtwork(thumbnail?.url, playing?.artwork)
+                }
             } else {
-                rememberOnlineSongCover(song, enabled = true)
+                rememberOnlineSongCover(song, enabled = true) ?: restored?.resolved?.get(song.audioUid)
             }
         }
     }
-    val candidates = remember(songs, live, failed) { recentSongCovers(songs, live, failed) }
-    val first = songs.first().uid
-    val loaded = remember { mutableStateListOf<String>() }
-    var previous by remember { mutableStateOf(RecentCoverStack(first, candidates)) }
-    val stack = previous.update(first, candidates, loaded)
+    // file: 缩略图查完之前不要拿后一首临时顶位，也不要先用播放器原图覆盖缩略图。
+    val candidates = if (pendingLocal) previous.urls else remember(songs, live, failed) {
+        recentSongCovers(songs, live, failed)
+    }
+    val stack = if (pendingLocal) previous else previous.update(first, candidates, loaded.keys)
     if (stack != previous) SideEffect { previous = stack }
+    // 同一地址重新解码后也要更新缓存键。等待新图时，不能给旧叠图换上新历史的身份。
+    if (!pendingLocal && stack.urls == candidates) {
+        val keys = stack.urls.mapNotNull { url -> loaded[url]?.let { url to it } }.toMap()
+        val snapshot = remember(history, keys, live, candidates) {
+            if (keys.isEmpty() || keys.size != candidates.size) null else {
+                val resolved = live.mapIndexedNotNull { index, url ->
+                    if (url != null && url in keys) history[index] to url else null
+                }.toMap()
+                RecentCoverSnapshot(history, keys, resolved)
+            }
+        }
+        SideEffect { shared.recentCovers = snapshot }
+    }
     val move = stack.moving && !ink
     val moveSpec = if (move) spring<Float>(dampingRatio = 0.88f, stiffness = 360f) else snap<Float>()
-    val fadeSpec = if (ink) snap<Float>() else tween<Float>(if (move) 220 else 140)
+    val fadeSpec = if (move) tween<Float>(220) else snap<Float>()
     val shape = RoundedCornerShape(9.dp)
     // 以卡片中心为原点，动画只更新绘制图层，窗口尺寸变化不参与插值。
     Box(modifier.size(side)) {
-        if (stack.urls.isEmpty()) SongArtwork(null, Modifier.size(side), cornerRadius = 9)
+        if (stack.urls.isEmpty()) {
+            // 快速命中时不闪过音符，慢请求或确认无图时才显示原有占位。
+            var waiting by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(300)
+                waiting = true
+            }
+            if (waiting || (!pendingLocal && candidates.isEmpty())) {
+                SongArtwork(null, Modifier.size(side), cornerRadius = 9)
+            }
+        }
         for (url in (stack.urls + candidates).distinct().asReversed()) key(url) {
             val index = stack.urls.indexOf(url)
             DisposableEffect(url) { onDispose { loaded.remove(url) } }
@@ -979,18 +1025,19 @@ private fun RecentSongArtwork(songs: List<OnlineSong>, side: Dp, modifier: Modif
                     translationX = size.width * 0.36f * (if (move) tx else x)
                     translationY = size.height * 0.04f * (if (move) position else slot)
                     rotationZ = if (move) rot else rotation
-                    alpha = if (ink && visible) 1f else layerAlpha
+                    alpha = if (move) layerAlpha else if (visible) 1f else 0f
                     scaleX = if (move) 0.90f + 0.10f * layerAlpha else 1f
                     scaleY = scaleX
                 }
                 .then(
-                    if (visible && url in loaded) Modifier.background(Color(0xFF405D80), shape)
+                    if (visible) Modifier.background(Color(0xFF405D80), shape)
                         .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
                     else Modifier,
                 )
             CoverImage(
                 url, CoverKind.Song, layer.clip(shape),
-                onSuccess = { if (url !in loaded) loaded.add(url) },
+                placeholderKey = initial[url],
+                onSuccess = { loaded[url] = it },
                 onError = {
                     failed = failed + url
                 },

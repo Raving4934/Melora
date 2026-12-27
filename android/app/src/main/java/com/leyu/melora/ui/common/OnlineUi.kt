@@ -79,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.graphics.painter.Painter
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.CoverRefresh
 import com.leyu.melora.playback.sdk.supportsCoverRefresh
@@ -186,7 +187,8 @@ internal fun CoverImage(
     modifier: Modifier,
     contentDescription: String? = null,
     crossfade: Boolean = false,
-    onSuccess: () -> Unit = {},
+    placeholderKey: MemoryCache.Key? = null,
+    onSuccess: (MemoryCache.Key?) -> Unit = {},
     onError: () -> Unit = {},
 ) = key(url, kind) {
     val context = LocalContext.current
@@ -195,8 +197,9 @@ internal fun CoverImage(
         val scope = rememberCoroutineScope()
         remember(scope) { CoverRevalidation(scope) }
     } else null
-    val model = remember(context, crossfade) {
-        if (crossfade) url else ImageRequest.Builder(context).data(url).crossfade(false).build()
+    val model = remember(context, crossfade, placeholderKey) {
+        if (crossfade && placeholderKey == null) url else ImageRequest.Builder(context).data(url)
+            .placeholderMemoryCacheKey(placeholderKey).crossfade(crossfade).build()
     }
     key(refresh?.replaced) {
         AsyncImage(
@@ -207,7 +210,7 @@ internal fun CoverImage(
             placeholder = refresh?.previous,
             error = refresh?.previous,
             onSuccess = { state ->
-                onSuccess()
+                onSuccess(state.result.memoryCacheKey)
                 refresh?.previous = null
                 if (refresh != null && !refresh.replaced) refresh.scope.launch {
                     if (CoverRefresh.shared.refreshIfStale(SingletonImageLoader.get(context), state.result, kind)) {
@@ -234,15 +237,24 @@ internal fun preferredLocalArtwork(indexedCover: String?, playbackCover: String?
 @Composable
 internal fun rememberLocalSongArtwork(song: LocalSong?, playbackCover: String?): String? {
     if (song == null) return playbackCover
+    return preferredLocalArtwork(rememberLocalThumbnail(song)?.url, playbackCover)
+}
+
+// null 表示还在查缩略图，LocalThumbnail(null) 表示确认缺图，叠图需区分两者。
+internal data class LocalThumbnail(val url: String?)
+
+@Composable
+internal fun rememberLocalThumbnail(song: LocalSong): LocalThumbnail? {
     val context = LocalContext.current
     // 同一首歌复查期间保留已读到的封面；换文件后从新曲目的索引开始。
-    val cover = key(song.id, song.uri) {
-        val initial = song.coverUri?.takeUnless { it.isBlank() || it.startsWith("file:") }
+    return key(song.id, song.uri) {
+        val initial = remember(song.coverUri) {
+            song.coverUri?.takeUnless { it.isBlank() || it.startsWith("file:") }?.let(::LocalThumbnail)
+        }
         produceState(initial, song.coverUri, song.modifiedAt, song.sizeBytes, song.tagEditId) {
-            value = initial ?: withContext(Dispatchers.IO) { LocalTagReader.listCoverUri(context, song) }
+            value = initial ?: LocalThumbnail(withContext(Dispatchers.IO) { LocalTagReader.listCoverUri(context, song) })
         }.value
     }
-    return preferredLocalArtwork(cover, playbackCover)
 }
 
 /** 仅订阅当前歌曲的封面状态，避免一张图片回填导致整屏歌曲行重组。 */
@@ -257,6 +269,13 @@ fun rememberOnlineSongCover(song: OnlineSong?, enabled: Boolean): String? {
     }
 }
 
+/** 只保存已播卡片的顺序和 Coil 键，不额外持有位图，缓存清理和内存回收仍由 Coil 管理。 */
+internal data class RecentCoverSnapshot(
+    val history: List<String>,
+    val keys: Map<String, MemoryCache.Key>,
+    val resolved: Map<String, String>,
+)
+
 /** 跨页面列表只订阅一份公共状态；State 的读取留在消费行，不让播放进度广播重组。 */
 internal class SongListState(
     val localSongs: State<List<LocalSong>>,
@@ -266,6 +285,8 @@ internal class SongListState(
     val favorites: State<Set<String>> = mutableStateOf(emptySet()),
     val editor: MetadataEditorModel = MetadataEditorModel(),
 ) {
+    var recentCovers: RecentCoverSnapshot? = null
+
     // 列表项会在滚出屏幕或分屏重排时卸载，权限回调和歌单选择由列表宿主持有。
     var playlistTarget by mutableStateOf<OnlineSong?>(null)
     var downloadTarget by mutableStateOf<Pair<OnlineSong, LocalSong?>?>(null)

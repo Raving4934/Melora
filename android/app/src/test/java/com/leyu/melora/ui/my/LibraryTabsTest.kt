@@ -44,6 +44,20 @@ class LibraryTabsTest {
     }
 
     @Test
+    fun recentStackPublishesOnlyCompleteGroupsOnCacheMissAndSameSongUpdates() {
+        val empty = RecentCoverStack("1", emptyList())
+        val urls = listOf("a", "c", "d")
+        assertSame(empty, empty.update("1", urls, listOf("c")))
+        val original = empty.update("1", urls, urls)
+        assertEquals(RecentCoverStack("1", urls), original)
+        val corrected = listOf("thumbnail-a", "b", "c")
+        for (firstReady in corrected.take(2)) {
+            assertSame(original, original.update("1", corrected, urls + firstReady))
+        }
+        assertEquals(RecentCoverStack("1", corrected), original.update("1", corrected, corrected))
+    }
+
+    @Test
     fun recentStackKeepsOldSlotsUntilReplacementsAreReadyEvenAfterRapidSkips() {
         val initial = RecentCoverStack("1", listOf("a", "b", "c"))
         val corrected = listOf("new-a", "b", "c")

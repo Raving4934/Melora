@@ -7,13 +7,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
@@ -23,6 +26,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import coil3.SingletonImageLoader
 import com.leyu.melora.R
 import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.DownloadCenter
@@ -269,35 +273,15 @@ class LibraryPresentationTest {
         val previousInk = MeloraSettings.eInkMode.value
         val previousClock = compose.mainClock.autoAdvance
         val visible = mutableStateOf(true)
-        val colors = listOf(android.graphics.Color.MAGENTA, android.graphics.Color.GREEN, android.graphics.Color.YELLOW)
-        val files = colors.indices.map { File(context.cacheDir, "$id-offline-$it.png") }
+        val files = recentCoverColors.indices.map { File(context.cacheDir, "$id-offline-$it.png") }
         try {
-            val tracks = colors.zip(files).map { (color, file) ->
-                val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-                try {
-                    bitmap.eraseColor(color)
-                    file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                } finally {
-                    bitmap.recycle()
-                }
-                OnlineSong(JSONObject().put("source", "fixture").put("songmid", file.name)
-                    .put("name", file.name).put("img", android.net.Uri.fromFile(file).toString()))
-            }
+            val tracks = files.zip(recentCoverColors).map { (file, color) -> recentCoverTrack(file, color) }
             MeloraSettings.eInkMode.value = false
             UserLibrary.recents.value = tracks
             UserLibrary.recentContainers.value = emptyList()
             UserLibrary.favoritePlaylists.value = emptyList()
             UserLibrary.playlists.value = emptyList()
-            compose.setContent {
-                if (visible.value) BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val density = Density(minOf(constraints.maxWidth / 390f, constraints.maxHeight / 800f))
-                    CompositionLocalProvider(LocalDensity provides density) {
-                        MeloraTheme { SongListStateProvider {
-                            Box(Modifier.size(390.dp, 800.dp)) { MyLibraryScreen() }
-                        } }
-                    }
-                }
-            }
+            compose.setContent { RecentCoverTestHome(visible) }
             val card = compose.onNodeWithTag("library-recent-songs")
             compose.awaitStable(card)
             compose.waitUntil(5_000) { card.recentCoverSpans().all { it != null } }
@@ -309,31 +293,9 @@ class LibraryPresentationTest {
             compose.mainClock.advanceTimeByFrame()
             card.assertDoesNotExist()
             compose.runOnIdle { visible.value = true }
-            compose.mainClock.advanceTimeByFrame()
-            card.assertIsDisplayed()
-
-            fun assertInPlace(spans: List<IntRange?>) {
-                spans.forEachIndexed { index, current ->
-                    if (current != null) {
-                        val expected = initial[index]
-                        // 前层尚未解码时，后层左侧会多露出一截，右侧始终不受遮挡。
-                        val checkLeft = index == 0 || spans[index - 1] != null
-                        assertTrue("返回后封面 $index 应直接处于展开位置，expected=$expected actual=$current",
-                            (!checkLeft || abs(expected.first - current.first) <= 2) && abs(expected.last - current.last) <= 2)
-                    }
-                }
-            }
-            compose.waitUntil(5_000) {
+            repeat(9) {
                 compose.mainClock.advanceTimeByFrame()
-                val spans = card.recentCoverSpans()
-                assertInPlace(spans)
-                spans.all { it != null }
-            }
-            repeat(8) {
-                compose.mainClock.advanceTimeByFrame()
-                val spans = card.recentCoverSpans()
-                assertTrue("返回后已显示的封面不应消失", spans.all { it != null })
-                assertInPlace(spans)
+                assertEquals("切回后的第 ${it + 1} 帧应直接显示完整叠图", initial, card.recentCoverSpans())
             }
             assertEquals(cardBounds, compose.boundsInSameFrame(card).single())
 
@@ -378,6 +340,24 @@ class LibraryPresentationTest {
                     release.countDown()
                 }
             }
+            // 清掉一张已播图的缓存并替换本地文件。切回时不能显示旧内容或只显示剩余两张。
+            compose.runOnIdle { visible.value = false }
+            compose.mainClock.advanceTimeByFrame()
+            card.assertDoesNotExist()
+            val cache = checkNotNull(SingletonImageLoader.get(context).memoryCache)
+            val evicted = cache.keys.filter { it.key == tracks.first().img }
+            assertTrue(evicted.isNotEmpty())
+            evicted.forEach(cache::remove)
+            recentCoverTrack(files.first(), Color.Red)
+            compose.runOnIdle { visible.value = true }
+            val palette = recentCoverColors + listOf(Color.Cyan, Color.Red)
+            val expected = listOf(Color.Cyan, Color.Green, Color.Red)
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeByFrame()
+                val order = coverOrder(card.recentCoverSpans(palette), palette)
+                assertTrue("缓存淘汰后不应出现旧图或残图 $order", order.isEmpty() || order == expected)
+                order == expected
+            }
         } finally {
             compose.mainClock.autoAdvance = previousClock
             compose.runOnIdle {
@@ -392,18 +372,147 @@ class LibraryPresentationTest {
         }
     }
 
-    private fun SemanticsNodeInteraction.recentCoverSpans(): List<IntRange?> {
+    @Test fun returningRecentStackKeepsAllThreeCoversUntilBothUpdatedImagesAreReady() {
+        val previousRecents = UserLibrary.recents.value
+        val previousContainers = UserLibrary.recentContainers.value
+        val previousInk = MeloraSettings.eInkMode.value
+        val previousClock = compose.mainClock.autoAdvance
+        val visible = mutableStateOf(true)
+        val files = recentCoverColors.indices.map { File(context.cacheDir, "$id-return-$it.png") }
+        val newFrontColor = Color.Cyan
+        val newMiddleColor = Color.Red
+        val palette = recentCoverColors + listOf(newFrontColor, newMiddleColor)
+        val updatedColors = listOf(newFrontColor, newMiddleColor, Color.Green)
+        ImageServer().use { frontServer ->
+            ImageServer().use { middleServer ->
+                val releaseFront = CountDownLatch(1)
+                val releaseMiddle = CountDownLatch(1)
+                try {
+                    val (front, third, fourth) = files.zip(recentCoverColors)
+                        .map { (file, color) -> recentCoverTrack(file, color) }
+                    // 非空但未解析的图片地址不触发网络补图，旧叠图先使用第 4 首。
+                    val second = OnlineSong(JSONObject().put("source", "fixture").put("songmid", "$id-pending")
+                        .put("img", "pending"))
+                    val songs = listOf(front, second, third, fourth)
+                    fun withCover(song: OnlineSong, url: String) =
+                        OnlineSong(JSONObject(song.raw.toString()).put("img", url))
+
+                    frontServer.response = ImageServer.Response(frontServer.renderPng(newFrontColor.toArgb())) {
+                        releaseFront.await()
+                    }
+                    middleServer.response = ImageServer.Response(middleServer.renderPng(newMiddleColor.toArgb())) {
+                        releaseMiddle.await()
+                    }
+                    MeloraSettings.eInkMode.value = false
+                    UserLibrary.recents.value = songs
+                    UserLibrary.recentContainers.value = emptyList()
+                    compose.setContent { RecentCoverTestHome(visible) }
+                    val card = compose.onNodeWithTag("library-recent-songs")
+                    compose.awaitStable(card)
+                    compose.waitUntil(5_000) { card.recentCoverSpans().all { it != null } }
+                    compose.mainClock.advanceTimeBy(500)
+                    val previousSpans = card.recentCoverSpans(palette)
+                    assertEquals(recentCoverColors, coverOrder(previousSpans, palette))
+                    val bounds = compose.boundsInSameFrame(card).single()
+
+                    compose.mainClock.autoAdvance = false
+                    compose.runOnIdle { visible.value = false }
+                    compose.mainClock.advanceTimeByFrame()
+                    card.assertDoesNotExist()
+                    compose.runOnIdle {
+                        UserLibrary.recents.value = listOf(
+                            withCover(front, frontServer.url(1)), withCover(second, middleServer.url(1)), third, fourth,
+                        )
+                        visible.value = true
+                    }
+                    compose.mainClock.advanceTimeByFrame()
+                    assertEquals("首帧应重用旧叠图", previousSpans, card.recentCoverSpans(palette))
+                    compose.waitUntil(5_000) {
+                        compose.mainClock.advanceTimeByFrame()
+                        assertEquals(previousSpans, card.recentCoverSpans(palette))
+                        frontServer.requests.get() > 0 || middleServer.requests.get() > 0
+                    }
+
+                    val frontStarted = frontServer.requests.get() > 0
+                    val (first, last) = if (frontStarted) frontServer to middleServer else middleServer to frontServer
+                    if (frontStarted) releaseFront.countDown() else releaseMiddle.countDown()
+                    compose.waitUntil(5_000) {
+                        compose.mainClock.advanceTimeByFrame()
+                        assertEquals("仅一张新图到达时应保留旧叠图", previousSpans, card.recentCoverSpans(palette))
+                        first.bytes.get() > 0 && last.requests.get() > 0
+                    }
+                    if (frontStarted) releaseMiddle.countDown() else releaseFront.countDown()
+
+                    compose.waitUntil(5_000) {
+                        compose.mainClock.advanceTimeByFrame()
+                        val spans = card.recentCoverSpans(palette)
+                        val order = coverOrder(spans, palette)
+                        assertTrue("换图中间帧缺图或错位：$order，像素范围 $spans",
+                            spans == previousSpans || order == updatedColors)
+                        order == updatedColors
+                    }
+                    repeat(8) {
+                        compose.mainClock.advanceTimeByFrame()
+                        assertEquals(updatedColors, coverOrder(card.recentCoverSpans(palette), palette))
+                    }
+                    assertEquals(bounds, compose.boundsInSameFrame(card).single())
+                    card.assert(hasText("4 首"))
+                } finally {
+                    releaseFront.countDown()
+                    releaseMiddle.countDown()
+                    compose.mainClock.autoAdvance = previousClock
+                    compose.runOnIdle {
+                        visible.value = false
+                        UserLibrary.recents.value = previousRecents
+                        UserLibrary.recentContainers.value = previousContainers
+                        MeloraSettings.eInkMode.value = previousInk
+                    }
+                    files.forEach { it.delete() }
+                }
+            }
+        }
+    }
+
+    private val recentCoverColors = listOf(Color.Magenta, Color.Green, Color.Yellow)
+
+    @Composable
+    private fun RecentCoverTestHome(visible: State<Boolean>) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val density = Density(minOf(constraints.maxWidth / 390f, constraints.maxHeight / 800f))
+            CompositionLocalProvider(LocalDensity provides density) {
+                MeloraTheme { SongListStateProvider {
+                    if (visible.value) Box(Modifier.size(390.dp, 800.dp)) { MyLibraryScreen() }
+                } }
+            }
+        }
+    }
+
+    private fun recentCoverTrack(file: File, color: Color): OnlineSong {
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(color.toArgb())
+            file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            bitmap.recycle()
+        }
+        return OnlineSong(JSONObject().put("source", "fixture").put("songmid", file.name)
+            .put("name", file.name).put("img", android.net.Uri.fromFile(file).toString()))
+    }
+
+    private fun coverOrder(spans: List<IntRange?>, palette: List<Color>): List<Color> =
+        spans.indices.filter { spans[it] != null }
+            .sortedBy { spans[it]?.first }.map { palette[it] }
+
+    private fun SemanticsNodeInteraction.recentCoverSpans(palette: List<Color> = recentCoverColors): List<IntRange?> {
         val pixels = captureToImage().toPixelMap()
         val row = pixels.height * 3 / 10
-        val spans = MutableList<IntRange?>(3) { null }
+        val spans = MutableList<IntRange?>(palette.size) { null }
         for (x in 0 until pixels.width) {
             val color = pixels[x, row]
-            val index = when {
-                minOf(color.red, color.blue) - color.green > 0.18f -> 0
-                color.green - maxOf(color.red, color.blue) > 0.18f -> 1
-                minOf(color.red, color.green) - color.blue > 0.18f -> 2
-                else -> continue
+            val index = palette.indexOfFirst {
+                abs(color.red - it.red) + abs(color.green - it.green) + abs(color.blue - it.blue) < 0.08f
             }
+            if (index < 0) continue
             spans[index] = (spans[index]?.first ?: x)..x
         }
         return spans
@@ -411,6 +520,7 @@ class LibraryPresentationTest {
 
     @Test fun recentStackSkipsBrokenImagesAndShowsLateAndEmbeddedCovers(): Unit = runBlocking {
         val previous = UserLibrary.recents.value
+        val previousClock = compose.mainClock.autoAdvance
         val index = LocalMediaStore.songs.value
         val theme = MeloraSettings.themeMode.value
         val ink = MeloraSettings.eInkMode.value
@@ -443,9 +553,7 @@ class LibraryPresentationTest {
                 withTimeout(5_000) { started.await() }
                 UserLibrary.recents.value = listOf(fileSong(File(context.cacheDir, "$id-missing")), delayed,
                     local.toOnlineSong(), fileSong(green))
-                compose.setContent {
-                    if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
-                }
+                compose.setContent { RecentCoverTestHome(visible) }
                 val card = compose.onNodeWithTag("library-recent-songs")
                 compose.awaitStable(card)
                 // 坏图不能遮住橙色内嵌图。洋红色回填后，绿色尾图仍需可见。
@@ -460,6 +568,20 @@ class LibraryPresentationTest {
                 checkStack(false)
                 release.complete(Unit)
                 assertEquals(server.url(1), lookup.await())
+                checkStack(true)
+                val palette = listOf(Color.Magenta, Color(0xffdc721a), Color.Green)
+                val spans = card.recentCoverSpans(palette)
+                assertEquals(palette, coverOrder(spans, palette))
+                compose.mainClock.autoAdvance = false
+                compose.runOnIdle { visible.value = false }
+                compose.mainClock.advanceTimeByFrame()
+                card.assertDoesNotExist()
+                compose.runOnIdle { visible.value = true }
+                repeat(9) {
+                    compose.mainClock.advanceTimeByFrame()
+                    assertEquals("复查本地内嵌图和坏图时保持原位", spans, card.recentCoverSpans(palette))
+                }
+                compose.mainClock.autoAdvance = previousClock
                 for ((mode, paper) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
                     MeloraSettings.themeMode.value = mode
                     MeloraSettings.eInkMode.value = paper
@@ -489,6 +611,7 @@ class LibraryPresentationTest {
                 }
             } finally {
                 release.complete(Unit)
+                compose.mainClock.autoAdvance = previousClock
                 compose.runOnIdle { visible.value = false }
                 MeloraSettings.themeMode.value = theme
                 MeloraSettings.eInkMode.value = ink
