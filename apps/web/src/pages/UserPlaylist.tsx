@@ -1,5 +1,6 @@
 import { trackKey } from '../lib/track-key'
 import { useState } from 'react'
+import { useIsMutating, useMutation } from '@tanstack/react-query'
 import {
   ArrowDown,
   ArrowLeft,
@@ -13,8 +14,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Link, useParams } from 'react-router'
-import { api, idPath, invalidate, queryClient, refreshContent, send, useAPI } from '../lib/api'
-import { currentDataSignal } from '../lib/data-identity'
+import { api, APIError, idPath, invalidate, queryClient, refreshContent, send, useAPI } from '../lib/api'
+import { currentDataGeneration, currentDataSignal } from '../lib/data-identity'
 import type { Track, UserPlaylist } from '../lib/types'
 import { errorMessage, formatTime } from '../lib/format'
 import { playlistWriteTimeout } from '../lib/playlist-import'
@@ -45,45 +46,85 @@ function PlaylistDetail({ id }: { id: string }) {
   const [managing, setManaging] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [removing, setRemoving] = useState<Track | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [deletingPlaylist, setDeletingPlaylist] = useState(false)
+  const [actionError, setActionError] = useState('')
   const navigate = usePlaylistNavigation()
   const sourceName = useSourceNames()
   const playlist = query.data
   const tracks = playlist?.tracks || []
   const lastSync = playlist?.lastSyncedAt ?? ''
   const lastAttempt = playlist?.lastAttemptAt ?? ''
-  const updateTracks = async (method: string, suffix: string, body?: unknown) => {
+  // 同一资料库、同一歌单的写入跨路由生效，重新进入也须等上次排序得到确认。
+  const writes = { mutationKey: [path, currentDataGeneration()], exact: true }
+  const busy = useIsMutating(writes) > 0 || deletingPlaylist
+  function cancelRemoval() {
     if (busy) return
-    const signal = currentDataSignal()
-    setBusy(true)
-    try {
+    setDeleting(false)
+    setRemoving(null)
+    setActionError('')
+  }
+  const updateTracks = useMutation({
+    ...writes,
+    networkMode: 'always',
+    mutationFn: async (
+      change: { signal: AbortSignal } & (
+        | { method: 'PUT'; trackIds: string[]; expectedUpdatedAt: string }
+        | { method: 'DELETE'; trackId: string }
+      ),
+    ) => {
+      const { signal, method } = change
+      const suffix = method === 'DELETE' ? `/${idPath(change.trackId)}` : ''
       const result = await api<UserPlaylist>(`${path}/tracks${suffix}`, {
         method,
-        ...(body !== undefined && { body: JSON.stringify(body) }),
+        ...(method === 'PUT' && {
+          body: JSON.stringify({ trackIds: change.trackIds, expectedUpdatedAt: change.expectedUpdatedAt }),
+          timeoutMs: playlistWriteTimeout,
+        }),
         signal,
-        timeoutMs: method === 'PUT' ? playlistWriteTimeout : undefined,
       })
       signal.throwIfAborted()
+      await queryClient.cancelQueries({ queryKey: [path], exact: true })
+      signal.throwIfAborted()
       cacheUserPlaylist(result)
-      setRemoving(null)
       notify(method === 'DELETE' ? '已从歌单移除，音乐文件不受影响' : '歌曲顺序已保存', 'success')
-    } catch (error) {
-      if (!signal.aborted) notify(errorMessage(error), 'error')
-    } finally {
-      if (!signal.aborted) setBusy(false)
-    }
-  }
+    },
+    onSuccess: () => setRemoving(null),
+    onError: async (error, { signal, method }) => {
+      if (signal.aborted) return
+      if (method === 'DELETE') {
+        setActionError(errorMessage(error))
+        return
+      }
+      const unsupported = error instanceof APIError && error.status === 400 && error.code === 'invalid_json'
+      if (unsupported || (error instanceof APIError && error.code === 'playlist_changed')) {
+        await queryClient.invalidateQueries({ queryKey: [path], exact: true })
+      }
+      if (signal.aborted) return
+      notify(
+        unsupported
+          ? '歌曲顺序未保存。请刷新页面，若仍失败，请检查网页和服务器版本是否一致。'
+          : errorMessage(error),
+        'error',
+      )
+    },
+  })
   const move = (index: number, direction: number) => {
     const ids = tracks.map(trackKey)
     const destination = index + direction
-    if (destination < 0 || destination >= ids.length || busy) return
+    if (destination < 0 || destination >= ids.length || !playlist || busy) return
     ;[ids[index], ids[destination]] = [ids[destination]!, ids[index]!]
-    void updateTracks('PUT', '', { trackIds: ids })
+    updateTracks.mutate({
+      method: 'PUT',
+      trackIds: ids,
+      expectedUpdatedAt: playlist.updatedAt,
+      signal: currentDataSignal(),
+    })
   }
   const removePlaylist = async () => {
     if (busy) return
     const signal = currentDataSignal()
-    setBusy(true)
+    setDeletingPlaylist(true)
+    setActionError('')
     try {
       await send(path, 'DELETE', undefined, signal)
       signal.throwIfAborted()
@@ -98,8 +139,8 @@ function PlaylistDetail({ id }: { id: string }) {
       notify('歌单已删除，收藏和音乐文件均保留', 'success')
     } catch (error) {
       if (signal.aborted) return
-      notify(errorMessage(error), 'error')
-      setBusy(false)
+      setActionError(errorMessage(error))
+      setDeletingPlaylist(false)
     }
   }
   return (
@@ -260,12 +301,17 @@ function PlaylistDetail({ id }: { id: string }) {
         />
       )}
       {deleting && (
-        <Modal title="删除这张歌单？" onClose={() => !busy && setDeleting(false)}>
+        <Modal title="删除这张歌单？" onClose={cancelRemoval}>
           <p className="modal-description">
             将删除「{playlist?.title}」及其中的歌曲关联。不会删除音乐文件，也不会取消歌曲收藏。
           </p>
+          {actionError && (
+            <p className="form-feedback" role="alert">
+              {actionError}
+            </p>
+          )}
           <div className="modal-actions">
-            <button className="button secondary" disabled={busy} onClick={() => setDeleting(false)}>
+            <button className="button secondary" disabled={busy} onClick={cancelRemoval}>
               保留歌单
             </button>
             <button
@@ -281,19 +327,29 @@ function PlaylistDetail({ id }: { id: string }) {
         </Modal>
       )}
       {removing && (
-        <Modal title="从歌单移除这首歌？" onClose={() => !busy && setRemoving(null)}>
+        <Modal title="从歌单移除这首歌？" onClose={cancelRemoval}>
           <p className="modal-description">
             仅从这张歌单移除「{removing.title}」，歌曲收藏与已下载文件不受影响。
           </p>
+          {actionError && (
+            <p className="form-feedback" role="alert">
+              {actionError}
+            </p>
+          )}
           <div className="modal-actions">
-            <button className="button secondary" disabled={busy} onClick={() => setRemoving(null)}>
+            <button className="button secondary" disabled={busy} onClick={cancelRemoval}>
               保留歌曲
             </button>
             <button
               className="button danger fixed-action"
               disabled={busy}
               onClick={() => {
-                void updateTracks('DELETE', `/${idPath(trackKey(removing))}`)
+                setActionError('')
+                updateTracks.mutate({
+                  method: 'DELETE',
+                  trackId: trackKey(removing),
+                  signal: currentDataSignal(),
+                })
               }}
             >
               {busy && <LoaderCircle className="spin" size={15} />}确认移除

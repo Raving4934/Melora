@@ -193,7 +193,7 @@ describe('有界缓存、旧数据和偏好校验', () => {
     change({ queue: [track, track], track })
     expect(readPlayerSession().queue).toEqual([track])
   })
-  it('最长合法元数据仍限制磁盘字节预算，同时保留当前曲目', () => {
+  it.each([false, true])('最长合法元数据仍限制磁盘字节预算，同时保留当前曲目，含待同步标识 %s', (pending) => {
     const queue = Array.from({ length: 200 }, (_, i) => ({
       ...track,
       id: `demo:${i}`,
@@ -202,9 +202,16 @@ describe('有界缓存、旧数据和偏好校验', () => {
       album: '长'.repeat(512),
       coverUrl: `https://img.example.org/${'x'.repeat(980)}.jpg`,
     }))
-    change({ queue, track: queue[150], collectionId: 'large', trackIds: queue.map((item) => item.id) })
+    const upload = { key: 'a'.repeat(32), bases: ['b'.repeat(32), 'c'.repeat(32)] }
+    if (pending) listenSessionEdits(() => upload)
+    try {
+      change({ queue, track: queue[150], collectionId: 'large', trackIds: queue.map((item) => item.id) })
+    } finally {
+      listenSessionEdits()
+    }
     expect(localStorage.getItem(keys.queue)!.length * 2).toBeLessThanOrEqual(PLAYER_SESSION_MAX_BYTES)
     const saved = readPlayerSession()
+    expect(saved.queueUpload).toEqual(pending ? upload : undefined)
     expect(saved.track?.id).toBe('demo:150')
     const i = saved.queue.findIndex((item) => item.id === saved.track?.id)
     expect(saved.queue.slice(i - 1, i + 2).map((item) => item.id)).toEqual([
@@ -470,3 +477,30 @@ describe('存储安全边界和进度写入预算', () => {
     }
   })
 })
+
+it.each(['queue', 'playback'] as const)(
+  '切歌时本机 %s 无法保存，保留前一整组断点，空间恢复后只重试本机',
+  (key) => {
+    change({ track, queue: [track], position: 77, duration: track.duration })
+    const original = Storage.prototype.setItem
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k, v) {
+      if (k === keys[key]) throw new DOMException('full', 'QuotaExceededError')
+      original.call(this, k, v)
+    })
+    const sync = vi.fn()
+    listenSessionEdits(sync)
+    try {
+      const next = { ...track, id: 'demo:two' }
+      change({ track: next, queue: [next], position: 42 })
+      change({ volume: 0.6 })
+      persistence.flush()
+      expect(readPlayerSession()).toMatchObject({ track, queue: [track], position: 77 })
+      spy.mockRestore()
+      persistence.flush()
+      expect(readPlayerSession()).toMatchObject({ track: next, queue: [next], position: 42, volume: 0.6 })
+      expect(sync).toHaveBeenCalledTimes(1)
+    } finally {
+      listenSessionEdits()
+    }
+  },
+)

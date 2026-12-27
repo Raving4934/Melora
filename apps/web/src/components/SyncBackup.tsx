@@ -76,8 +76,9 @@ export function SyncBackup() {
   }
 
   async function exportFile(signal: AbortSignal, phone?: File) {
-    const web = await exportAndroidBackup(signal)
-    const data = phone ? await mergeAndroidExport(phone, web) : web
+    const data = phone
+      ? await mergeAndroidExport(phone, (uidFor) => exportAndroidBackup(signal, uidFor))
+      : await exportAndroidBackup(signal)
     const file = new Blob([encodeAndroidBackup(data)], { type: 'application/json' })
     if (file.size > 16 * 1024 * 1024) throw new Error('资料超过安卓版的备份大小限制')
     signal.throwIfAborted()

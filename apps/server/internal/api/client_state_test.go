@@ -128,3 +128,68 @@ func TestDownloadModeChoice(t *testing.T) {
 	change("server", 403)
 	change("browser", 200)
 }
+
+func TestClientStateAcceptsCoverScaleInPath(t *testing.T) {
+	s, db, _ := setup(t, "")
+	for cover, status := range map[string]int{
+		"https://example.test/images/art@2x.png": 204,
+		"/images/list@2x.jpg":                    204,
+		"https://user@example.test/art@2x.png":   400,
+		"//user@example.test/art.png":            400,
+		"/images/list@2x.jpg?session=1":          400,
+		"/images/list@2x.jpg#title":              400,
+	} {
+		track := map[string]any{"id": "wy:1", "title": "测试", "coverUrl": cover}
+		body := map[string]any{
+			"generation": db.DataIdentity().Generation, "queueKey": strings.Repeat("1", 32),
+			"queue":    map[string]any{"version": 1, "track": track, "queue": []any{track}},
+			"playback": map[string]any{"version": 1, "trackId": "wy:1", "playbackRate": 1, "mode": "list"},
+		}
+		assertStatus(t, request(s, "PATCH", "/api/v1/client-state", body, nil), status)
+	}
+}
+
+func TestClientStateOfflineQueueRetry(t *testing.T) {
+	s, db, _ := setup(t, "")
+	const path = "/api/v1/client-state"
+	first, next := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	body := map[string]any{
+		"generation": db.DataIdentity().Generation, "queueKey": first,
+		"expectedQueueKey": "",
+		"queue":            map[string]any{"version": 1, "queue": s.demo.Tracks()},
+		"playback":         map[string]any{"version": 1, "trackId": s.demo.Tracks()[0].ID, "playbackRate": 1, "mode": "list", "position": 77},
+		"preferences":      map[string]any{"startup": "/library"},
+	}
+	patch := func(status int) {
+		t.Helper()
+		reply := request(s, "PATCH", path, body, nil)
+		assertStatus(t, reply, status)
+		if status == 409 && !strings.Contains(reply.Body.String(), "queue_changed") {
+			t.Fatal(reply.Body.String())
+		}
+	}
+	body["seed"] = true
+	patch(400)
+	delete(body, "seed")
+	patch(204)
+	body["queueKey"] = next
+	body["expectedQueueKey"] = "invalid"
+	patch(400)
+	body["expectedQueueKey"] = ""
+	patch(409)
+	body["expectedQueueKey"] = first
+	body["playback"].(map[string]any)["position"] = 42
+	patch(204)
+	body["queueKey"] = strings.Repeat("c", 32)
+	body["preferences"] = map[string]any{"startup": "/discover"}
+	body["playback"].(map[string]any)["position"] = 0
+	patch(409)
+	delete(body, "queue")
+	patch(400)
+	state, err := db.ClientState(t.Context())
+	var playback clientPlayback
+	if err != nil || state.QueueKey != next || state.Preferences["startup"] != "/library" ||
+		json.Unmarshal(state.Playback, &playback) != nil || playback.Position != 42 {
+		t.Fatalf("stale retry changed state: %v %v", state, err)
+	}
+}

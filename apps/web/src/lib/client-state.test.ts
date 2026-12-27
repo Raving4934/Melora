@@ -408,3 +408,348 @@ it('本地歌词来源跨浏览器同步，只提交模式', async () => {
   setPreference('localLyricMode', 'file')
   await vi.waitFor(() => expect(patches()).toEqual([{ generation, preferences: { localLyricMode: 'file' } }]))
 })
+
+it.each(['queue', 'playback'])('本机 %s 写满时保留原有队列和断点配对，不报告已恢复', async (field) => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  const original = readPlayerSession()
+  const local = { ...original, track, queue: [track], position: 7, duration: 128 }
+  const other = { ...track, id: 'wy:2' }
+  const remote = { ...local, track: other, queue: [other], position: 42 }
+  const storage = createPlayerSessionPersistence(() => local)
+  storage.sync(local, original)
+  storage.dispose()
+  const set = Storage.prototype.setItem
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key.startsWith('melora:player-session:v1:' + field))
+      throw new DOMException('full', 'QuotaExceededError')
+    set.call(this, key, value)
+  })
+  mock.mockResolvedValueOnce({
+    preferences: { preferMaster: false },
+    queue: queueSnapshot(remote),
+    queueKey: 'c'.repeat(32),
+    playback: sharedPlayback(remote),
+  })
+  const ready = vi.fn()
+  stop = startClientState(generation, ready)
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+  expect(readPlayerSession()).toMatchObject({ track, position: 7, queue: [track] })
+})
+
+it('在途写入失败时处理重连与更新请求，合并最新队列且不重复上报', async () => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  let reject!: (error: Error) => void
+  const initial = { ...readPlayerSession(), track, queue: [track], position: 12, duration: 128 }
+  mock
+    .mockResolvedValueOnce({
+      preferences: { preferMaster: false },
+      queue: queueSnapshot(initial),
+      queueKey: 'd'.repeat(32),
+      playback: sharedPlayback(initial),
+    })
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail
+        }),
+    )
+    .mockResolvedValue(undefined)
+  const ready = vi.fn()
+  stop = startClientState(generation, ready)
+  await vi.waitFor(() => expect(ready).toHaveBeenCalled())
+  setPreference('preferMaster', true)
+  await vi.waitFor(() => expect(reject).toBeTypeOf('function'))
+  const next = { ...track, id: 'wy:2' }
+  const state = { ...initial, track: next, queue: [next], position: 21 }
+  const storage = createPlayerSessionPersistence(() => state)
+  try {
+    storage.sync(state, initial)
+    window.dispatchEvent(new Event('online'))
+    reject(new TypeError('迟到的写入失败'))
+    await vi.waitFor(() => expect(patches()).toHaveLength(2))
+    expect(patches()[1]).toMatchObject({
+      preferences: { preferMaster: true },
+      queue: queueSnapshot(state),
+      playback: { position: 21 },
+    })
+  } finally {
+    storage.dispose()
+  }
+})
+
+it('设备保持联网，服务重启后仅补交已编辑的同队列断点，注销停止重试', async () => {
+  vi.useFakeTimers()
+  activateDataIdentity({ generation, resetLegacy: true })
+  const initial = readPlayerSession()
+  let state = { ...initial, track, queue: [track], position: 32, duration: 128 }
+  const storage = createPlayerSessionPersistence(() => state)
+  try {
+    storage.sync(state, initial)
+    const saved = {
+      preferences: { preferMaster: false },
+      queue: queueSnapshot(state),
+      queueKey: 'd'.repeat(32),
+      playback: sharedPlayback({ ...state, position: 55 }),
+    }
+    mock
+      .mockRejectedValueOnce(new Error('服务重启'))
+      .mockRejectedValueOnce(new Error('服务未就绪'))
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(new Error('临时离线'))
+    const ready = vi.fn()
+    stop = startClientState(generation, ready)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ready).toHaveBeenCalledWith(false)
+    const previous = state
+    state = { ...state, position: 76 }
+    storage.sync(state, previous)
+    storage.flush()
+    await vi.advanceTimersByTimeAsync(13000)
+    expect(patches()).toEqual([{ generation, queueKey: saved.queueKey, playback: sharedPlayback(state) }])
+    expect(mock).toHaveBeenCalledTimes(4)
+    stop()
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(mock).toHaveBeenCalledTimes(4)
+  } finally {
+    storage.dispose()
+    vi.useRealTimers()
+  }
+})
+
+it.each(['existing', 'empty', 'changed', 'conflict', 'legacy'] as const)(
+  '整份队列离线保存后重开，只向已知旧队列提交一次，场景 %s',
+  async (scenario) => {
+    activateDataIdentity({ generation, resetLegacy: true })
+    const previous = readPlayerSession()
+    const initial = { ...previous, track, queue: [track], position: 16, duration: 128 }
+    const preferences = { rememberProgress: true }
+    const base = scenario === 'empty' ? '' : 'c'.repeat(32)
+    const saved = {
+      preferences,
+      ...(base ? { queue: queueSnapshot(initial), queueKey: base, playback: sharedPlayback(initial) } : {}),
+    }
+    const next = { ...track, id: 'wy:2' }
+    const state = { ...initial, track: next, queue: [next], position: 42 }
+    const storage = createPlayerSessionPersistence(() => state)
+    try {
+      mock.mockResolvedValueOnce(saved).mockRejectedValueOnce(new TypeError('offline'))
+      const ready = vi.fn()
+      stop = startClientState(generation, ready)
+      await vi.waitFor(() => expect(ready).toHaveBeenCalled())
+      storage.sync(state, initial)
+      await vi.waitFor(() => expect(patches()).toHaveLength(1))
+      const sent = patches()[0]!
+      expect(sent.expectedQueueKey).toBeUndefined()
+      expect(sent.queue.queueUpload).toBeUndefined()
+      stop()
+      mock
+        .mockReset()
+        .mockResolvedValueOnce(scenario === 'changed' ? { ...saved, queueKey: 'd'.repeat(32) } : saved)
+      const rejected = scenario === 'conflict' || scenario === 'legacy'
+      if (rejected) {
+        mock.mockRejectedValueOnce(
+          scenario === 'conflict'
+            ? Object.assign(new Error('其他设备已改动'), { status: 409, code: 'queue_changed' })
+            : Object.assign(new Error('旧服务不识别版本字段'), { status: 400, code: 'bad_json' }),
+        )
+      }
+      mock.mockResolvedValue(undefined)
+      ready.mockReset()
+      stop = startClientState(generation, ready, true)
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('pageshow'))
+      expect(readPlayerSession()).toMatchObject({ track: next, position: 42 })
+      expect(patches()).toEqual(scenario === 'changed' ? [] : [{ ...sent, expectedQueueKey: base }])
+      if (scenario === 'changed') return
+      if (rejected) {
+        setPreference('preferMaster', !getPreferences().preferMaster)
+        await vi.waitFor(() => expect(patches()).toHaveLength(2))
+        expect(patches()[1]).toEqual({
+          generation,
+          preferences: { preferMaster: getPreferences().preferMaster },
+        })
+        expect(readPlayerSession().queueUpload).toBeUndefined()
+        stop()
+        mock.mockReset().mockResolvedValueOnce(saved)
+        ready.mockReset()
+        stop = startClientState(generation, ready, true)
+        await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+        expect(patches()).toEqual([])
+        return
+      }
+      stop()
+      mock.mockReset().mockResolvedValueOnce({ ...sent, preferences })
+      ready.mockReset()
+      stop = startClientState(generation, ready)
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true))
+      expect(readPlayerSession()).toMatchObject({ track: next, position: 42 })
+      expect(patches()).toEqual([])
+    } finally {
+      storage.dispose()
+    }
+  },
+)
+
+it('旧队列回执在后一首本机快照之后到达，补交仅继承实际已落库的队列号', async () => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  const initial = { ...readPlayerSession(), track, queue: [track], position: 16, duration: 128 }
+  const preferences = { rememberProgress: true }
+  const saved = {
+    preferences,
+    queue: queueSnapshot(initial),
+    queueKey: 'a'.repeat(32),
+    playback: sharedPlayback(initial),
+  }
+  let state = initial
+  const storage = createPlayerSessionPersistence(() => state)
+  try {
+    let ack!: () => void
+    const ready = vi.fn()
+    mock
+      .mockResolvedValueOnce(saved)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((done) => {
+            ack = done
+          }),
+      )
+      .mockRejectedValueOnce(new TypeError('offline'))
+    stop = startClientState(generation, ready)
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true))
+    for (const id of ['wy:2', 'wy:3', 'wy:4']) {
+      const old = state
+      const next = { ...track, id }
+      state = { ...old, track: next, queue: [next] }
+      storage.sync(state, old)
+    }
+    expect(patches()).toHaveLength(1)
+    ack()
+    await vi.waitFor(() => expect(patches()).toHaveLength(2))
+    const [first, last] = patches()
+    expect(first.queue.track.id).toBe('wy:2')
+    expect(last.queue.track.id).toBe('wy:4')
+    stop()
+    mock
+      .mockReset()
+      .mockResolvedValueOnce({ ...first, preferences })
+      .mockResolvedValueOnce(undefined)
+    ready.mockReset()
+    stop = startClientState(generation, ready)
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+    expect(patches()).toEqual([{ ...last, expectedQueueKey: first.queueKey }])
+    expect(readPlayerSession().track?.id).toBe('wy:4')
+  } finally {
+    storage.dispose()
+  }
+})
+
+it('重开时队列冲突不吞掉同时离线修改的偏好，偏好单独提交', async () => {
+  activateDataIdentity({ generation, resetLegacy: true })
+  const initial = readPlayerSession()
+  const state = { ...initial, track, queue: [track], position: 12, duration: 128 }
+  const storage = createPlayerSessionPersistence(() => state)
+  const saved = { preferences: { preferMaster: false } }
+  const ready = vi.fn()
+  try {
+    mock.mockResolvedValueOnce(saved).mockRejectedValue(new TypeError('offline'))
+    stop = startClientState(generation, ready)
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(false))
+    storage.sync(state, initial)
+    setPreference('preferMaster', true)
+    await vi.waitFor(() => expect(patches()).toHaveLength(2))
+    const queue = patches()[0]
+    stop()
+    mock
+      .mockReset()
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('其他设备已改动'), { status: 409, code: 'queue_changed' }),
+      )
+      .mockResolvedValueOnce(undefined)
+    stop = startClientState(generation, vi.fn(), true)
+    await vi.waitFor(() => expect(patches()).toHaveLength(2))
+    expect(patches()).toEqual([
+      { ...queue, expectedQueueKey: '' },
+      { generation, preferences: { preferMaster: true } },
+    ])
+    expect(readPlayerSession()).toMatchObject({ track, position: 12 })
+  } finally {
+    storage.dispose()
+  }
+})
+
+it.each(['same', 'changed', 'unknown', 'lost', 'lost-and-moved', 'new-selection'] as const)(
+  '同页重连仅向旧队列条件补交，先前已落库时不误报或覆盖进度，场景 %s',
+  async (scenario) => {
+    activateDataIdentity({ generation, resetLegacy: true })
+    const initial = { ...readPlayerSession(), track, queue: [track], position: 17, duration: 128 }
+    const saved = {
+      preferences: { rememberProgress: true },
+      queue: queueSnapshot(initial),
+      queueKey: 'a'.repeat(32),
+      playback: sharedPlayback(initial),
+    }
+    const next = { ...track, id: 'wy:2' }
+    let state = { ...initial, track: next, queue: [next], position: 30 }
+    const storage = createPlayerSessionPersistence(() => state)
+    try {
+      const ready = vi.fn()
+      if (scenario === 'unknown') mock.mockRejectedValueOnce(new TypeError('offline'))
+      else mock.mockResolvedValueOnce(saved)
+      mock.mockRejectedValueOnce(new TypeError('请求失败或回执丢失'))
+      stop = startClientState(generation, ready)
+      await vi.waitFor(() => expect(ready).toHaveBeenCalled())
+      storage.sync(state, initial)
+      await Promise.resolve()
+      const first = patches()[0]
+      expect(first.expectedQueueKey).toBeUndefined()
+      const accepted = scenario === 'lost' || scenario === 'lost-and-moved'
+      const active = scenario === 'new-selection'
+      const conflict = scenario !== 'same' && !active
+      if (conflict) {
+        mock
+          .mockRejectedValueOnce(
+            Object.assign(new Error('队列已变更'), { status: 409, code: 'queue_changed' }),
+          )
+          .mockResolvedValueOnce(
+            accepted ? { ...first, preferences: saved.preferences } : { ...saved, queueKey: 'c'.repeat(32) },
+          )
+      }
+      mock.mockResolvedValue(undefined)
+      if (active || scenario === 'lost-and-moved') {
+        const before = state
+        const chosen = { ...track, id: 'wy:3' }
+        state = active ? { ...state, track: chosen, queue: [chosen] } : { ...state, position: 74 }
+        storage.sync(state, before)
+        storage.flush()
+      }
+      window.dispatchEvent(new Event('online'))
+      const moved = scenario === 'lost-and-moved'
+      await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(3 + Number(conflict) + Number(moved)))
+      window.dispatchEvent(new Event('pageshow'))
+      expect(patches()).toHaveLength(moved ? 3 : 2)
+      const retry = patches()[1]
+      if (active) {
+        expect(retry.expectedQueueKey).toBeUndefined()
+        expect(retry.queue.track.id).toBe('wy:3')
+        return
+      }
+      expect(retry).toEqual({
+        ...first,
+        expectedQueueKey: scenario === 'unknown' ? '' : saved.queueKey,
+        playback: sharedPlayback(state),
+      })
+      if (moved)
+        expect(patches()[2]).toEqual({
+          generation,
+          queueKey: first.queueKey,
+          playback: sharedPlayback(state),
+        })
+      expect(readPlayerSession()).toMatchObject({ track: next, position: state.position })
+      if (conflict && !accepted) expect(readPlayerSession().queueUpload).toBeUndefined()
+    } finally {
+      storage.dispose()
+    }
+  },
+)

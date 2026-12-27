@@ -129,12 +129,13 @@ func (s *Server) userPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TrackIDs []string `json:"trackIds"`
+		ExpectedUpdatedAt string   `json:"expectedUpdatedAt"`
+		TrackIDs          []string `json:"trackIds"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	playlist, err := s.store.ReorderUserPlaylistTracks(r.Context(), id, body.TrackIDs)
+	playlist, err := s.store.ReorderUserPlaylistTracks(r.Context(), id, body.TrackIDs, body.ExpectedUpdatedAt)
 	if err != nil {
 		s.userPlaylistError(w, err)
 		return

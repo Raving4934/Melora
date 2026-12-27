@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState, type ReactNode } from 'react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -143,6 +143,19 @@ describe('自建歌单缓存与表单稳定性', () => {
     ])
     expect(queryClient.getQueryData<UserPlaylist[]>([userPlaylistsPath])?.[1]?.title).toBe('新标题')
     expect(second.title).toBe('local:second')
+  })
+  it('跨入口添加后才收到同一毫秒内的旧排序回执，保留详情和摘要的新版本', () => {
+    const order = { ...playlist('local:version'), trackCount: 2, updatedAt: '2026-09-07T00:00:00.123456701Z' }
+    const added = { ...order, trackCount: 3, updatedAt: '2026-09-07T00:00:00.123456702Z' }
+    cacheUserPlaylist(added)
+    cacheUserPlaylist(order)
+    const key = [userPlaylistPath(added.id)]
+    expect(queryClient.getQueryData(key)).toEqual(added)
+    expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([added])
+    queryClient.removeQueries({ queryKey: key, exact: true })
+    cacheUserPlaylist(order)
+    expect(queryClient.getQueryData(key)).toBeUndefined()
+    expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([added])
   })
   it('新歌单插入顶部，摘要不复制全部歌曲而详情保留空集合', () => {
     const existing = playlist('local:old')
@@ -335,6 +348,57 @@ describe('切换数据库时的自建歌单操作', () => {
     expect(write.requests[0]?.signal?.aborted).toBe(true)
   })
 
+  it('排序回执未到就重新打开歌单，仍需等上一笔写入', async () => {
+    const write = holdWrite()
+    const detail = (
+      <Routes>
+        <Route path="/library/playlists/:id" element={<UserPlaylistPage />} />
+      </Routes>
+    )
+    const view = render(page(a, detail))
+    fireEvent.click(await screen.findByRole('button', { name: '管理歌曲' }))
+    fireEvent.click(screen.getByRole('button', { name: '下移 第一首' }))
+    await waitFor(() => expect(write.requests).toHaveLength(1))
+    view.rerender(page(a, <div />))
+    view.rerender(page(a, detail))
+    expect(await screen.findByRole('button', { name: '管理歌曲' })).toBeDisabled()
+    await write.resolve(json({ ...existing, tracks: [secondTrack, firstTrack] }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '管理歌曲' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '管理歌曲' }))
+    expect(screen.getByRole('button', { name: '上移 第二首' })).toBeDisabled()
+  })
+
+  it.each([
+    [409, 'playlist_changed', '歌单已发生变化'],
+    [400, 'invalid_json', '网页和服务器版本是否一致'],
+  ] as const)('排序被拒绝（%s）时重新读取服务端顺序且不重放旧写入', async (status, code, notice) => {
+    let changed = false
+    const requestedVersions: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (init.method === 'PUT') {
+        requestedVersions.push(JSON.parse(String(init.body)).expectedUpdatedAt)
+        changed = true
+        return json({ error: { code, message: status === 409 ? '歌单已发生变化' : 'JSON 无效' } }, status)
+      }
+      if (!String(url).endsWith(detailPath)) return json([])
+      return json(changed ? { ...existing, tracks: [secondTrack, firstTrack] } : existing)
+    })
+    render(
+      page(
+        a,
+        <Routes>
+          <Route path="/library/playlists/:id" element={<UserPlaylistPage />} />
+        </Routes>,
+      ),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '管理歌曲' }))
+    fireEvent.click(screen.getByRole('button', { name: '下移 第一首' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '下移 第二首' })).toBeEnabled())
+    expect(requestedVersions).toEqual([existing.updatedAt])
+    expect(useUI.getState().toast?.message).toContain(notice)
+    expect(screen.getByRole('button', { name: '上移 第二首' })).toBeDisabled()
+  })
+
   function renderWithBack(initialPage: string) {
     function Back() {
       const navigate = useNavigate()
@@ -376,6 +440,24 @@ describe('切换数据库时的自建歌单操作', () => {
     expect(screen.getByRole('heading', { name: '正在浏览设置' })).toBeVisible()
     expect(queryClient.getQueryData([userPlaylistPath(created.id)])).toEqual(created)
     expect(useUI.getState().toast?.message).toBe('新歌单已创建')
+  })
+
+  it.each([
+    ['删除这张歌单', '确认删除', '保留歌单'],
+    ['从歌单移除 第一首', '确认移除', '保留歌曲'],
+  ])('%s失败时在对话框内报错，关闭后重新打开清除旧提示', async (action, confirm, cancel) => {
+    const write = holdWrite()
+    renderWithBack(detailPath)
+    await screen.findByRole('heading', { name: existing.title })
+    if (confirm === '确认移除') fireEvent.click(screen.getByRole('button', { name: '管理歌曲' }))
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    fireEvent.click(screen.getByRole('button', { name: confirm }))
+    await waitFor(() => expect(write.requests).toHaveLength(1))
+    await write.resolve(json({ error: { message: '稍后再试' } }, 503))
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent('稍后再试')
+    fireEvent.click(screen.getByRole('button', { name: cancel }))
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(within(screen.getByRole('dialog')).queryByRole('alert')).toBeNull()
   })
 
   it('离开旧歌单后删除成功更新缓存但保留当前页面', async () => {

@@ -19,7 +19,7 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
-import { api, useAPI, useServerDownloads, send, invalidate, idPath, queryClient } from '../lib/api'
+import { api, useAPI, useServerDownloads, invalidate, idPath, queryClient } from '../lib/api'
 import { currentDataSignal } from '../lib/data-identity'
 import type { Collection, DownloadJob, Provider, LibrarySummary, Track, UserPlaylist } from '../lib/types'
 import { CollectionGrid, Cover, EmptyState, IconButton, Modal, QueryState } from '../components/UI'
@@ -44,7 +44,6 @@ import {
   useBackupRecords,
   useSyncedHistory,
 } from '../lib/android-sync-records'
-import { pausePlayOutcomeDelivery } from '../lib/play-outcome'
 import { ChromeBackdrop } from '../components/ChromeBackdrop'
 import { BookCover } from '../components/BookCover'
 import { LibraryRecent } from './LibraryRecent'
@@ -672,44 +671,47 @@ function LibraryDetails({ tab, data, onCreate, onImport }: LibraryActions & { ta
   const pending = !!query?.isPending || ((tab === 'programs' || tab === 'tracks') && history.isPending)
   const [confirm, setConfirm] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [clearError, setClearError] = useState('')
+  function closeConfirm() {
+    if (clearing) return
+    setConfirm(false)
+    setClearError('')
+  }
   const clear = async () => {
     if (clearing) return
+    setClearError('')
     setClearing(true)
     const cache = queryClient.getQueryCache()
     const filter = { queryKey: [historyPath], exact: true }
     const owner = cache.find(filter)
     const signal = currentDataSignal()
     const isCurrent = () => !signal.aborted && cache.find(filter) === owner
-    const resumeOutcomeDelivery = pausePlayOutcomeDelivery()
-    let cleared = false
     try {
-      await send('/library/history', 'DELETE', undefined, signal)
-      cleared = true
+      await player.clearHistory(signal, async () => {
+        if (!isCurrent()) return
+        await Promise.all([
+          queryClient.cancelQueries(historyQueries),
+          queryClient.cancelQueries({ queryKey: ['/library/summary'], exact: true }),
+        ])
+        if (!isCurrent()) return
+        clearRecentSources()
+        clearBackupHistory()
+        // 删除已获确认；后续刷新失败也不能让旧记录/分类计数重新出现。
+        queryClient.setQueriesData(historyQueries, [])
+        queryClient.setQueryData<LibrarySummary>(['/library/summary'], (current) =>
+          current
+            ? { ...current, history: 0, historyTracks: 0, historyPlaylists: 0, historyAudiobooks: 0 }
+            : current,
+        )
+      })
       if (!isCurrent()) return
-      await Promise.all([
-        queryClient.cancelQueries(historyQueries),
-        queryClient.cancelQueries({ queryKey: ['/library/summary'], exact: true }),
-      ])
-      if (!isCurrent()) return
-      player.historyCleared()
-      clearRecentSources()
-      clearBackupHistory()
-      // 删除已获确认；后续刷新失败也不能让旧记录/分类计数重新出现。
-      queryClient.setQueriesData(historyQueries, [])
-      queryClient.setQueryData<LibrarySummary>(['/library/summary'], (current) =>
-        current
-          ? { ...current, history: 0, historyTracks: 0, historyPlaylists: 0, historyAudiobooks: 0 }
-          : current,
-      )
       await Promise.all([invalidate('/library/history'), invalidate('/library/summary')])
       if (!isCurrent()) return
       setConfirm(false)
       notify('播放记录已清空，下载文件不会受影响。', 'success')
     } catch (error) {
-      if (isCurrent()) notify(errorMessage(error), 'error')
+      if (isCurrent()) setClearError(errorMessage(error))
     } finally {
-      // 成功时丢弃清空边界之前及执行期间产生的旧 outcome；失败则保留并恢复补发。
-      resumeOutcomeDelivery(cleared)
       setClearing(false)
     }
   }
@@ -861,10 +863,15 @@ function LibraryDetails({ tab, data, onCreate, onImport }: LibraryActions & { ta
         )}
       </div>
       {confirm && (
-        <Modal title="清空播放记录？" onClose={() => !clearing && setConfirm(false)}>
+        <Modal title="清空播放记录？" onClose={closeConfirm}>
           <p className="modal-description">将清空所有分类的播放记录。收藏和下载文件会保留。</p>
+          {clearError && (
+            <p className="form-feedback" role="alert">
+              {clearError}
+            </p>
+          )}
           <div className="modal-actions">
-            <button className="button secondary" disabled={clearing} onClick={() => setConfirm(false)}>
+            <button className="button secondary" disabled={clearing} onClick={closeConfirm}>
               保留记录
             </button>
             <button

@@ -95,13 +95,13 @@ func TestUserPlaylistCRUDOrderingAndSummary(t *testing.T) {
 		t.Fatalf("update lost tracks: %+v %v", updated, err)
 	}
 	assertPlaylistTimeAdvanced(t, p, updated)
-	p, err = db.ReorderUserPlaylistTracks(ctx, p.ID, []string{second.ID, first.ID})
+	p, err = db.ReorderUserPlaylistTracks(ctx, p.ID, []string{second.ID, first.ID}, "")
 	if err != nil || p.Tracks[0].ID != second.ID || p.CoverURL != second.CoverURL || p.TrackCount != 2 {
 		t.Fatalf("reorder: %+v %v", p, err)
 	}
 	assertPlaylistTimeAdvanced(t, updated, p)
 	assertPlaylistUnchanged(t, db, p)
-	same, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{second.ID, first.ID})
+	same, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{second.ID, first.ID}, "")
 	if err != nil || !reflect.DeepEqual(same, p) {
 		t.Fatalf("same order changed timestamp: %+v %v", same, err)
 	}
@@ -131,7 +131,7 @@ func TestUserPlaylistCRUDOrderingAndSummary(t *testing.T) {
 	if p.TrackCount != 0 || p.CoverURL != "" || len(p.Tracks) != 0 {
 		t.Fatalf("empty detail: %+v", p)
 	}
-	if _, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{}); err != nil {
+	if _, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertPlaylistUnchanged(t, db, p)
@@ -186,7 +186,7 @@ func TestUserPlaylistInputAndMissing(t *testing.T) {
 			return err
 		},
 		"remove":  func() error { _, err := db.RemoveUserPlaylistTrack(ctx, "missing", "demo:a"); return err },
-		"reorder": func() error { _, err := db.ReorderUserPlaylistTracks(ctx, "missing", []string{}); return err },
+		"reorder": func() error { _, err := db.ReorderUserPlaylistTracks(ctx, "missing", []string{}, ""); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := fn(); !errors.Is(err, sql.ErrNoRows) {
@@ -207,7 +207,7 @@ func TestUserPlaylistRejectsNonPermutationWithoutMutation(t *testing.T) {
 		}
 	}
 	for _, ids := range [][]string{nil, {}, {"demo:a"}, {"demo:a", "demo:b"}, {"demo:a", "demo:b", "demo:c", "demo:d"}, {"demo:a", "demo:a", "demo:c"}, {"demo:a", "unknown", "demo:c"}, {"demo:a", "", "demo:c"}, make([]string, 501)} {
-		if _, err := db.ReorderUserPlaylistTracks(ctx, p.ID, ids); !errors.Is(err, ErrInvalidUserPlaylistOrder) {
+		if _, err := db.ReorderUserPlaylistTracks(ctx, p.ID, ids, ""); !errors.Is(err, ErrInvalidUserPlaylistOrder) {
 			t.Fatalf("order %v accepted: %v", ids, err)
 		}
 		assertPlaylistUnchanged(t, db, p)
@@ -301,7 +301,7 @@ func TestUserPlaylistLimitsAndConcurrentWrites(t *testing.T) {
 	for i, track := range p.Tracks {
 		ids[len(ids)-1-i] = track.ID
 	}
-	p, err = db.ReorderUserPlaylistTracks(ctx, p.ID, ids)
+	p, err = db.ReorderUserPlaylistTracks(ctx, p.ID, ids, "")
 	if err != nil || p.Tracks[0].ID != ids[0] || p.TrackCount != MaxUserPlaylistTracks {
 		t.Fatalf("full reorder: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestUserPlaylistTransactionRollback(t *testing.T) {
 		},
 		"remove": func() error { _, err := db.RemoveUserPlaylistTrack(ctx, p.ID, "demo:a"); return err },
 		"reorder": func() error {
-			_, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{"demo:b", "demo:a"})
+			_, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{"demo:b", "demo:a"}, "")
 			return err
 		},
 		"metadata": func() error { _, err := db.UpdateUserPlaylist(ctx, p.ID, "new title", "new"); return err },
@@ -349,7 +349,7 @@ func TestUserPlaylistTransactionRollback(t *testing.T) {
  CREATE TRIGGER fail_playlist_insert BEFORE INSERT ON user_playlist_tracks WHEN NEW.track_id='demo:a' BEGIN SELECT RAISE(ABORT,'partial reorder'); END;`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{"demo:b", "demo:a"}); err == nil {
+	if _, err := db.ReorderUserPlaylistTracks(ctx, p.ID, []string{"demo:b", "demo:a"}, ""); err == nil {
 		t.Fatal("partial reorder unexpectedly succeeded")
 	}
 	assertPlaylistUnchanged(t, db, p)

@@ -63,7 +63,8 @@ const emptyMirror = (): Mirror => ({ sent: {}, seen: {}, removals: {} })
 function loadMirror(fallback: Mirror): Mirror {
   try {
     const raw = readClientData(storageKey)
-    if (raw && raw.length <= 1_000_000) {
+    // 这是已成功写入本机的同步镜像。按字符数丢弃会让清空代际与离线删除同时失效。
+    if (raw) {
       const parsed: Partial<Mirror> = JSON.parse(raw)
       if (parsed?.sent && parsed?.seen && parsed?.removals)
         return { ...parsed, sent: parsed.sent, seen: parsed.seen, removals: parsed.removals }

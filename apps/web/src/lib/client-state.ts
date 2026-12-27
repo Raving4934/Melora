@@ -16,13 +16,14 @@ import {
 } from './preferences'
 import {
   cacheSharedSession,
+  discardQueueUpload,
   listenSessionEdits,
   queueSnapshot,
   readPlayerSession,
   sharedPlayback,
   type PlaybackSnapshot,
-  type PlayerSession,
   type QueueSnapshot,
+  type QueueUpload,
 } from './player-session'
 import { notify } from '../stores/ui'
 
@@ -31,6 +32,7 @@ type Snapshot = {
   queue?: QueueSnapshot
   playback?: PlaybackSnapshot
   queueKey?: string
+  expectedQueueKey?: string
 }
 
 type PreferenceEdit = { id: string; values: SharedPreferences }
@@ -63,13 +65,22 @@ export function startClientState(
   const owner = currentDataSignal()
   const controller = new AbortController()
   const signal = controller.signal
-  const stop = () => controller.abort()
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = 4000
+  const stop = () => {
+    controller.abort()
+    clearTimeout(retryTimer)
+  }
   owner.addEventListener('abort', stop, { once: true })
   let queueKey = ''
+  let confirmedQueue: string | undefined
+  let sendingQueue: string | undefined
+  let unconfirmedPlayback: PlaybackSnapshot | undefined
   let pending: Omit<Snapshot, 'preferences'> = {}
   let preferenceEdit = readPreferenceEdit()
   let migration: Snapshot | undefined
   let writing = false
+  let requested = false
   let reconnecting = false
   let disconnectedPosition: number | undefined
   let unsentPlayback: PlaybackSnapshot | undefined
@@ -78,16 +89,34 @@ export function startClientState(
     if (!warned && !signal.aborted) notify('暂时无法同步播放设置和队列，已保留本机状态。', 'error')
     warned = true
   }
+  // 代理或服务重启时设备仍在线，不一定收到 online 事件。仅有未提交的改动才重试。
+  function retryLater(error?: unknown) {
+    if (signal.aborted || retryTimer !== undefined) return
+    const status = (error as { status?: number } | undefined)?.status
+    if (status && status < 500 && status !== 429 && status !== 408) return
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      online()
+    }, retryDelay)
+    retryDelay = Math.min(60000, retryDelay * 2)
+  }
   // 串行合并快速修改，防止异步响应乱序。失败后保留未提交的字段，联网或下次修改时重试。
   async function flush() {
-    if (writing || signal.aborted) return
+    if (signal.aborted) return
+    if (writing) {
+      requested = true
+      return
+    }
     writing = true
     try {
       while (!signal.aborted && (migration || preferenceEdit || Object.keys(pending).length)) {
+        requested = false
         const seed = migration
         const patch = seed ?? pending
-        const edit = seed ? undefined : preferenceEdit
+        const recovery = patch.expectedQueueKey !== undefined
+        const edit = seed || recovery ? undefined : preferenceEdit
         if (!seed) pending = {}
+        sendingQueue = patch.queue ? patch.queueKey : undefined
         try {
           const body = JSON.stringify({
             generation,
@@ -102,15 +131,74 @@ export function startClientState(
             keepalive: !seed && body.length < 16000,
           })
           if (signal.aborted) return
+          if (sendingQueue) {
+            confirmedQueue = sendingQueue
+            unconfirmedPlayback = undefined
+          }
           if (seed) migration = undefined
           if (edit && preferenceEdit === edit) preferenceEdit = undefined
           // 迟到回执只能清除已确认的版本，保留在此期间保存的新值。
           if (edit && readPreferenceEdit()?.id === edit.id) removeClientData(editsKey)
           warned = false
-        } catch {
-          if (!seed) pending = { ...patch, ...pending }
+          retryDelay = 4000
+        } catch (error) {
+          if (signal.aborted) return
+          const failed = error as { code?: string; status?: number } | undefined
+          const conflict = failed?.code === 'queue_changed'
+          if (recovery && conflict && patch.queueKey && queueKey === patch.queueKey) {
+            // 首次写入可能已提交，只是回包丢失。核对新键，只有其后确实移动过的进度需要补交。
+            const latest = await api<Snapshot>('/client-state', { signal, timeoutMs: 4000 }).catch(
+              () => undefined,
+            )
+            if (signal.aborted) return
+            if (latest?.queueKey === patch.queueKey) {
+              confirmedQueue = patch.queueKey
+              if (
+                queueKey === patch.queueKey &&
+                !pending.playback &&
+                unconfirmedPlayback &&
+                unconfirmedPlayback !== patch.playback
+              )
+                pending = { queueKey, playback: patch.playback }
+              unconfirmedPlayback = undefined
+              warned = false
+              retryDelay = 4000
+              continue
+            }
+          }
+          if (
+            recovery &&
+            (conflict || failed?.status === 400 || failed?.status === 413 || failed?.status === 422)
+          ) {
+            // 不向其他设备的新队列写断点，旧服务拒绝条件写入时也不能改为无条件覆盖。
+            if (patch.queueKey) discardQueueUpload(patch.queueKey)
+            confirmedQueue = undefined
+            if (queueKey === patch.queueKey) {
+              pending = {}
+              queueKey = ''
+              unconfirmedPlayback = undefined
+              notify(
+                conflict
+                  ? '其他设备已更新队列，当前播放仅保留在本机。'
+                  : '服务器未接受恢复请求，当前播放仅保留在本机。',
+              )
+            }
+            continue
+          }
+          if (!seed && !pending.queue) {
+            pending = { ...patch, ...pending }
+            // 同页重连和跨刷新恢复共用条件写入。未知原队列时只能补空，不能覆盖其他设备。
+            if (patch.queue) {
+              pending.expectedQueueKey ??= confirmedQueue ?? ''
+              unconfirmedPlayback ??= patch.playback
+            }
+          }
           warn()
+          if (requested) continue
+          retryLater(error)
           break
+        } finally {
+          sendingQueue = undefined
         }
       }
     } finally {
@@ -126,7 +214,30 @@ export function startClientState(
     writeClientData(editsKey, JSON.stringify(preferenceEdit))
     void flush()
   }
-  function bindQueue(saved: Snapshot, local: PlayerSession, seed: Snapshot, restore: boolean) {
+  function bindQueue(
+    saved: Snapshot,
+    local: ReturnType<typeof readPlayerSession>,
+    seed: Snapshot,
+    restore: boolean,
+  ) {
+    confirmedQueue = saved.queueKey ?? (saved.queue || saved.playback ? undefined : '')
+    const upload = local.queueUpload
+    // 刷新前可能没收到最后一次保存的回包。只向已知基线补交，本地标识不进入共享队列。
+    if (
+      upload &&
+      upload.key !== confirmedQueue &&
+      confirmedQueue !== undefined &&
+      upload.bases.includes(confirmedQueue)
+    ) {
+      queueKey = upload.key
+      pending = {
+        queueKey,
+        queue: queueSnapshot(local),
+        playback: sharedPlayback(local),
+        expectedQueueKey: confirmedQueue,
+      }
+      return false
+    }
     if (saved.queue && saved.playback && saved.queueKey) {
       if (restore) {
         cacheSharedSession(saved.queue, saved.playback)
@@ -159,8 +270,9 @@ export function startClientState(
         pending = { ...pending, queueKey, playback: unsentPlayback }
       unsentPlayback = undefined
       void flush()
-    } catch {
+    } catch (error) {
       warn()
+      if (unsentPlayback) retryLater(error)
     } finally {
       reconnecting = false
     }
@@ -168,6 +280,9 @@ export function startClientState(
   function online() {
     void bindAfterReconnect()
     void flush()
+  }
+  function foreground() {
+    if (!document.hidden) online()
   }
   async function init() {
     let restored = false
@@ -189,24 +304,36 @@ export function startClientState(
     listenPreferenceEdits(editPreferences)
     listenSessionEdits((playback, queue) => {
       if (signal.aborted) return
+      let upload: QueueUpload | undefined
       if (queue) {
         queueKey = newKey()
-        pending.queue = queue
+        unconfirmedPlayback = undefined
+        // 在途旧提交也可能已生效。只记最后确认及正在提交的两个候选，冷启动仍由服务端原子校验。
+        const bases = [confirmedQueue, sendingQueue].filter((id): id is string => id !== undefined)
+        if (bases.length) upload = { key: queueKey, bases }
+        pending = { queue }
+        disconnectedPosition = undefined
+        unsentPlayback = undefined
       }
       if (!queueKey) {
         // 本页实际产生过新进度才补传，避免重连时回写进入页面前的旧断点。
         if (
           disconnectedPosition !== undefined &&
           (unsentPlayback || playback.position !== disconnectedPosition)
-        )
+        ) {
           unsentPlayback = playback
+          retryLater()
+        }
         return
       }
       pending.queueKey = queueKey
       pending.playback = playback
       void flush()
+      return upload
     })
     window.addEventListener('online', online)
+    document.addEventListener('visibilitychange', foreground)
+    window.addEventListener('pageshow', foreground)
     void flush()
     ready(restored)
   }
@@ -218,5 +345,7 @@ export function startClientState(
     listenPreferenceEdits()
     listenSessionEdits()
     window.removeEventListener('online', online)
+    document.removeEventListener('visibilitychange', foreground)
+    window.removeEventListener('pageshow', foreground)
   }
 }

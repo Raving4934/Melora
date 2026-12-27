@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { catalogMusicId } from './android-sync-format'
 import { notify } from '../stores/ui'
 import {
   CLIENT_DATA_KEYS,
@@ -50,7 +51,18 @@ function readItems() {
     cachedRaw = raw
     try {
       const value: unknown = raw ? JSON.parse(raw) : null
-      cachedItems = Array.isArray(value) ? value.filter(isSavedMusic) : empty
+      // 旧版同步使用平台前缀，目录中又可能收藏过同一实体，按真实 ID 只保留最新一条。
+      const seen = new Set<string>()
+      cachedItems = Array.isArray(value)
+        ? value.flatMap((item) => {
+            if (!isSavedMusic(item)) return []
+            const id = catalogMusicId(item)
+            const key = item.kind + ':' + id
+            if (seen.has(key)) return []
+            seen.add(key)
+            return [id === item.id ? item : { ...item, id }]
+          })
+        : empty
     } catch {
       cachedItems = empty
     }

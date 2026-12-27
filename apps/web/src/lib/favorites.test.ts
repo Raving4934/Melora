@@ -147,3 +147,23 @@ it('批量收藏逐条确认，失败时保留先前成功的条目，停止后�
   expect(fetcher).toHaveBeenCalledTimes(2)
   expect(queryClient.getQueryData([path])).toEqual([song])
 })
+
+it('批量收藏过程中首次打开列表不会中断后续写入', async () => {
+  const tracks = [song, { ...song, id: 'wy:two' }, { ...song, id: 'wy:three' }]
+  let resolve!: (response: Response) => void
+  const fetcher = vi
+    .fn(async () => ok())
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((done) => {
+          resolve = done
+        }),
+    )
+  vi.stubGlobal('fetch', fetcher)
+  const write = saveFavorites('tracks', tracks, true)
+  queryClient.setQueryData(['/library/favorites/tracks'], [song])
+  resolve(ok())
+  expect(await write).toBe(true)
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(queryClient.getQueryData(['/library/favorites/tracks'])).toEqual(tracks.reverse())
+})
