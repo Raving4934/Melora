@@ -60,6 +60,7 @@ import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import java.text.DateFormat
 import java.util.Date
@@ -179,7 +180,7 @@ internal fun BackupDestinationSheet(
         },
         sheetState = sheetState,
         containerColor = MeloraAppearance.sheet,
-        lightFrostTint = LightSheetFrost.tint,
+        frost = SheetFrost.Standard,
     ) {
         val canChoose = !closing && !finished
         val result = networkResult

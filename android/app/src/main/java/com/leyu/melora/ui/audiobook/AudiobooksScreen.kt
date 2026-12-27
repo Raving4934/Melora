@@ -41,7 +41,7 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.common.*
 import com.leyu.melora.ui.search.SearchCategory
 import com.leyu.melora.ui.search.SearchScreen
-import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
@@ -404,7 +404,7 @@ internal fun BookOptionsSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         tonalElevation = 0.dp,
-        lightFrostTint = LightSheetFrost.categoryTint,
+        frost = SheetFrost.Category,
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
             Text(

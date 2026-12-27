@@ -85,7 +85,7 @@ import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.SheetActionDivider
 import com.leyu.melora.ui.common.SheetActionTitle
 import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
-import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import kotlinx.coroutines.flow.StateFlow
@@ -116,7 +116,7 @@ internal fun AudioSignalDialog(
             onDismissRequest = onDismiss,
             sheetState = sheet,
             containerColor = colors.sheetBackground,
-            lightFrostTint = if (palette.isDark) Color.Unspecified else LightSheetFrost.tint,
+            frost = SheetFrost.Standard,
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState())

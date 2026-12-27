@@ -110,7 +110,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
-import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 
@@ -883,7 +883,7 @@ fun AddToPlaylistSheet(
     MeloraBottomSheet(
         onDismissRequest = dismiss,
         sheetState = sheetState,
-        lightFrostTint = if (!palette.isDark) LightSheetFrost.tint else Color.Unspecified,
+        frost = SheetFrost.Standard,
         dragHandle = { MeloraSheetHandle(topPadding = 8.dp, bottomPadding = 4.dp) },
     ) {
         MeloraSheetList(

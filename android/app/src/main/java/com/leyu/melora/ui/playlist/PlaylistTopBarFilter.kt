@@ -83,6 +83,7 @@ import com.leyu.melora.ui.common.dotColor
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -347,7 +348,7 @@ private fun PlaylistCategorySheet(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         tonalElevation = 0.dp,
-        lightFrostTint = LightSheetFrost.categoryTint,
+        frost = SheetFrost.Category,
     ) {
         Column(
             modifier = Modifier

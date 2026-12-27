@@ -145,6 +145,13 @@ class GlassWindowTest {
                     ink.min() > 0.05f && ink.max() - ink.min() < 0.08f
                 }
             }
+            // 纯黑背景消除条纹和饱和度影响，单独核对默认抽屉与居中弹窗的材质。
+            compose.runOnIdle { pageColor.value = Color.Black }
+            val expected = expectedLightPanel(Color.Black, if (isDialog) 0.78f else 0.58f)
+            compose.waitUntil(conditionDescription = "底色不透明度与窗口类型匹配，dialog=$isDialog", timeoutMillis = 5_000) {
+                val pixels = sample.captureToImage().toPixelMap()
+                colorDistance(expected, pixels[pixels.width / 2, pixels.height / 2]) < 0.025f
+            }
         }
     }
 
@@ -244,7 +251,7 @@ class GlassWindowTest {
         val rowY = (row.center.y - root.top).roundToInt()
         val inset = with(compose.density) { 5.dp.roundToPx() }
         val panel = pixels[rowX - inset, rowY]
-        val expected = if (theme == ThemeMode.Dark) expectedDarkPanel(artwork) else expectedLightPanel(artwork, 0.78f)
+        val expected = if (theme == ThemeMode.Dark) expectedDarkPanel(artwork, 0.52f) else expectedLightPanel(artwork, 0.58f)
         assertColorsNear("单曲菜单的玻璃底板", expected, panel, tolerance = 0.025f)
         assertColorsNear("操作行应直接继承玻璃底色", panel, pixels[rowX + inset, rowY], tolerance = 0.014f)
         action.performClick()
@@ -369,9 +376,9 @@ class GlassWindowTest {
         }
     }
 
-    private fun expectedDarkPanel(pageColor: Color): Color {
+    private fun expectedDarkPanel(pageColor: Color, tintAlpha: Float = 0.70f): Color {
         val dimmed = Color.Black.copy(alpha = 0.20f).compositeOver(pageColor)
-        return Color(0xFF0E1118).copy(alpha = 0.70f).compositeOver(dimmed)
+        return Color(0xFF101012).copy(alpha = tintAlpha).compositeOver(dimmed)
     }
 
     private fun expectedLightPanel(pageColor: Color, tintAlpha: Float = 0.80f): Color {

@@ -110,6 +110,7 @@ import androidx.compose.ui.zIndex
 import com.leyu.melora.R
 import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.SystemBarsVisibility
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 import dev.chrisbanes.haze.hazeSource
@@ -318,7 +319,7 @@ internal fun MeloraBottomSheet(
     tonalElevation: Dp = 0.dp,
     shape: Shape = BottomSheetDefaults.ExpandedShape,
     scrimColor: Color = BottomSheetDefaults.ScrimColor,
-    lightFrostTint: Color = if (glassBackdropSource(containerColor) != null) LightSheetFrost.tint else Color.Unspecified,
+    frost: SheetFrost? = null,
     dragHandle: @Composable (() -> Unit)? = { MeloraSheetHandle() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -326,7 +327,8 @@ internal fun MeloraBottomSheet(
     val eInk = currentMeloraSheetPalette().isEInk
     val resolvedContainerColor = if (eInk) Color.White else containerColor
     val glassSource = if (eInk) null else glassBackdropSource(resolvedContainerColor)
-    val lightFrost = !eInk && lightFrostTint.isSpecified && resolvedContainerColor.isSpecified &&
+    // 显式指定材质的浅色抽屉在关闭模糊时仍沿用实色底板、把手与遮罩。
+    val lightFrost = !eInk && (glassSource != null || frost != null) && resolvedContainerColor.isSpecified &&
         resolvedContainerColor.alpha == 1f && resolvedContainerColor.luminance() > 0.5f
     val glassHandleColor = when {
         eInk -> Color.Black
@@ -471,6 +473,7 @@ internal fun MeloraBottomSheet(
                     layout(body.width, body.height) { body.place(0, 0) }
                 }.then(backdropModifier)) {
                     if (glassSource != null) {
+                        val material = frost ?: SheetFrost.Standard
                         // 由原生面板负责裁切与位移，将底板向上延伸到原生把手区域。
                         Box(
                             Modifier.matchParentSize()
@@ -479,8 +482,10 @@ internal fun MeloraBottomSheet(
                                     val panel = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
                                     layout(panel.width, constraints.maxHeight) { panel.place(0, -handleHeight) }
                                 }
-                                .glassPanel(containerColor, windowShape, backdropScrim = panelScrim,
-                                    frostTint = if (lightFrost) lightFrostTint else Color.Unspecified),
+                                .glassPanel(
+                                    containerColor, windowShape, backdropScrim = panelScrim,
+                                    frostTint = if (lightFrost) material.light else material.dark,
+                                ),
                         )
                     }
                     CompositionLocalProvider(LocalGlassBackdrop provides (nestedSource ?: LocalGlassBackdrop.current)) {

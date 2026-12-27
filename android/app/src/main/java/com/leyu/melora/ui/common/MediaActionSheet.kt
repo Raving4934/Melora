@@ -30,7 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
 
 private val ArtworkSize = 48.dp
@@ -56,7 +56,7 @@ internal fun MediaActionSheet(
     MeloraBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        lightFrostTint = if (palette.isDark) Color.Unspecified else LightSheetFrost.tint,
+        frost = SheetFrost.Standard,
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())

@@ -167,7 +167,6 @@ object MeloraAppearance {
 internal object LightSheetFrost {
     val base = Color(0xFFF6F7FA)
     val tint = base.copy(alpha = 0.78f)
-    val categoryTint = base.copy(alpha = 0.80f)
     private val ink = Color(0xFF0F172A)
     val scrim = ink.copy(alpha = 0.10f)
     val handle = ink.copy(alpha = 0.16f)
@@ -197,4 +196,10 @@ internal object DarkGlass {
     val selectedFill = Color(0xFF72A0FF).copy(alpha = 0.20f)
     val selectedText = Color(0xFFA8C5FF)
     val selectedEdge = MeloraBlueDark.copy(alpha = 0.32f)
+}
+
+/** 分类标签常覆盖整屏彩色封面，保留更厚的底色。弹窗与浮动菜单使用各自的面板色。 */
+internal enum class SheetFrost(val light: Color, val dark: Color) {
+    Standard(LightSheetFrost.base.copy(alpha = 0.58f), DarkGlass.base.copy(alpha = 0.52f)),
+    Category(LightSheetFrost.base.copy(alpha = 0.80f), DarkGlass.tint),
 }

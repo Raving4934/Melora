@@ -77,6 +77,7 @@ import com.leyu.melora.ui.common.componentHeadersBlurred
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.LightSheetFrost
+import com.leyu.melora.ui.theme.SheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.WithMeloraSheetTheme
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
@@ -2769,7 +2770,7 @@ internal fun TimerSettingsBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
             containerColor = colors.sheetBackground,
-            lightFrostTint = if (!colors.isDark) LightSheetFrost.tint else Color.Unspecified,
+            frost = SheetFrost.Standard,
             dragHandle = { MeloraSheetHandle(color = colors.sheetTextMuted.copy(alpha = 0.25f)) },
         ) {
             Column(
@@ -2983,7 +2984,7 @@ internal fun AudioEffectsBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
             containerColor = colors.sheetBackground,
-            lightFrostTint = if (palette.isDark) Color.Unspecified else LightSheetFrost.tint,
+            frost = SheetFrost.Standard,
         ) {
             BackHandler(enabled = editing) { editing = false }
             BoxWithConstraints(Modifier.fillMaxWidth()) {

@@ -624,7 +624,7 @@ class PlayerSheetNavigationInstrumentedTest {
                 assertTrue("浅色应用中的深色播放器应使用深色调音抽屉，实测 $panel",
                     maxOf(panel.red, panel.green, panel.blue) < 0.24f)
             } else {
-                val frost = Color(0xFFF6F7FA).copy(alpha = 0.78f)
+                val frost = Color(0xFFF6F7FA).copy(alpha = 0.58f)
                 val scrim = Color(0xFF0F172A).copy(alpha = 0.10f)
                 val darkest = frost.compositeOver(scrim.compositeOver(Color.Black))
                 val lightest = frost.compositeOver(scrim.compositeOver(Color.White))

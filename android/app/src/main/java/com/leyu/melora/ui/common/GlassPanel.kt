@@ -68,15 +68,15 @@ internal fun Modifier.glassPanel(
     val clipped = clip(shape)
     val source = glassBackdropSource(baseColor) ?: return clipped.background(baseColor)
     val dark = baseColor.luminance() <= 0.5f
-    val lightFrost = frostTint.isSpecified
+    val lightFrost = !dark && frostTint.isSpecified
     val surface = when {
         dark -> DarkGlass.base
         lightFrost -> LightSheetFrost.base
         else -> baseColor
     }
     val overlay = when {
+        frostTint.isSpecified -> frostTint
         dark -> DarkGlass.tint
-        lightFrost -> frostTint
         else -> lerp(surface, Color.White, 0.72f).copy(alpha = 0.68f)
     }
     // 跨窗口采样的是遮罩下方的页面，将遮罩与材质色按显示顺序合成。
