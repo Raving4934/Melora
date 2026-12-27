@@ -1,0 +1,15 @@
+// 仅在显式传入 -I 时生效，隔离清单、包名、签名与构建目录。
+gradle.beforeProject { p ->
+    if (p.path != ':app') return
+    def probe = p.rootProject.file('tools/rust-probe')
+    p.layout.buildDirectory.set(new File(probe, 'build/apk'))
+    p.pluginManager.withPlugin('com.android.application') {
+        p.androidComponents.finalizeDsl { dsl ->
+            dsl.sourceSets.main.manifest.srcFile(new File(probe, 'AndroidManifest.xml'))
+            dsl.sourceSets.release.kotlin.directories.add(new File(probe, 'kotlin').path)
+            dsl.sourceSets.release.jniLibs.srcDir(new File(probe, 'build/native'))
+            dsl.buildTypes.release.applicationIdSuffix = '.rustprobe'
+            dsl.buildTypes.release.signingConfig = dsl.signingConfigs.debug
+        }
+    }
+}

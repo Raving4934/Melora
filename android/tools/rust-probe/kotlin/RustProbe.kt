@@ -1,0 +1,172 @@
+package com.leyu.melora.playback
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.os.Bundle
+import android.os.Debug
+import androidx.annotation.Keep
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
+import com.leyu.melora.playback.local.FlacRead
+import com.leyu.melora.playback.local.LocalTagReader
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sin
+
+/** 仅由工具清单加载。没有播放器、Activity 或设备文件输入。 */
+@Keep
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+class RustProbe : Instrumentation() {
+    private external fun process(op: Int, rate: Int, input: ByteBuffer, output: ByteBuffer): Int
+    private var only = ""
+    private val report = StringBuilder()
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        only = arguments?.getString("only").orEmpty()
+        start()
+    }
+
+    override fun onStart() {
+        val status = runCatching {
+            require(only in listOf("", "kt", "rs"))
+            if (only != "kt") System.loadLibrary("probe")
+            for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
+                val input = signal(rate)
+                for (op in listOf(16, 24, 32, 2, 3, 4)) compare(op, rate, input)
+            }
+            compare(5, 0, library())
+            report.appendLine("OK rows=25 mode=$only pssKiB=${Debug.getPss()}")
+        }.exceptionOrNull()
+        if (status != null) report.appendLine(status.stackTraceToString())
+        finish(if (status == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+            Bundle().apply { putString("stream", report.toString()) })
+    }
+
+    private fun direct(n: Int): ByteBuffer = ByteBuffer.allocateDirect(n).order(ByteOrder.LITTLE_ENDIAN)
+
+    // 一秒双声道信号，周期分量叠加确定性噪声。极值和舍入边界由 Rust 单测覆盖。
+    private fun signal(rate: Int): ByteBuffer {
+        val input = direct(rate * 8)
+        var state = 123
+        repeat(rate * 2) { i ->
+            state = state * 1664525 + 1013904223
+            val hz = if (i % 2 == 0) 191.0 else 259.0
+            input.putFloat((0.75 * sin(2 * Math.PI * hz * (i / 2) / rate) + state * 1e-10).toFloat())
+        }
+        return input.apply { flip() }
+    }
+
+    private fun compare(op: Int, rate: Int, input: ByteBuffer) {
+        val size = if (op == 3) 48_000 * 8 else if (op == 5) input.capacity() else rate * 8
+        val capacity = maxOf(size, input.capacity())
+        val key = "$op/$rate"
+        fun run(rust: Boolean): ByteBuffer {
+            input.rewind()
+            if (!rust) return reference(op, rate, input)
+            val output = direct(capacity)
+            val n = process(op, rate, input, output)
+            check(n in 1..capacity) { "$key invalid size $n" }
+            return output.apply { limit(n) }
+        }
+        if (only.isNotEmpty()) {
+            repeat(4) { check(run(only == "rs").hasRemaining()) }
+            return
+        }
+        val ref = run(false)
+        val actual = run(true)
+        check(actual.remaining() == ref.remaining()) { "$key bytes Kotlin=${ref.remaining()} Rust=${actual.remaining()}" }
+        val bytes = ref.remaining()
+        var error = 0f
+        if (op in 2..4) {
+            while (actual.hasRemaining()) error = maxOf(error, abs(actual.float - ref.float))
+            check(error <= 1e-6f) { "$key maxAbs=$error" }
+        } else {
+            check(actual == ref) { "$key PCM or index mismatch" }
+        }
+        val times = Array(2) { LongArray(10) }
+        val wall = Array(2) { LongArray(10) }
+        repeat(13) { round ->
+            for (order in 0..1) {
+                val side = order xor (round and 1)
+                val start = System.nanoTime()
+                val cpu = Debug.threadCpuTimeNanos()
+                val result = run(side == 1)
+                val cost = Debug.threadCpuTimeNanos() - cpu
+                val elapsed = System.nanoTime() - start
+                check(result.remaining() == bytes && cost > 0)
+                if (round >= 3) {
+                    times[side][round-3] = cost / 1000
+                    wall[side][round-3] = elapsed / 1000
+                }
+            }
+        }
+        report.appendLine("$key bytes=$bytes error=$error cpu_us=${times[0].joinToString(",")}/${times[1].joinToString(",")} wall_us=${wall[0].joinToString(",")}/${wall[1].joinToString(",")}")
+    }
+
+    private fun reference(op: Int, rate: Int, input: ByteBuffer): ByteBuffer {
+        if (op == 5) return index(input)
+        if (op == 3) {
+            val format = Format.Builder().setSampleRate(rate).setChannelCount(2).setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
+            val pipe = PcmPipeline(format, null, C.ENCODING_PCM_FLOAT, true, false, PlaybackParameters.DEFAULT,
+                PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), 48_000)
+            val output = direct(48_000 * 8)
+            val sink: (ByteBuffer) -> Boolean = { output.put(it); true }
+            check(pipe.write(input, sink) && pipe.drain(true, sink))
+            return output.apply { flip() }
+        }
+        val processor: AudioProcessor = when (op) {
+            2 -> PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
+            4 -> FastSonicAudioProcessor().apply { setSpeed(1.5f) }
+            16 -> FloatToWidePcmProcessor(C.ENCODING_PCM_16BIT)
+            24 -> FloatToWidePcmProcessor(C.ENCODING_PCM_24BIT)
+            32 -> FloatToWidePcmProcessor(C.ENCODING_PCM_32BIT)
+            else -> error("unknown operation")
+        }
+        processor.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        processor.queueInput(input)
+        processor.queueEndOfStream()
+        return processor.output
+    }
+
+    private fun library(): ByteBuffer {
+        val data = direct(4096 * 192)
+        val info = ByteArray(34)
+        ByteBuffer.wrap(info).putShort(4096).putShort(4096).putLong(10,
+            (44100L shl 44) or (1L shl 41) or (15L shl 36) or 441000L)
+        repeat(4096) { row ->
+            val id = row * 7919 % 3500
+            val offset = data.position()
+            data.putInt(0).putInt(0x43614c66).putInt(0x22000000).put(info)
+            val header = data.position()
+            data.putInt(0).putInt(0).putInt(2)
+            for (tag in listOf("TITLE=曲目$id", "ARTIST=歌手${id % 123}")) {
+                val bytes = tag.toByteArray()
+                data.putInt(bytes.size).put(bytes)
+            }
+            val length = data.position() - header - 4
+            data.putInt(header, Integer.reverseBytes(0x84000000.toInt() or length))
+            data.putInt(offset, data.position() - offset - 4)
+        }
+        data.flip()
+        return data.slice().order(ByteOrder.LITTLE_ENDIAN)
+    }
+
+    // 使用实际曲库读取器，除这两个字段外它还解析 STREAMINFO、其他标签与歌词。
+    private fun index(input: ByteBuffer): ByteBuffer {
+        val keys = sortedSetOf<String>()
+        while (input.hasRemaining()) {
+            val record = ByteArray(input.int)
+            input.get(record)
+            val tags = checkNotNull(LocalTagReader.readFlac(ByteArrayInputStream(record), FlacRead.TAGS)).tags
+            keys.add("${tags.title}\t${tags.artist}\n")
+        }
+        check(keys.size == 3500)
+        return ByteBuffer.wrap(keys.joinToString("").toByteArray())
+    }
+}
