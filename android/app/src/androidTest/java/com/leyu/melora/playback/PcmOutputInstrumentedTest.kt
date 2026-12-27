@@ -57,6 +57,56 @@ class PcmOutputInstrumentedTest {
     }
 
     @Test
+    fun coverPulseFollowsTheRealPlaybackHeadAndStopsWithThePlayer() {
+        val rate = 48_000
+        val file = File.createTempFile("cover-pulse-", ".wav", context.cacheDir)
+        val player = main {
+            ExoPlayer.Builder(context, PlaybackRenderersFactory(context, effects)).build().apply { volume = 0f }
+        }
+        val levels = FloatArray(4)
+        val unsubscribe = CoverPulse.subscribe()
+        try {
+            // 两秒测试信号后接两秒静音，播放器自身静音，不依赖外部媒体。
+            val buffer = ByteBuffer.allocate(rate * 4).order(ByteOrder.LITTLE_ENDIAN)
+            repeat(rate) { frame ->
+                val value = (8000 * kotlin.math.sin(2 * Math.PI * 70 * frame / rate)).toInt().toShort()
+                buffer.putShort(value).putShort(value)
+            }
+            file.outputStream().use { output ->
+                output.write(pcmHeader(rate, 2, 2, rate.toLong() * 4))
+                repeat(2) { output.write(buffer.array()) }
+                output.write(ByteArray(rate * 8))
+            }
+            main {
+                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                player.prepare()
+                player.play()
+            }
+            var bass = 0f
+            var quiet = false
+            val deadline = SystemClock.elapsedRealtime() + 12_000
+            while (!quiet && SystemClock.elapsedRealtime() < deadline) {
+                val position = main {
+                    player.playerError?.let { throw it }
+                    player.currentPosition
+                }
+                CoverPulse.sample(levels)
+                if (position in 150..1900) bass = maxOf(bass, levels[0])
+                if (position in 2900..3999 && levels.all { it < 0.02f }) quiet = true
+                SystemClock.sleep(20)
+            }
+            assertTrue("低频信号没有到达封面，最大值 $bass", bass > 0.4f)
+            assertTrue("静音时封面仍在收到前段信号", quiet)
+        } finally {
+            unsubscribe()
+            main { player.release() }
+            file.delete()
+        }
+        CoverPulse.sample(levels)
+        assertTrue(levels.all { it == 0f })
+    }
+
+    @Test
     fun inputSignalFollowsTheFileAndOccurrenceAcrossReopens() {
         val uid = "tx_signal_" + System.nanoTime()
         fun item() = MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid)).build()

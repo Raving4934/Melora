@@ -267,6 +267,7 @@ internal class PcmOutputSink(
             }
         }
         stream = current
+        current.attachCoverPulse()
         current.output.setVolume(route.volume)
         if (playing) current.output.play()
         return current
@@ -347,7 +348,7 @@ internal class PcmOutputSink(
 
     override fun pause() {
         playing = false
-        stream?.output?.pause()
+        stream?.pause()
     }
 
     private fun drain(end: Boolean): Boolean {
@@ -404,6 +405,7 @@ internal class PcmOutputSink(
     fun releaseStream() {
         val current = stream ?: return
         if (route.waitsForWiredRelease()) releasing = current
+        current.detachCoverPulse()
         current.output.release()
         stream = null
     }
@@ -502,6 +504,12 @@ internal class PcmOutputSink(
         private val frameSize = if (dsdDecision != null) format.channelCount
         else Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
         val timeline = OutputTimeline(format.sampleRate, frameSize) { listener?.onPositionDiscontinuity() }
+        // Android 与 USB PCM 在这里共用实际写入字节和播放头。原生 DSD/DoP 载波不能按 PCM 解析。
+        private val coverPulse = if (dsdDecision == null) when (format.pcmEncoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT ->
+                CoverPulseOutput(format.sampleRate, format.channelCount, format.pcmEncoding, frameSize)
+            else -> null
+        } else null
         var stopped = false
             private set
         var timeUs = 0L
@@ -511,7 +519,26 @@ internal class PcmOutputSink(
             val head = output.positionUs
             return usb?.failed == true || head < timeline.durationUs
         }
-        val positionUs: Long get() = timeline.mediaTime(output.positionUs)
+        val positionUs: Long get() {
+            val head = output.positionUs
+            if (playing && coverPulse != null) CoverPulse.audience?.let { reader ->
+                coverPulse.position(minOf(head, timeline.durationUs), reader)
+            }
+            return timeline.mediaTime(head)
+        }
+
+        fun attachCoverPulse() {
+            coverPulse?.let(CoverPulse::attach)
+        }
+
+        fun detachCoverPulse() {
+            coverPulse?.let(CoverPulse::detach)
+        }
+
+        fun pause() {
+            coverPulse?.pause()
+            output.pause()
+        }
 
         // 同规格的下一段沿用本次协商结果。时钟和帧长仍以实际输出为准。
         fun matches(target: Format, targetDsdDecision: DsdCarrier?) =
@@ -524,6 +551,7 @@ internal class PcmOutputSink(
 
         // 跳转丢弃旧 PCM 和倍速时间锚点。下一帧仍由 prepare 校验格式和路由。
         fun flush() {
+            coverPulse?.discard()
             output.flush()
             timeline.clear()
         }
@@ -542,6 +570,7 @@ internal class PcmOutputSink(
                 throw AudioSink.WriteException(failure.errorCode, format, failure.isRecoverable)
             }
             lastWriteMs = clock.elapsedRealtime()
+            coverPulse?.wrote(bytes, start, timeline.written, CoverPulse.audience)
             timeline.written += bytes.position() - start
             return handled
         }

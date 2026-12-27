@@ -313,6 +313,50 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun coverPulseUsesHardwarePositionAndClearsOnPausedSeekWithoutChangingPcm() {
+        val unsubscribe = CoverPulse.subscribe()
+        try {
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                val sink = playback.sink
+                val input = data(24_000 * 2)
+                repeat(24_000) { i ->
+                    val sample = if (i < 4_800) 0 else (16_000 * sin(2 * PI * 72 * i / 48_000)).toInt()
+                    input.putShort(sample.toShort())
+                }
+                input.flip()
+                val expected = ByteArray(input.remaining()).also { input.duplicate().get(it) }
+                val levels = FloatArray(4)
+                sink.play()
+                playback.playedUs = 60_000L
+                playback.write(input, 5_000_000L)
+                assertEquals(5_060_000L, sink.getCurrentPositionUs(false))
+                CoverPulse.sample(levels)
+                assertTrue(levels.all { it == 0f })
+
+                playback.playedUs = 220_000L
+                assertEquals(5_220_000L, sink.getCurrentPositionUs(false))
+                CoverPulse.sample(levels)
+                assertTrue(levels[0] > 0.5f)
+                assertArrayEquals(expected, playback.bytes.toByteArray())
+
+                sink.pause()
+                sink.flush()
+                CoverPulse.sample(levels)
+                assertTrue(levels.all { it == 0f })
+
+                sink.play()
+                playback.playedUs = 0L
+                playback.write(data(24_000 * 2), 60_000_000L)
+                playback.playedUs = 220_000L
+                assertEquals(60_220_000L, sink.getCurrentPositionUs(false))
+                CoverPulse.sample(levels)
+                assertTrue(levels.all { it == 0f })
+            }
+        } finally {
+            unsubscribe()
+        }
+    }
+
     @Test fun cancelledSpeedRequestDoesNotSmoothTheNaturalSonicTail() {
         fun render(revert: Boolean) = RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             val speed = PlaybackParameters(1.25f)

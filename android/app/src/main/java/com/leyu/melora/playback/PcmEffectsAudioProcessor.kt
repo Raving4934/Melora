@@ -219,14 +219,19 @@ internal class PcmEffectsAudioProcessor(
     }
 }
 
-/** 音效与切速淡入共用原生字宽。仅在最终写回整数 PCM 时舍入。 */
-internal fun ByteBuffer.pcmSample(offset: Int, encoding: Int): Double = when (encoding) {
-    C.ENCODING_PCM_FLOAT -> getFloat(offset).toDouble()
-    C.ENCODING_PCM_16BIT -> getShort(offset) / 32768.0
-    C.ENCODING_PCM_24BIT -> ((getShort(offset).toInt() and 65535) or (get(offset + 2).toInt() shl 16)) / 8388608.0
-    C.ENCODING_PCM_32BIT -> getInt(offset) / 2147483648.0
+/** 按既有字宽读取样本。观察播放数据时校正字节序，不改变缓冲区。 */
+internal fun ByteBuffer.pcmSample(offset: Int, encoding: Int, swapBytes: Boolean = false): Double = when (encoding) {
+    C.ENCODING_PCM_FLOAT -> if (swapBytes) Float.fromBits(Integer.reverseBytes(getInt(offset))).toDouble()
+        else getFloat(offset).toDouble()
+    C.ENCODING_PCM_16BIT -> pcmShort(offset, swapBytes) / 32768.0
+    C.ENCODING_PCM_24BIT -> ((pcmShort(offset, swapBytes).toInt() and 65535) or
+        (get(offset + 2).toInt() shl 16)) / 8388608.0
+    C.ENCODING_PCM_32BIT -> getInt(offset).let { if (swapBytes) Integer.reverseBytes(it) else it } / 2147483648.0
     else -> error("无效的 PCM 编码 $encoding")
 }
+
+private fun ByteBuffer.pcmShort(offset: Int, swapBytes: Boolean): Short =
+    getShort(offset).let { if (swapBytes) java.lang.Short.reverseBytes(it) else it }
 
 internal fun ByteBuffer.putPcmSample(offset: Int, encoding: Int, sample: Double) {
     val safe = if (sample.isFinite()) sample else 0.0
