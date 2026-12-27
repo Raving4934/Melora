@@ -27,11 +27,11 @@ class PersistenceCompatibilityTest {
     fun atomicWriteReplacesPrimaryAndKeepsPreviousSnapshot() {
         val directory = Files.createTempDirectory("melora-library").toFile()
         try {
-            val target = directory.resolve("user-library.json").apply { writeText("old") }
+            val target = directory.resolve("snapshot.json").apply { writeText("old") }
             writeTextAtomically(target, "new", keepBackup = true)
             assertEquals("new", target.readText())
-            assertEquals("old", directory.resolve("user-library.json.bak").readText())
-            assertFalse(directory.resolve("user-library.json.tmp").exists())
+            assertEquals("old", directory.resolve("snapshot.json.bak").readText())
+            assertFalse(directory.resolve("snapshot.json.tmp").exists())
         } finally {
             directory.deleteRecursively()
         }

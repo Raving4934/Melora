@@ -31,7 +31,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -80,7 +79,7 @@ class BookPlaybackInstrumentedTest {
                 val mixed = listOf(initial, music)
                 val playlistId = "user_playlist.mixed-fixture"
                 try {
-                    withIsolatedUserLibrary {
+                    withLibraryDatabase {
                         withSavedChapter(chapters.first(), uri) {
                             withInjectedPlaybackController(testContext, controller, queue, detailUid = initial.audioUid) {
                                 main {
@@ -151,7 +150,7 @@ class BookPlaybackInstrumentedTest {
             }
             val resumeContext = isolatedContext()
             try {
-                withIsolatedUserLibrary {
+                withLibraryDatabase {
                     withInjectedPlaybackController(resumeContext, controller, queue) {
                         main { PlaybackController.resumeBook(resumeContext, OnlineSong.from(track(100).raw)!!) }
                         await { player.currentMediaItem?.mediaId == track(101).audioUid && player.isPlaying }
@@ -250,7 +249,7 @@ class BookPlaybackInstrumentedTest {
         try {
             MeloraSettings.rememberProgress.value = true
             val items = chapters.map(item)
-            withIsolatedUserLibrary {
+            withLibraryDatabase {
                 withSavedChapter(earlier, items.first().localConfiguration!!.uri) {
                     withInjectedPlaybackController(testContext, controller, queue, detailUid = earlier.audioUid) {
                         BookListeningProgress.persist(progressPrefs, earlier, 32_000L, 60_000L, completed = false)
@@ -315,7 +314,7 @@ class BookPlaybackInstrumentedTest {
         MeloraSettings.rememberProgress.value = true
 
         try {
-            withIsolatedUserLibrary {
+            withLibraryDatabase {
                 withInjectedPlaybackController(testContext, controller, queue) {
                     val chapters = (100..104).map(::track)
                     val currentSong = requireNotNull(OnlineSong.from(chapters.first().raw))
@@ -432,7 +431,7 @@ class BookPlaybackInstrumentedTest {
         val controllerField = PlaybackController.javaClass.getDeclaredField("controller").apply { isAccessible = true }
         val pendingField = PlaybackController.javaClass.getDeclaredField("pendingPlayback").apply { isAccessible = true }
         try {
-            withIsolatedUserLibrary {
+            withLibraryDatabase {
                 withInjectedPlaybackController(testContext, controller, queue) {
                     main { controllerField.set(PlaybackController, null) }
                     for (source in listOf("kw", "wy")) {
@@ -478,7 +477,7 @@ class BookPlaybackInstrumentedTest {
         val release = CompletableDeferred<Unit>()
         val pages = CopyOnWriteArrayList<Int>()
         try {
-            withIsolatedUserLibrary {
+            withLibraryDatabase { libraryFile ->
                 withSavedChapter(song, audio) {
                     withInjectedPlaybackController(testContext, controller, queue, listen = true) {
                         main {
@@ -531,7 +530,7 @@ class BookPlaybackInstrumentedTest {
                         runBlocking { UserLibrary.enqueueWrite {}.await() }
                         assertEquals(listOf(1, 2), pages.toList())
                         assertEquals(1, main { player.mediaItemCount })
-                        val persisted = JSONObject(UserLibrary.exportSnapshot()).getJSONArray("recentContainers")
+                        val persisted = readLibraryFixture(libraryFile).getJSONArray("recentContainers")
                         assertEquals(1, persisted.length())
                         assertEquals(id, persisted.getJSONObject(0).getString("id"))
                         main { controller.pause() }
@@ -741,7 +740,7 @@ class BookPlaybackInstrumentedTest {
             ) { player, controller, queue, item ->
                 val audio = tracks.map(item).first().localConfiguration!!.uri
                 try {
-                    withIsolatedUserLibrary {
+                    withLibraryDatabase {
                         withSavedChapter(songs.first(), audio) {
                             withSavedChapter(songs[1], audio) {
                                 withInjectedPlaybackController(testContext, controller, queue, listen = true) {
@@ -864,25 +863,6 @@ class BookPlaybackInstrumentedTest {
             block()
         } finally {
             check(DownloadCenter.remove(song.audioUid))
-        }
-    }
-
-    private fun withIsolatedUserLibrary(block: () -> Unit) {
-        val fileField = UserLibrary::class.java.getDeclaredField("file").apply { isAccessible = true }
-        val previousFile = fileField.get(UserLibrary)
-        val snapshot = UserLibrary.exportSnapshot()
-        val directory = Files.createTempDirectory("book-controller-library").toFile()
-        fileField.set(UserLibrary, File(directory, "user-library.json"))
-        try {
-            UserLibrary.replaceFromBackup("{}")
-            block()
-        } finally {
-            try {
-                UserLibrary.replaceFromBackup(snapshot)
-            } finally {
-                fileField.set(UserLibrary, previousFile)
-                directory.deleteRecursively()
-            }
         }
     }
 

@@ -56,12 +56,8 @@ class BookResumeEntryInstrumentedTest {
                 baseContext.getSharedPreferences("${root.name}.$name", mode)
         }
         val library = UserLibrary
-        val libraryFile = library.fixtureField("file")
-        val libraryReadable = library.fixtureField("hasReadablePrimary")
         library.enqueueWrite {}.await()
-        val previousLibrary = library.exportSnapshot()
-        val previousLibraryFile = libraryFile.get(library)
-        val previousLibraryReadable = libraryReadable.getBoolean(library)
+        var libraryBinding: AutoCloseable? = null
 
         val downloads = DownloadCenter
         val downloadsFile = downloads.fixtureField("file")
@@ -114,10 +110,8 @@ class BookResumeEntryInstrumentedTest {
                 future.set(player, Futures.immediateFailedFuture<MediaController>(IllegalStateException("等待测试连接")))
                 patched = true
             }
-            libraryFile.set(library, root.resolve("user-library.json"))
-            libraryReadable.setBoolean(library, false)
-            library.replaceFromBackup("{}")
-            library.recents.value = listOf(chapters.first())
+            libraryBinding = bindLibraryDatabase(context.filesDir.resolve(LibraryDatabase.NAME))
+            library.markPlayed(chapters.first())
             downloadsFile.set(downloads, null)
             downloads.init(root)
             chapters.forEachIndexed { index, song ->
@@ -177,10 +171,8 @@ class BookResumeEntryInstrumentedTest {
                 }
                 library.enqueueWrite {}.await()
                 try {
-                    if (libraryFile.get(library) != previousLibraryFile) library.replaceFromBackup(previousLibrary)
+                    libraryBinding?.close()
                 } finally {
-                    libraryFile.set(library, previousLibraryFile)
-                    libraryReadable.setBoolean(library, previousLibraryReadable)
                     downloadsFile.set(downloads, previousDownloadsFile)
                     downloadsReadable.setBoolean(downloads, previousDownloadsReadable)
                     downloadRecords.value = previousDownloads

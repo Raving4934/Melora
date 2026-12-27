@@ -235,13 +235,21 @@ class WebDavSyncInstrumentedTest {
                 syncBoth()
                 val expected = data
                 assertEquals(1, expected.getJSONObject("library").getJSONArray("playlists").length())
+                val primary = File(context.filesDir, LibraryDatabase.NAME)
+                val backup = libraryBackup(primary)
+                assertTrue(UserLibrary.decode(readLibraryFixture(backup)).favorites.isEmpty())
                 for (damageBackup in listOf(false, true)) {
-                    File(context.filesDir, "user-library.json").writeText("{broken")
-                    if (damageBackup) File(context.filesDir, "user-library.json.bak").writeText("{broken")
+                    val previousRecovery = UserLibrary.recoveryId
+                    val active = physicalLibraryFile(primary)
+                    if (damageBackup) physicalLibraryFile(backup).writeText("damaged backup")
+                    active.writeText("damaged database")
                     UserLibrary.reloadAfterRestore()
+                    val recovery = requireNotNull(UserLibrary.recoveryId)
+                    assertTrue(recovery != previousRecovery)
                     assertTrue(UserLibrary.favorites.value.isEmpty())
                     UserLibrary.addSearchKeyword("offline-$damageBackup")
                     UserLibrary.reloadAfterRestore()
+                    assertEquals(recovery, UserLibrary.recoveryId)
                     syncBoth()
                     assertTrue(data.toString(), RecordSyncMerge.contentEquals(expected, data))
                     assertEquals(setOf("kw_saved"), UserLibrary.favoriteUids.value)
@@ -294,29 +302,22 @@ class WebDavSyncInstrumentedTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val storage = Files.createTempDirectory(app.cacheDir.toPath(), "webdav-sync-").toFile()
         val context = SyncFixtureContext(app, storage)
-        val restoreLibrary = bindFixtureLibrary(File(storage, "user-library.json"))
         try {
-            block(context)
+            UserLibrary.enqueueWrite {}.await()
+            bindLibraryDatabase(File(storage, LibraryDatabase.NAME)).use {
+                try {
+                    block(context)
+                } finally {
+                    context.rejectedCommitsRemaining = 0
+                    try {
+                        WebDavSync.setEnabled(context, false)
+                    } finally {
+                        UserLibrary.enqueueWrite {}.await()
+                    }
+                }
+            }
         } finally {
-            context.rejectedCommitsRemaining = 0
-            try {
-                WebDavSync.setEnabled(context, false)
-            } finally {
-                restoreLibrary()
-                context.clean()
-            }
-        }
-    }
-
-    private fun bindFixtureLibrary(path: File): () -> Unit = BackupStateLock.write {
-        val file = UserLibrary::class.java.getDeclaredField("file").apply { isAccessible = true }
-        val previousFile = file.get(UserLibrary)
-        val snapshot = UserLibrary.exportSnapshot()
-        file.set(UserLibrary, path)
-        return@write {
-            BackupStateLock.write {
-                try { UserLibrary.replaceFromBackup(snapshot) } finally { file.set(UserLibrary, previousFile) }
-            }
+            context.clean()
         }
     }
 

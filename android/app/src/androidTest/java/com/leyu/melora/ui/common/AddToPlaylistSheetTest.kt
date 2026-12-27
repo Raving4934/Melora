@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.withLibraryDatabase
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.atomic.AtomicInteger
@@ -20,9 +21,8 @@ import org.junit.Test
 class AddToPlaylistSheetTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun successfulWriteDeliversSelectionResultWhenBackInterruptsExit() {
+    @Test fun successfulWriteDeliversSelectionResultWhenBackInterruptsExit() = withLibraryDatabase<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        UserLibrary.init(instrumentation.targetContext)
         val playlist = UserLibrary.createPlaylist("退场测试 ${System.nanoTime()}")
         val song = OnlineSong(JSONObject()
             .put("source", "kw")
@@ -70,6 +70,7 @@ class AddToPlaylistSheetTest {
             compose.waitUntil(5_000) { dismissed.get() > 0 }
             compose.waitForIdle()
 
+            UserLibrary.reloadAfterRestore()
             val stored = UserLibrary.playlists.value.single { it.id == playlist.id }
             assertEquals(listOf(song.uid), stored.songs.map(OnlineSong::uid))
             assertEquals(1, added.get())
@@ -77,7 +78,6 @@ class AddToPlaylistSheetTest {
             row.assertDoesNotExist()
         } finally {
             compose.mainClock.autoAdvance = true
-            UserLibrary.deletePlaylist(playlist.id)
         }
     }
 }

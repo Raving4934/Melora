@@ -92,7 +92,6 @@ internal object BackupRestoreTransaction {
 
     private fun directory(context: Context) = File(context.filesDir, "backup-restore")
     fun hasJournal(context: Context): Boolean = directory(context).exists()
-    private val libraryFiles = listOf("user-library.json", "user-library.json.bak", "user-library.json.tmp")
     private val allStores = Store.entries.toSet()
 
     fun recover(context: Context) = BackupStateLock.withPlaybackDeferred {
@@ -133,7 +132,7 @@ internal object BackupRestoreTransaction {
             preferences.put(name, encodePreferences(context.getSharedPreferences(name, Context.MODE_PRIVATE)))
         }
         writeTextAtomically(File(journal, "preferences.json"), preferences.toString(), requireAtomicMove = true)
-        if (Store.LIBRARY in stores) libraryFiles.forEach { name ->
+        if (Store.LIBRARY in stores) LibraryDatabase.files.forEach { name ->
             val source = File(context.filesDir, name)
             if (source.isFile) copyFile(source, File(journal, name), checkCancelled)
         }
@@ -212,10 +211,13 @@ internal object BackupRestoreTransaction {
         }
         // 必须一次解析全部偏好，再动用户库/音源。后一个偏好损坏也不能造成半回滚。
         val preferences = decodePreferences(journal, stores, legacy)
-        if (Store.LIBRARY in stores) libraryFiles.forEach { name ->
-            val saved = File(journal, name)
-            val target = File(context.filesDir, name)
-            if (saved.isFile) copyFile(saved, target) else check(!target.exists() || target.delete()) { "无法回滚用户库" }
+        if (Store.LIBRARY in stores) {
+            LibraryDatabase.verifyRollback(journal)
+            for (name in LibraryDatabase.files) {
+                val saved = File(journal, name)
+                val target = File(context.filesDir, name)
+                if (saved.isFile) copyFile(saved, target) else check(!target.exists() || target.delete()) { "无法回滚用户库" }
+            }
         }
         if (Store.SOURCES in stores) {
             val sourceDir = File(context.filesDir, LxScriptStore.DIRECTORY)

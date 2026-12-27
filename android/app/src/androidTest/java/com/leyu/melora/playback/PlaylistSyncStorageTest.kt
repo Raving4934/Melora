@@ -1,20 +1,22 @@
 package com.leyu.melora.playback
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.sdk.*
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collect
 import java.io.File
-import java.nio.file.Files
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
 
+@RunWith(AndroidJUnit4::class)
 class PlaylistSyncStorageTest {
     private val link = PlaylistImportLink.parse("https://music.163.com/#/playlist?id=123")
     private fun song(id: String) = OnlineSong(JSONObject().put("source", "wy").put("songmid", id).put("name", id))
 
-    @Test fun localPlaybackAtCapacityDoesNotPublishDeletionOfOnlineHistory() = isolated {
+    @Test fun localPlaybackAtCapacityDoesNotPublishDeletionOfOnlineHistory() = withLibraryDatabase {
         val shared = RecordSyncMerge.project(JSONObject().put("recents", JSONArray(
             (UserLibrary.MAX_RECENTS downTo 1).map { song("online-$it").raw.put("playedAt", it) },
         )).put("recentContainers", JSONArray(
@@ -40,7 +42,7 @@ class PlaylistSyncStorageTest {
         assertSame("本地播放不能生成在线历史变更", tablet, RecordHeads(listOf(phone)).edit(tablet, shared, current))
     }
 
-    @Test fun explicitClearStillClearsSharedHistoryWhilePreservingPeerLocalHistory() = isolated {
+    @Test fun explicitClearStillClearsSharedHistoryWhilePreservingPeerLocalHistory() = withLibraryDatabase {
         val shared = RecordSyncMerge.project(JSONObject().put("recents", JSONArray()
             .put(song("remote").raw.put("playedAt", 1))), JSONArray())
         val phone = RecordHeads(emptyList()).edit(RecordReplica("phone"), recordDocument(), shared)
@@ -58,7 +60,7 @@ class PlaylistSyncStorageTest {
         assertEquals("peer-local", retained.getJSONObject(0).getString("songmid"))
     }
 
-    @Test fun sourceAndBaselineSurviveLibraryAndBackupRoundTripWhileLegacyStaysUnbound() = isolated {
+    @Test fun sourceAndBaselineSurviveLibraryAndBackupRoundTripWhileLegacyStaysUnbound() = withLibraryDatabase {
         val linked = JSONObject().put("id", "linked").put("name", "手改名")
             .put("songs", JSONArray().put(song("a").raw))
             .put("importSource", JSONObject().put("source", link.source).put("value", link.value))
@@ -78,7 +80,7 @@ class PlaylistSyncStorageTest {
         assertEquals(first.excludedImportedUids, UserLibrary.playlists.value.first().excludedImportedUids)
     }
 
-    @Test fun sourceRefreshNeverReplacesALocalChapterWithASameNumberSong() = isolated {
+    @Test fun sourceRefreshNeverReplacesALocalChapterWithASameNumberSong() = withLibraryDatabase {
         val source = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/123")
         fun music(id: String) = OnlineSong(song(id).raw.put("source", "kw"))
         val chapter = OnlineSong(music("7").raw.put("isBookChapter", true).put("albumId", "8").put("name", "第七章"))
@@ -110,7 +112,7 @@ class PlaylistSyncStorageTest {
         }
     }
 
-    @Test fun manualRemovalSurvivesSourceChangesAndBackupUntilExplicitlyAddedBack() = isolated {
+    @Test fun manualRemovalSurvivesSourceChangesAndBackupUntilExplicitlyAddedBack() = withLibraryDatabase {
         val playlist = UserLibrary.createImportedPlaylist("自定名称", remote("a", "b"))
         UserLibrary.removeFromPlaylist(playlist.id, "wy_a")
         kotlinx.coroutines.runBlocking {
@@ -131,7 +133,7 @@ class PlaylistSyncStorageTest {
         }
     }
 
-    @Test fun importedSourceComesFromLoadedResultAndStoresOnlyKnownRemoteUids() = isolated { file ->
+    @Test fun importedSourceComesFromLoadedResultAndStoresOnlyKnownRemoteUids() = withLibraryDatabase { file ->
         val loaded = kotlinx.coroutines.runBlocking {
             PlaylistImporter.read(link) { page ->
                 if (page == 2) error("网络中断")
@@ -144,12 +146,12 @@ class PlaylistSyncStorageTest {
         assertEquals(link, created.importSource)
         assertEquals(setOf("wy_a"), created.lastSyncedUids)
         assertEquals(listOf("wy_a"), created.songs.map { it.uid })
-        UserLibrary.replaceFromBackup(file.readText())
+        UserLibrary.replaceFromBackup(readLibraryFixture(file).toString())
         assertEquals(created.id, UserLibrary.playlists.value.single().id)
         assertEquals(link, UserLibrary.playlists.value.single().importSource)
     }
 
-    @Test fun initialImportKeepsUnavailableMemberIdsThroughReloadAndBackupWithoutExcludingThem() = isolated {
+    @Test fun initialImportKeepsUnavailableMemberIdsThroughReloadAndBackupWithoutExcludingThem() = withLibraryDatabase {
         val loaded = remote("a").copy(memberUids = listOf("wy_a", "wy_unreadable"), unavailableCount = 1)
         UserLibrary.createImportedPlaylist("本地名称", loaded)
         UserLibrary.reloadAfterRestore()
@@ -167,7 +169,7 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_a", "wy_unreadable"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun manuallyAddingAnUnavailableMemberSurvivesReloadAndItsLaterRemovalFromTheSource() = isolated {
+    @Test fun manuallyAddingAnUnavailableMemberSurvivesReloadAndItsLaterRemovalFromTheSource() = withLibraryDatabase {
         val created = UserLibrary.createImportedPlaylist("本地名称", remote("a")
             .copy(memberUids = listOf("wy_a", "wy_b"), unavailableCount = 1))
         UserLibrary.addToPlaylist(created.id, listOf(song("b")))
@@ -182,7 +184,7 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_a", "wy_b"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun addingBackAnExcludedCurrentMemberRestoresSourceManagementButAnOldMemberStaysLocal() = isolated {
+    @Test fun addingBackAnExcludedCurrentMemberRestoresSourceManagementButAnOldMemberStaysLocal() = withLibraryDatabase {
         val current = UserLibrary.createImportedPlaylist("当前来源", remote("a", "b"))
         UserLibrary.removeFromPlaylist(current.id, "wy_b")
         UserLibrary.addToPlaylist(current.id, listOf(song("b")))
@@ -207,7 +209,7 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_a", "wy_b"), kept.updated.songs.map { it.uid })
     }
 
-    @Test fun partialUpdateBaselineAndLocalIntentSurviveBackupBeforeTheNextCompleteUpdate() = isolated {
+    @Test fun partialUpdateBaselineAndLocalIntentSurviveBackupBeforeTheNextCompleteUpdate() = withLibraryDatabase {
         val created = UserLibrary.createImportedPlaylist("手动名称", remote("a", "b"))
         UserLibrary.removeFromPlaylist(created.id, "wy_a")
         UserLibrary.addToPlaylist(created.id, listOf(song("manual")))
@@ -231,7 +233,7 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_c", "wy_manual"), saved.songs.map { it.uid })
     }
 
-    @Test fun knownSourceOrderRepairsEarlierAppendAndSurvivesReloadAndBackup() = isolated { file ->
+    @Test fun knownSourceOrderRepairsEarlierAppendAndSurvivesReloadAndBackup() = withLibraryDatabase { file ->
         val created = UserLibrary.createImportedPlaylist("手动名称", remote("a", "unknown-old", "b"))
         UserLibrary.addToPlaylist(created.id, listOf(song("manual")))
         // 旧版遇到未知成员时只会追加，新歌已经保存后也应能修复顺序。
@@ -241,7 +243,7 @@ class PlaylistSyncStorageTest {
         }
         val before = UserLibrary.playlists.value.single()
         assertEquals(listOf("wy_a", "wy_unknown-old", "wy_b", "wy_manual", "wy_new"), before.songs.map { it.uid })
-        val bytes = file.readBytes()
+        val bytes = physicalLibraryFile(file).readBytes()
         val loaded = kotlinx.coroutines.runBlocking {
             PlaylistImporter.read(link) { page ->
                 SongPage(listOf(song("new"), song("a"), song("b")), total = 4, page = page, allPage = 1,
@@ -259,7 +261,7 @@ class PlaylistSyncStorageTest {
         assertTrue(preview.added.isEmpty())
         assertTrue(preview.removed.isEmpty())
         assertEquals(expectedOrder, preview.updated.songs.map { it.uid })
-        assertArrayEquals(bytes, file.readBytes())
+        assertArrayEquals(bytes, physicalLibraryFile(file).readBytes())
 
         val saved = kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
         assertEquals(expectedOrder, saved.songs.map { it.uid })
@@ -280,16 +282,16 @@ class PlaylistSyncStorageTest {
         assertTrue(repeated.removed.isEmpty())
     }
 
-    @Test fun identityOnlyInitialImportCannotCreateAnEmptyPlaylist() = isolated { file ->
-        val before = file.readBytes()
+    @Test fun identityOnlyInitialImportCannotCreateAnEmptyPlaylist() = withLibraryDatabase { file ->
+        val before = physicalLibraryFile(file).readBytes()
         assertThrows(IllegalArgumentException::class.java) {
             UserLibrary.createImportedPlaylist("不能保存", remote().copy(memberUids = listOf("wy_a"), unavailableCount = 1))
         }
         assertTrue(UserLibrary.playlists.value.isEmpty())
-        assertArrayEquals(before, file.readBytes())
+        assertArrayEquals(before, physicalLibraryFile(file).readBytes())
     }
 
-    @Test fun partialPreviewFreezesMemberIdsAndDetailsBeforeConfirmation() = isolated {
+    @Test fun partialPreviewFreezesMemberIdsAndDetailsBeforeConfirmation() = withLibraryDatabase {
         val before = UserLibrary.createImportedPlaylist("本地名称", remote("a", "b"))
         val members = mutableListOf("wy_b", "wy_c")
         val result = remote("b", "c").copy(membershipComplete = false, memberUids = members)
@@ -302,12 +304,12 @@ class PlaylistSyncStorageTest {
         assertEquals(link, saved.importSource)
     }
 
-    @Test fun repeatedImportIsRejectedWithoutAnyWriteOrChangesToOriginal() = isolated { file ->
+    @Test fun repeatedImportIsRejectedWithoutAnyWriteOrChangesToOriginal() = withLibraryDatabase { file ->
         val first = UserLibrary.createImportedPlaylist("手改名", remote("a"))
         UserLibrary.addToPlaylist(first.id, listOf(song("local")))
         val current = UserLibrary.playlists.value.single()
-        val primary = file.readBytes()
-        val backup = File(file.parentFile, "${file.name}.bak").readBytes()
+        val primary = physicalLibraryFile(file).readBytes()
+        val backup = readLibraryFixture(libraryBackup(file)).toString()
         val alias = remote("b").copy(importSource = PlaylistImportLink.parse("https://music.163.com/playlist/123?from=other"))
         val error = assertThrows(PlaylistAlreadyImportedException::class.java) {
             UserLibrary.createImportedPlaylist("另一个名称", alias)
@@ -315,15 +317,15 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf(current), error.matches)
         assertSame(current, UserLibrary.playlists.value.single())
         assertEquals(link, current.importSource)
-        assertArrayEquals(primary, file.readBytes())
-        assertArrayEquals(backup, File(file.parentFile, "${file.name}.bak").readBytes())
+        assertArrayEquals(primary, physicalLibraryFile(file).readBytes())
+        assertEquals(backup, readLibraryFixture(libraryBackup(file)).toString())
     }
 
-    @Test fun explicitCopyIsAllowedAndEveryExistingCopyIsReturnedAfterRestore() = isolated { file ->
+    @Test fun explicitCopyIsAllowedAndEveryExistingCopyIsReturnedAfterRestore() = withLibraryDatabase { file ->
         val original = UserLibrary.createImportedPlaylist("本地名称", remote("a"))
         val copy = UserLibrary.createImportedPlaylist("副本名称", remote("b"), allowCopy = true)
         assertNotEquals(original.id, copy.id)
-        UserLibrary.replaceFromBackup(parseBackupDocument(JSONObject().put("library", file.readText()).toString()).library!!)
+        UserLibrary.replaceFromBackup(parseBackupDocument(JSONObject().put("library", readLibraryFixture(file).toString()).toString()).library!!)
         val before = UserLibrary.exportSnapshot()
         val error = assertThrows(PlaylistAlreadyImportedException::class.java) {
             UserLibrary.createImportedPlaylist("不会保存", remote("c"))
@@ -335,8 +337,8 @@ class PlaylistSyncStorageTest {
         assertEquals(original.lastSyncedUids, error.matches.first().lastSyncedUids)
     }
 
-    @Test fun simultaneousImportPublishesOnlyOnePlaylistAndNeverWritesRejectedAttempt() = isolated { file ->
-        val initial = file.readBytes()
+    @Test fun simultaneousImportPublishesOnlyOnePlaylistAndNeverWritesRejectedAttempt() = withLibraryDatabase { file ->
+        val initial = readLibraryFixture(file).toString()
         val barrier = java.util.concurrent.CyclicBarrier(2)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
         try {
@@ -347,13 +349,13 @@ class PlaylistSyncStorageTest {
             assertEquals(1, results.count { it.isSuccess })
             assertEquals(1, results.count { it.exceptionOrNull() is PlaylistAlreadyImportedException })
             assertEquals(1, UserLibrary.playlists.value.size)
-            assertEquals(1, JSONObject(file.readText()).getJSONArray("playlists").length())
+            assertEquals(1, readLibraryFixture(file).getJSONArray("playlists").length())
             // Only the winning creation backed up the original snapshot; a loser must not write.
-            assertArrayEquals(initial, File(file.parentFile, "${file.name}.bak").readBytes())
+            assertEquals(initial, readLibraryFixture(libraryBackup(file)).toString())
         } finally { pool.shutdownNow() }
     }
 
-    @Test fun sameNameSongsAndUnknownSourceNeverGuessAnIdentity() = isolated {
+    @Test fun sameNameSongsAndUnknownSourceNeverGuessAnIdentity() = withLibraryDatabase {
         UserLibrary.createPlaylist("same", listOf(song("a")))
         UserLibrary.createImportedPlaylist("same", remote("a"))
         UserLibrary.createImportedPlaylist("same", remote("a").copy(importSource = PlaylistImportLink.parse("https://music.163.com/playlist?id=456")))
@@ -365,22 +367,21 @@ class PlaylistSyncStorageTest {
         assertEquals(6, UserLibrary.playlists.value.size)
     }
 
-    @Test fun failedCopyWriteDoesNotPublishOrDamageExistingPlaylistAndCanRetry() = isolated { file ->
+    @Test fun failedCopyWriteDoesNotPublishOrDamageExistingPlaylistAndCanRetry() = withLibraryDatabase { file ->
         val original = UserLibrary.createImportedPlaylist("original", remote("a"))
-        val primary = file.readBytes()
-        val backup = File(file.parentFile, "${file.name}.bak").readBytes()
-        val temp = File(file.parentFile, "${file.name}.tmp").apply { mkdir() }
-        try {
-            assertThrows(java.io.IOException::class.java) { UserLibrary.createImportedPlaylist("copy", remote("b"), allowCopy = true) }
+        val primary = readLibraryFixture(file).toString()
+        val backup = readLibraryFixture(libraryBackup(file)).toString()
+        withFailedLibraryWrite(file) {
+            assertLibraryWriteFailed { UserLibrary.createImportedPlaylist("copy", remote("b"), allowCopy = true) }
             assertSame(original, UserLibrary.playlists.value.single())
-            assertArrayEquals(primary, file.readBytes())
-            assertArrayEquals(backup, File(file.parentFile, "${file.name}.bak").readBytes())
-        } finally { temp.deleteRecursively() }
+            assertEquals(primary, readLibraryFixture(file).toString())
+            assertEquals(backup, readLibraryFixture(libraryBackup(file)).toString())
+        }
         UserLibrary.createImportedPlaylist("copy", remote("b"), allowCopy = true)
         assertEquals(2, UserLibrary.playlists.value.size)
     }
 
-    @Test fun deletionBeforeImportAllowsNewCreationWithoutResurrectingTheOldTarget() = isolated {
+    @Test fun deletionBeforeImportAllowsNewCreationWithoutResurrectingTheOldTarget() = withLibraryDatabase {
         val original = UserLibrary.createImportedPlaylist("original", remote("a"))
         UserLibrary.deletePlaylist(original.id)
         val saved = UserLibrary.createImportedPlaylist("new", remote("b"))
@@ -389,7 +390,7 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_b"), saved.songs.map { it.uid })
     }
 
-    @Test fun cancelledImportDoesNotCreateAndPublicationCancellationStillReportsSuccess() = isolated { file ->
+    @Test fun cancelledImportDoesNotCreateAndPublicationCancellationStillReportsSuccess() = withLibraryDatabase { file ->
         kotlinx.coroutines.runBlocking {
             var reportedSuccess = false
             var reportedCancellation = false
@@ -411,18 +412,18 @@ class PlaylistSyncStorageTest {
             task.join(); observer.cancel()
             assertTrue(reportedSuccess)
             assertFalse(reportedCancellation)
-            assertEquals(1, JSONObject(file.readText()).getJSONArray("playlists").length())
+            assertEquals(1, readLibraryFixture(file).getJSONArray("playlists").length())
         }
     }
 
     private fun remote(vararg ids: String) = PlaylistImportResult("网易云音乐", "源名称", null,
         ids.map(::song), ids.size, 0, true, link)
 
-    @Test fun overlappingPagesOnlyPreviewSafeAdditionsAndKeepOldTracksOnCommit() = isolated { file ->
+    @Test fun overlappingPagesOnlyPreviewSafeAdditionsAndKeepOldTracksOnCommit() = withLibraryDatabase { file ->
         val before = UserLibrary.createImportedPlaylist("原歌单", remote("a", "b", "c", "d"))
-        val primary = file.readBytes()
-        val backupFile = File(file.parentFile, "${file.name}.bak")
-        val backup = backupFile.readBytes()
+        val primary = physicalLibraryFile(file).readBytes()
+        val backupFile = libraryBackup(file)
+        val backup = readLibraryFixture(backupFile).toString()
         val snapshot = UserLibrary.exportSnapshot()
         val requested = mutableListOf<Int>()
         val controller = com.leyu.melora.ui.my.PlaylistUpdateController(
@@ -444,8 +445,8 @@ class PlaylistSyncStorageTest {
             assertEquals(listOf("wy_new"), preview.added.map { it.uid })
             assertSame(before, UserLibrary.playlists.value.single())
             assertEquals(snapshot, UserLibrary.exportSnapshot())
-            assertArrayEquals(primary, file.readBytes())
-            assertArrayEquals(backup, backupFile.readBytes())
+            assertArrayEquals(primary, physicalLibraryFile(file).readBytes())
+            assertEquals(backup, readLibraryFixture(backupFile).toString())
             val saved = controller.confirm()!!
             assertEquals(listOf("wy_a", "wy_b", "wy_c", "wy_d", "wy_new"), saved.songs.map { it.uid })
         }
@@ -453,8 +454,8 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_a", "wy_b", "wy_c", "wy_d", "wy_new"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun overlappingPagesRemainExplicitlySaveableAsAnInitialDeduplicatedImport() = isolated { file ->
-        val bytes = file.readBytes()
+    @Test fun overlappingPagesRemainExplicitlySaveableAsAnInitialDeduplicatedImport() = withLibraryDatabase { file ->
+        val bytes = physicalLibraryFile(file).readBytes()
         val requested = mutableListOf<Int>()
         val loaded = kotlinx.coroutines.runBlocking {
             PlaylistImporter.read(link) { n ->
@@ -472,33 +473,33 @@ class PlaylistSyncStorageTest {
         assertEquals(1, loaded.duplicates)
         assertTrue(loaded.warning.orEmpty().contains("跨页重复"))
         assertTrue(UserLibrary.playlists.value.isEmpty())
-        assertArrayEquals(bytes, file.readBytes())
+        assertArrayEquals(bytes, physicalLibraryFile(file).readBytes())
         val saved = UserLibrary.createImportedPlaylist("明确保存去重结果", loaded)
         assertEquals(loaded.songs.map { it.uid }, saved.songs.map { it.uid })
-        UserLibrary.replaceFromBackup(file.readText())
+        UserLibrary.replaceFromBackup(readLibraryFixture(file).toString())
         assertEquals(saved.songs.map { it.uid }, UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun confirmReplacesExactlyOnePlaylistAfterPreviewAndPersistsBeforePublishing() = isolated { file ->
+    @Test fun confirmReplacesExactlyOnePlaylistAfterPreviewAndPersistsBeforePublishing() = withLibraryDatabase { file ->
         val target = UserLibrary.createImportedPlaylist("手改名", remote("a", "b"))
         val other = UserLibrary.createPlaylist("另一歌单", listOf(song("untouched")))
         UserLibrary.addToPlaylist(target.id, listOf(song("local")))
         val before = UserLibrary.playlists.value.first()
-        val bytes = file.readText()
+        val stored = readLibraryFixture(file).toString()
         val preview = previewPlaylistSync(before, remote("b", "c"))
-        assertEquals(bytes, file.readText())
+        assertEquals(stored, readLibraryFixture(file).toString())
         assertSame(before, UserLibrary.playlists.value.first())
         val saved = kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
         assertEquals(target.id, saved.id)
         assertEquals("手改名", saved.name)
         assertEquals(listOf("wy_b", "wy_c", "wy_local"), saved.songs.map { it.uid })
         assertEquals(listOf(target.id, other.id), UserLibrary.playlists.value.map { it.id })
-        UserLibrary.replaceFromBackup(file.readText())
+        UserLibrary.replaceFromBackup(readLibraryFixture(file).toString())
         assertEquals(saved.songs.map { it.uid }, UserLibrary.playlists.value.first().songs.map { it.uid })
         assertEquals(setOf("wy_b", "wy_c"), UserLibrary.playlists.value.first().lastSyncedUids)
     }
 
-    @Test fun automaticUpdateAppliesToReloadedPlaylistAndKeepsConcurrentEditsAndDeletions() = isolated { file ->
+    @Test fun automaticUpdateAppliesToReloadedPlaylistAndKeepsConcurrentEditsAndDeletions() = withLibraryDatabase { file ->
         val edit = UserLibrary.createImportedPlaylist("导入歌单", remote("a"))
         val deletedSource = PlaylistImportLink.parse("https://music.163.com/#/playlist?id=456")
         val deleted = UserLibrary.createImportedPlaylist("要删除的歌单", remote("deleted").copy(importSource = deletedSource))
@@ -535,27 +536,26 @@ class PlaylistSyncStorageTest {
         assertEquals(edit.id, saved.id)
         assertEquals("本地改名", saved.name)
         assertEquals(listOf("wy_b", "wy_manual"), saved.songs.map { it.uid })
-        UserLibrary.replaceFromBackup(file.readText())
+        UserLibrary.replaceFromBackup(readLibraryFixture(file).toString())
         assertEquals(listOf("wy_b", "wy_manual"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun failedWriteKeepsPrimaryBackupAndPublishedStateAndCanRetry() = isolated { file ->
+    @Test fun failedWriteKeepsPrimaryBackupAndPublishedStateAndCanRetry() = withLibraryDatabase { file ->
         val before = UserLibrary.createImportedPlaylist("原歌单", remote("a"))
         val preview = previewPlaylistSync(before, remote("b"))
-        val primary = file.readBytes()
-        val backup = File(file.parentFile, "${file.name}.bak").readBytes()
-        val temp = File(file.parentFile, "${file.name}.tmp").apply { mkdir() }
-        try {
-            assertThrows(java.io.IOException::class.java) { kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) } }
+        val primary = readLibraryFixture(file).toString()
+        val backup = readLibraryFixture(libraryBackup(file)).toString()
+        withFailedLibraryWrite(file) {
+            assertLibraryWriteFailed { kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) } }
             assertSame(before, UserLibrary.playlists.value.single())
-            assertArrayEquals(primary, file.readBytes())
-            assertArrayEquals(backup, File(file.parentFile, "${file.name}.bak").readBytes())
-        } finally { temp.deleteRecursively() }
+            assertEquals(primary, readLibraryFixture(file).toString())
+            assertEquals(backup, readLibraryFixture(libraryBackup(file)).toString())
+        }
         kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) }
         assertEquals(listOf("wy_b"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun concurrentEditDeletionAndRestoreRejectStalePreviewWithoutWriting() = isolated { file ->
+    @Test fun concurrentEditDeletionAndRestoreRejectStalePreviewWithoutWriting() = withLibraryDatabase { file ->
         val edits: List<(String) -> Unit> = listOf(
             { UserLibrary.renamePlaylist(it, "并发改名") },
             { UserLibrary.addToPlaylist(it, listOf(song("concurrent"))) },
@@ -569,23 +569,23 @@ class PlaylistSyncStorageTest {
             val preview = previewPlaylistSync(before, remote("b"))
             edit(before.id)
             val snapshot = UserLibrary.exportSnapshot()
-            val bytes = file.readBytes()
+            val bytes = physicalLibraryFile(file).readBytes()
             assertThrows(IllegalStateException::class.java) { kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) } }
             assertEquals(snapshot, UserLibrary.exportSnapshot())
-            assertArrayEquals(bytes, file.readBytes())
+            assertArrayEquals(bytes, physicalLibraryFile(file).readBytes())
         }
     }
 
-    @Test fun cancelledConfirmationDoesNotWrite() = isolated { file ->
+    @Test fun cancelledConfirmationDoesNotWrite() = withLibraryDatabase { file ->
         val before = UserLibrary.createImportedPlaylist("target", remote("a"))
         val preview = previewPlaylistSync(before, remote("b"))
-        val bytes = file.readBytes()
+        val bytes = physicalLibraryFile(file).readBytes()
         val job = kotlinx.coroutines.Job().apply { cancel() }
         assertThrows(kotlinx.coroutines.CancellationException::class.java) {
             kotlinx.coroutines.runBlocking(job) { UserLibrary.commitPlaylistSync(preview) }
         }
         assertSame(before, UserLibrary.playlists.value.single())
-        assertArrayEquals(bytes, file.readBytes())
+        assertArrayEquals(bytes, physicalLibraryFile(file).readBytes())
     }
 
     @Test fun malformedSyncMetadataIsRejectedByBackupAndCannotBecomeATrustedLocalSource() {
@@ -611,7 +611,7 @@ class PlaylistSyncStorageTest {
         }
     }
 
-    @Test fun sourceResultMutationAfterPreviewCannotChangeConfirmedContent() = isolated {
+    @Test fun sourceResultMutationAfterPreviewCannotChangeConfirmedContent() = withLibraryDatabase {
         val before = UserLibrary.createImportedPlaylist("target", remote("a"))
         val loaded = remote("b")
         val preview = previewPlaylistSync(before, loaded)
@@ -620,17 +620,17 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("wy_b"), saved.songs.map { it.uid })
     }
 
-    @Test fun inPlaceMetadataEditAfterPreviewIsAConflict() = isolated { file ->
+    @Test fun inPlaceMetadataEditAfterPreviewIsAConflict() = withLibraryDatabase { file ->
         val before = UserLibrary.createImportedPlaylist("target", remote("a"))
         val preview = previewPlaylistSync(before, remote("b"))
         before.songs.single().raw.put("name", "并发元数据修改")
-        val bytes = file.readBytes()
+        val bytes = physicalLibraryFile(file).readBytes()
         assertThrows(IllegalStateException::class.java) { kotlinx.coroutines.runBlocking { UserLibrary.commitPlaylistSync(preview) } }
-        assertArrayEquals(bytes, file.readBytes())
+        assertArrayEquals(bytes, physicalLibraryFile(file).readBytes())
         assertEquals("并发元数据修改", UserLibrary.playlists.value.single().songs.single().name)
     }
 
-    @Test fun exportCountsRemoteBaselineEntriesInTheSameBackupLimitAsRestore() = isolated<Unit> {
+    @Test fun exportCountsRemoteBaselineEntriesInTheSameBackupLimitAsRestore() = withLibraryDatabase<Unit> {
         val many = (1..9_000).map { song(it.toString()) }
         UserLibrary.playlists.value = (1..3).map { index ->
             UserLibrary.UserPlaylist("large-$index", "large", many, link, many.mapTo(linkedSetOf()) { it.uid })
@@ -647,7 +647,7 @@ class PlaylistSyncStorageTest {
         return encodeBackupArchive(BackupOrigin("Fixture", "0.2.8"), 1_000L, files)
     }
 
-    @Test fun cancellationAtPublicationDoesNotMisreportSuccessfulCommitAsCancelled() = isolated { file ->
+    @Test fun cancellationAtPublicationDoesNotMisreportSuccessfulCommitAsCancelled() = withLibraryDatabase { file ->
         kotlinx.coroutines.runBlocking {
             val before = UserLibrary.createImportedPlaylist("target", remote("a"))
             val preview = previewPlaylistSync(before, remote("b"))
@@ -668,48 +668,45 @@ class PlaylistSyncStorageTest {
             task.join(); observer.cancel()
             assertTrue(reportedSuccess)
             assertFalse(reportedCancellation)
-            assertEquals("wy_b", playlistFromJson(JSONObject(file.readText()).getJSONArray("playlists").getJSONObject(0)).songs.single().uid)
+            assertEquals("wy_b", playlistFromJson(readLibraryFixture(file).getJSONArray("playlists").getJSONObject(0)).songs.single().uid)
         }
     }
 
-    @Test fun failedRenameKeepsPublishedPlaylistAndDiskUnchanged() = isolated { file ->
+    @Test fun failedRenameKeepsPublishedPlaylistAndDiskUnchanged() = withLibraryDatabase { file ->
         val playlist = UserLibrary.createPlaylist("原名称", listOf(song("a")))
-        val primary = file.readBytes()
-        val backup = File(file.parentFile, "${file.name}.bak").readBytes()
-        val blocker = File(file.parentFile, "${file.name}.tmp").apply { check(mkdir()) }
-        try {
-            assertThrows(java.io.IOException::class.java) { UserLibrary.renamePlaylist(playlist.id, "未保存的名称") }
+        val primary = readLibraryFixture(file).toString()
+        val backup = readLibraryFixture(libraryBackup(file)).toString()
+        withFailedLibraryWrite(file) {
+            assertLibraryWriteFailed { UserLibrary.renamePlaylist(playlist.id, "未保存的名称") }
             assertSame(playlist, UserLibrary.playlists.value.single())
-            assertArrayEquals(primary, file.readBytes())
-            assertArrayEquals(backup, File(file.parentFile, "${file.name}.bak").readBytes())
-        } finally { blocker.delete() }
+            assertEquals(primary, readLibraryFixture(file).toString())
+            assertEquals(backup, readLibraryFixture(libraryBackup(file)).toString())
+        }
     }
 
-    @Test fun failedFavoriteWriteKeepsPublishedSongsAndDerivedIdsUnchanged() = isolated { file ->
+    @Test fun failedFavoriteWriteKeepsPublishedSongsAndDerivedIdsUnchanged() = withLibraryDatabase { file ->
         UserLibrary.setFavorites(listOf(song("a")), true)
         val before = UserLibrary.exportSnapshot()
-        val primary = file.readBytes()
-        val blocker = File(file.parentFile, "${file.name}.tmp").apply { check(mkdir()) }
-        try {
-            assertThrows(java.io.IOException::class.java) { UserLibrary.setFavorites(listOf(song("b")), true) }
+        val primary = readLibraryFixture(file).toString()
+        withFailedLibraryWrite(file) {
+            assertLibraryWriteFailed { UserLibrary.setFavorites(listOf(song("b")), true) }
             assertEquals(before, UserLibrary.exportSnapshot())
             assertEquals(setOf("wy_a"), UserLibrary.favoriteUids.value)
-            assertArrayEquals(primary, file.readBytes())
-        } finally { blocker.delete() }
+            assertEquals(primary, readLibraryFixture(file).toString())
+        }
     }
 
-    @Test fun failedOrdinaryMutationsNeverEmitTransientStateAndCanRetry() = isolated { file ->
+    @Test fun failedOrdinaryMutationsNeverEmitTransientStateAndCanRetry() = withLibraryDatabase { file ->
         kotlinx.coroutines.runBlocking {
             val playlist = UserLibrary.createPlaylist("列表", listOf(song("a")))
             UserLibrary.markPlayed(song("a"))
             UserLibrary.addSearchKeyword("旧搜索")
             val before = UserLibrary.exportSnapshot()
-            val bytes = file.readBytes()
+            val stored = readLibraryFixture(file).toString()
             val emissions = mutableListOf<List<UserLibrary.UserPlaylist>>()
             val observer = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
                 UserLibrary.playlists.collect { emissions += it }
             }
-            val blocker = File(file.parentFile, "${file.name}.tmp").apply { check(mkdir()) }
             try {
                 val writes: List<() -> Unit> = listOf(
                     { UserLibrary.deletePlaylist(playlist.id) },
@@ -720,14 +717,15 @@ class PlaylistSyncStorageTest {
                     { UserLibrary.addSearchKeyword("未保存搜索") },
                     { UserLibrary.clearSearchHistory() },
                 )
-                writes.forEach { write ->
-                    blocker.mkdirs() // 原子写入的 finally 会清理本次临时路径。
-                    assertThrows(java.io.IOException::class.java) { write() }
-                    assertEquals(before, UserLibrary.exportSnapshot())
-                    assertArrayEquals(bytes, file.readBytes())
+                withFailedLibraryWrite(file) {
+                    writes.forEach { write ->
+                        assertLibraryWriteFailed(write)
+                        assertEquals(before, UserLibrary.exportSnapshot())
+                        assertEquals(stored, readLibraryFixture(file).toString())
+                    }
                 }
                 assertEquals(1, emissions.size)
-            } finally { blocker.delete(); observer.cancel() }
+            } finally { observer.cancel() }
             UserLibrary.addToPlaylist(playlist.id, listOf(song("b")))
             UserLibrary.addToPlaylist(playlist.id, listOf(song("b")))
             val committed = UserLibrary.exportSnapshot()
@@ -737,65 +735,66 @@ class PlaylistSyncStorageTest {
         }
     }
 
-    @Test fun batchPlaylistAddDeduplicatesPersistsOnceAndSkipsNoOpWrites() = isolated { file ->
+    @Test fun batchPlaylistAddDeduplicatesPersistsOnceAndSkipsNoOpWrites() = withLibraryDatabase { file ->
         val playlist = UserLibrary.createPlaylist("批量歌单", listOf(song("a")))
-        val before = file.readBytes()
+        val before = readLibraryFixture(file).toString()
 
         assertEquals(2, checkNotNull(UserLibrary.addToPlaylist(playlist.id, listOf(song("b"), song("c"), song("b"), song("a")))))
         assertEquals(listOf("wy_a", "wy_b", "wy_c"), UserLibrary.playlists.value.single().songs.map { it.uid })
-        assertArrayEquals("A batch must create one backup from the pre-batch state", before,
-            File(file.parentFile, "${file.name}.bak").readBytes())
+        assertEquals(
+            "A batch must create one backup from the pre-batch state",
+            before,
+            readLibraryFixture(libraryBackup(file)).toString(),
+        )
 
-        val committed = file.readBytes()
+        val committed = readLibraryFixture(file).toString()
         val snapshot = UserLibrary.exportSnapshot()
-        val blocker = File(file.parentFile, "${file.name}.tmp").apply { check(mkdir()) }
-        try {
+        withFailedLibraryWrite(file) {
             assertEquals(0, checkNotNull(UserLibrary.addToPlaylist(playlist.id, listOf(song("c"), song("b"), song("b")))))
             assertNull(UserLibrary.addToPlaylist("deleted", listOf(song("d"))))
             assertEquals(snapshot, UserLibrary.exportSnapshot())
-            assertArrayEquals(committed, file.readBytes())
-        } finally { blocker.delete() }
+            assertEquals(committed, readLibraryFixture(file).toString())
+        }
     }
 
-    @Test fun failedBatchPlaylistAddKeepsDiskAndPublishedStateUnchangedAndCanRetry() = isolated { file ->
+    @Test fun failedBatchPlaylistAddKeepsDiskAndPublishedStateUnchangedAndCanRetry() = withLibraryDatabase { file ->
         val playlist = UserLibrary.createPlaylist("批量歌单", listOf(song("a")))
         val published = UserLibrary.playlists.value.single()
         val snapshot = UserLibrary.exportSnapshot()
-        val primary = file.readBytes()
-        val backupFile = File(file.parentFile, "${file.name}.bak")
-        val backup = backupFile.readBytes()
-        val blocker = File(file.parentFile, "${file.name}.tmp").apply { check(mkdir()) }
-        try {
-            assertThrows(java.io.IOException::class.java) {
+        val primary = readLibraryFixture(file).toString()
+        val backupFile = libraryBackup(file)
+        val backup = readLibraryFixture(backupFile).toString()
+        withFailedLibraryWrite(file) {
+            assertLibraryWriteFailed {
                 UserLibrary.addToPlaylist(playlist.id, listOf(song("b"), song("c")))
             }
             assertSame(published, UserLibrary.playlists.value.single())
             assertEquals(snapshot, UserLibrary.exportSnapshot())
-            assertArrayEquals(primary, file.readBytes())
-            assertArrayEquals(backup, backupFile.readBytes())
-        } finally { blocker.delete() }
+            assertEquals(primary, readLibraryFixture(file).toString())
+            assertEquals(backup, readLibraryFixture(backupFile).toString())
+        }
 
         assertEquals(2, checkNotNull(UserLibrary.addToPlaylist(playlist.id, listOf(song("b"), song("c")))))
         assertEquals(listOf("wy_a", "wy_b", "wy_c"), UserLibrary.playlists.value.single().songs.map { it.uid })
     }
 
-    @Test fun thousandSongBatchPreservesOrderDeduplicatesAndPersistsOnce() = isolated { file ->
+    @Test fun thousandSongBatchPreservesOrderDeduplicatesAndPersistsOnce() = withLibraryDatabase { file ->
         val playlist = UserLibrary.createPlaylist("千首批量", listOf(song("existing")))
-        val before = file.readBytes()
+        val before = readLibraryFixture(file).toString()
         val batch = (0 until 500).flatMap { listOf(song("bulk_$it"), song("bulk_$it")) }
         val expected = listOf("wy_existing") + (0 until 500).map { "wy_bulk_$it" }
 
         assertEquals(500, checkNotNull(UserLibrary.addToPlaylist(playlist.id, batch)))
         assertEquals(expected, UserLibrary.playlists.value.single().songs.map { it.uid })
-        val savedSongs = JSONObject(file.readText()).getJSONArray("playlists")
+        val savedSongs = readLibraryFixture(file).getJSONArray("playlists")
             .getJSONObject(0).getJSONArray("songs")
         assertEquals(expected, (0 until savedSongs.length()).map {
             requireNotNull(OnlineSong.from(savedSongs.getJSONObject(it))).uid
         })
-        assertArrayEquals(before, File(file.parentFile, "${file.name}.bak").readBytes())
+        assertEquals(before, readLibraryFixture(libraryBackup(file)).toString())
     }
 
-    @Test fun loadingAndRestoringLibraryDeduplicatesCollectionsByTheirListKeys() = isolated { file ->
+    @Test fun loadingAndRestoringLibraryDeduplicatesCollectionsByTheirListKeys() = withLibraryDatabase { file ->
         fun favoritePlaylist(source: String, name: String) =
             JSONObject().put("id", "123").put("source", source).put("name", name)
 
@@ -826,7 +825,9 @@ class PlaylistSyncStorageTest {
             assertEquals(listOf("wy_first", "wy_second"), UserLibrary.playlists.value.map { it.songs.single().uid })
         }
 
-        file.writeText(library.toString())
+        check(file.delete())
+        check(!libraryBackup(file).exists() || libraryBackup(file).delete())
+        File(file.parentFile, "user-library.json").writeText(library.toString())
         UserLibrary.reloadAfterRestore()
         assertCollections()
 
@@ -841,7 +842,7 @@ class PlaylistSyncStorageTest {
         assertEquals(listOf("local search"), UserLibrary.searchHistory.value)
     }
 
-    @Test fun partialRestoreOnlyOverwritesCategoriesPresentInTheBackup() = isolated {
+    @Test fun partialRestoreOnlyOverwritesCategoriesPresentInTheBackup() = withLibraryDatabase {
         UserLibrary.replaceFromBackup(JSONObject()
             .put("favorites", JSONArray().put(song("local-fav").raw))
             .put("playlists", JSONArray().put(JSONObject().put("id", "local").put("name", "本地歌单")
@@ -862,7 +863,7 @@ class PlaylistSyncStorageTest {
         assertEquals(99L, UserLibrary.exportSnapshot().let { JSONObject(it).optLong("historyClearedAt") })
     }
 
-    @Test fun restoringRecentsWithoutClearTimestampOverridesRatherThanInherits() = isolated {
+    @Test fun restoringRecentsWithoutClearTimestampOverridesRatherThanInherits() = withLibraryDatabase {
         UserLibrary.replaceFromBackup(JSONObject()
             .put("recents", JSONArray().put(song("local-recent").raw.put("playedAt", 10L)))
             .put("historyClearedAt", 99L).toString())
@@ -871,17 +872,5 @@ class PlaylistSyncStorageTest {
 
         assertTrue(UserLibrary.recents.value.isEmpty())
         assertEquals(0L, UserLibrary.exportSnapshot().let { JSONObject(it).optLong("historyClearedAt") })
-    }
-
-    private fun <T> isolated(block: (File) -> T): T {
-        val field = UserLibrary::class.java.getDeclaredField("file").apply { isAccessible = true }
-        val previous = field.get(UserLibrary)
-        val snapshot = UserLibrary.exportSnapshot()
-        val dir = Files.createTempDirectory("melora-playlist-sync").toFile()
-        val file = File(dir, "user-library.json")
-        field.set(UserLibrary, file)
-        return try { UserLibrary.replaceFromBackup("{}"); block(file) } finally {
-            try { UserLibrary.replaceFromBackup(snapshot) } finally { field.set(UserLibrary, previous); dir.deleteRecursively() }
-        }
     }
 }

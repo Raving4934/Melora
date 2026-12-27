@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -22,22 +23,17 @@ import org.junit.runner.RunWith
 class UserLibraryRecentProgramInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val progressPrefs get() = context.getSharedPreferences("melora-progress", Context.MODE_PRIVATE)
-    private val fileField = UserLibrary::class.java.getDeclaredField("file").apply { isAccessible = true }
-    private var previousFile: Any? = null
-    private var librarySnapshot: String? = null
-    private var isolatedDir: File? = null
+    private lateinit var libraryFile: File
+    private var libraryBinding: AutoCloseable? = null
     private var progressKeys: Set<String>? = null
 
     @Before
     fun setUp() {
         progressKeys = progressPrefs.all.keys.toSet()
-        UserLibrary.init(context)
-        librarySnapshot = UserLibrary.exportSnapshot()
-        previousFile = fileField.get(UserLibrary)
-        val directory = Files.createTempDirectory("melora-recent-program").toFile()
-        isolatedDir = directory
-        fileField.set(UserLibrary, File(directory, "user-library.json"))
-        UserLibrary.replaceFromBackup("{}")
+        runBlocking { UserLibrary.enqueueWrite {}.await() }
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "melora-recent-program").toFile()
+        libraryFile = directory.resolve(LibraryDatabase.NAME)
+        libraryBinding = bindLibraryDatabase(libraryFile)
     }
 
     @After
@@ -50,10 +46,10 @@ class UserLibraryRecentProgramInstrumentedTest {
             }
         } finally {
             try {
-                librarySnapshot?.let(UserLibrary::replaceFromBackup)
+                runBlocking { UserLibrary.enqueueWrite {}.await() }
+                libraryBinding?.close()
             } finally {
-                previousFile?.let { fileField.set(UserLibrary, it) }
-                isolatedDir?.deleteRecursively()
+                if (::libraryFile.isInitialized) libraryFile.parentFile?.deleteRecursively()
             }
         }
     }
@@ -153,14 +149,13 @@ class UserLibraryRecentProgramInstrumentedTest {
     fun sourceQualifiedRecentContainersSurviveDiskSaveAndReload() {
         UserLibrary.markContainerPlayed(boardContainer("16", "kw", "酷我热歌榜"))
         UserLibrary.markContainerPlayed(boardContainer("16", "tx", "韩国榜"))
-        val file = fileField.get(UserLibrary) as File
-        val persisted = file.readText()
-        val savedRows = JSONObject(persisted).getJSONArray("recentContainers")
+        val persisted = listOf(libraryFile, libraryBackup(libraryFile)).associateWith { it.readBytes() }
+        val savedRows = readLibraryFixture(libraryFile).getJSONArray("recentContainers")
         assertEquals(2, savedRows.length())
         assertFalse(savedRows.getJSONObject(0).has("key"))
 
         UserLibrary.clearRecents()
-        file.writeText(persisted)
+        persisted.forEach { (file, bytes) -> file.writeBytes(bytes) }
         UserLibrary.reloadAfterRestore()
 
         assertEquals(setOf("kw", "tx"), UserLibrary.recentContainers.value.map { it.source }.toSet())

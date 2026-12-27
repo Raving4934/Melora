@@ -1,5 +1,6 @@
 package com.leyu.melora.playback
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import kotlinx.coroutines.runBlocking
@@ -10,13 +11,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
+import org.junit.runner.RunWith
 
+@RunWith(AndroidJUnit4::class)
 class FavoriteArtistsTest {
     @Test
-    fun localIndexChangesRefreshFavoriteMetadataAndRemoveFavoriteUid() = withIsolatedLibrary {
-        LocalMediaStore.clear()
+    fun localIndexChangesRefreshFavoriteMetadataAndRemoveFavoriteUid() = withLibraryDatabase {
+        val previousSongs = LocalMediaStore.songs.value
+        val indexContext = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+        val previousContext = indexContext.get(LocalMediaStore)
         val local = LocalSong(
             id = "ms_local-refresh",
             uri = "content://media/external/audio/media/42",
@@ -33,6 +36,7 @@ class FavoriteArtistsTest {
             folder = "Music",
         )
         try {
+            indexContext.set(LocalMediaStore, null)
             LocalMediaStore.replaceAll(listOf(local))
             UserLibrary.toggleFavorite(local.toOnlineSong())
 
@@ -45,12 +49,16 @@ class FavoriteArtistsTest {
             assertTrue(UserLibrary.favorites.value.isEmpty())
             assertTrue(UserLibrary.favoriteUids.value.isEmpty())
         } finally {
-            LocalMediaStore.clear()
+            try {
+                LocalMediaStore.replaceAll(previousSongs)
+            } finally {
+                indexContext.set(LocalMediaStore, previousContext)
+            }
         }
     }
 
     @Test
-    fun toggleIsKeyedByArtistAndDoesNotLeaveDuplicates() = withIsolatedLibrary {
+    fun toggleIsKeyedByArtistAndDoesNotLeaveDuplicates() = withLibraryDatabase {
         val artist = UserLibrary.FavoriteArtist("歌手", "kw", "cover")
 
         UserLibrary.toggleFavoriteArtist(artist)
@@ -66,7 +74,7 @@ class FavoriteArtistsTest {
     }
 
     @Test
-    fun sameArtistNameOnDifferentPlatformsRemainsIndependent() = withIsolatedLibrary {
+    fun sameArtistNameOnDifferentPlatformsRemainsIndependent() = withLibraryDatabase {
         val kuwo = UserLibrary.FavoriteArtist("同名歌手", "kw", "kw-cover")
         val qq = UserLibrary.FavoriteArtist("同名歌手", "qq", "qq-cover")
 
@@ -79,7 +87,7 @@ class FavoriteArtistsTest {
     }
 
     @Test
-    fun snapshotAndBackupRoundTripPreservesArtistsAndNullImage() = withIsolatedLibrary { file ->
+    fun snapshotAndBackupRoundTripPreservesArtistsAndNullImage() = withLibraryDatabase { file ->
         val artists = listOf(
             UserLibrary.FavoriteArtist("无封面", "kw", null),
             UserLibrary.FavoriteArtist("有封面", "qq", "https://img.example/artist.jpg"),
@@ -96,18 +104,18 @@ class FavoriteArtistsTest {
 
         UserLibrary.replaceFromBackup(snapshot)
         assertEquals(artists.asReversed(), UserLibrary.favoriteArtists.value)
-        assertEquals(2, JSONObject(file.readText()).getJSONArray("favoriteArtists").length())
+        assertEquals(2, readLibraryFixture(file).getJSONArray("favoriteArtists").length())
     }
 
     @Test
-    fun albumDirectorySurvivesHistoryBackupAndSyncWithoutChangingLegacyKeys() = withIsolatedLibrary { file ->
+    fun albumDirectorySurvivesHistoryBackupAndSyncWithoutChangingLegacyKeys() = withLibraryDatabase { file ->
         val album = UserLibrary.FavoriteAlbum("范特西", "周杰伦", "tx", null, "000I5jJB3blWeN")
         val played = UserLibrary.PlayContainer(
             "album", "album_tx_范特西", album.name, null, album.source, "album.${album.key}", album.artist, album.albumId,
         )
         UserLibrary.toggleFavoriteAlbum(album)
         UserLibrary.markContainerPlayed(played)
-        val snapshot = file.readText()
+        val snapshot = readLibraryFixture(file).toString()
         UserLibrary.replaceFromBackup("{}")
         UserLibrary.replaceFromBackup(snapshot)
         assertEquals(album, UserLibrary.favoriteAlbums.value.single())
@@ -120,7 +128,7 @@ class FavoriteArtistsTest {
     }
 
     @Test
-    fun missingArtistFieldKeepsLegacyAlbumsPlaylistsAndHistory() = withIsolatedLibrary {
+    fun missingArtistFieldKeepsLegacyAlbumsPlaylistsAndHistory() = withLibraryDatabase {
         val legacy = JSONObject()
             .put("favoriteAlbums", JSONArray().put(
                 JSONObject()
@@ -149,7 +157,7 @@ class FavoriteArtistsTest {
     }
 
     @Test
-    fun blankArtistNamesAreIgnoredLikeAlbumNames() = withIsolatedLibrary {
+    fun blankArtistNamesAreIgnoredLikeAlbumNames() = withLibraryDatabase {
         val root = JSONObject().put(
             "favoriteArtists",
             JSONArray()
@@ -165,28 +173,9 @@ class FavoriteArtistsTest {
     }
 
     @Test
-    fun duplicateArtistsInBackupCannotCreateDuplicateUiKeys() = withIsolatedLibrary {
+    fun duplicateArtistsInBackupCannotCreateDuplicateUiKeys() = withLibraryDatabase {
         val artist = JSONObject().put("name", "歌手").put("source", "kw")
         UserLibrary.replaceFromBackup(JSONObject().put("favoriteArtists", JSONArray().put(artist).put(artist)).toString())
         assertEquals(1, UserLibrary.favoriteArtists.value.size)
-    }
-
-    private fun <T> withIsolatedLibrary(block: (File) -> T): T {
-        val fileField = UserLibrary::class.java.getDeclaredField("file").apply { isAccessible = true }
-        val previousFile = fileField.get(UserLibrary) as? File
-        val previousSnapshot = UserLibrary.exportSnapshot()
-        val directory = Files.createTempDirectory("melora-favorite-artists").toFile()
-        val isolatedFile = directory.resolve("user-library.json")
-        fileField.set(UserLibrary, isolatedFile)
-        return try {
-            UserLibrary.replaceFromBackup(JSONObject().toString())
-            block(isolatedFile)
-        } finally {
-            try { UserLibrary.replaceFromBackup(previousSnapshot) }
-            finally {
-                fileField.set(UserLibrary, previousFile)
-                directory.deleteRecursively()
-            }
-        }
     }
 }

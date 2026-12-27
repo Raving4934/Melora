@@ -23,6 +23,7 @@ import com.leyu.melora.playback.BackupManager
 import com.leyu.melora.playback.BackupRestoreTransaction
 import com.leyu.melora.playback.BackupStateLock
 import com.leyu.melora.playback.DeletedLocalFiles
+import com.leyu.melora.playback.LibraryDatabase
 import com.leyu.melora.playback.LocalPlaybackFile
 import com.leyu.melora.playback.LyricRepository
 import com.leyu.melora.playback.LyricSourceMode
@@ -30,6 +31,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.bindLibraryDatabase
 import com.leyu.melora.releaseAudioCacheFixture
 import com.leyu.melora.ui.local.LocalDeletionAttempt
 import com.leyu.melora.ui.local.LocalDeletionOperations
@@ -66,12 +68,14 @@ class LocalMediaScannerInstrumentedTest {
     private val savedFlows = mutableListOf<Pair<MutableStateFlow<Any?>, Any?>>()
     private val provider get() = context.provider
     private var previousController: Any? = null
+    private var libraryBinding: AutoCloseable? = null
 
     @Before
     fun isolateFixture() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         // IsolatedTestRunner 使用空 Application；存储绑定完全由本夹具负责。
         context = ScanContext(base)
+        runBlocking { UserLibrary.enqueueWrite {}.await() }
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val controller = field(PlaybackController, "controller")
             previousController = controller.get(PlaybackController)
@@ -79,7 +83,7 @@ class LocalMediaScannerInstrumentedTest {
         }
         LocalMediaStore.withIndexLock { _ ->
             synchronized(BackupStateLock.monitor) {
-                for (owner in listOf(LocalMediaStore, UserLibrary, MeloraSettings)) {
+                for (owner in listOf(LocalMediaStore, MeloraSettings)) {
                     owner.javaClass.declaredFields.filter {
                         MutableStateFlow::class.java.isAssignableFrom(it.type)
                     }.forEach { declared ->
@@ -89,11 +93,10 @@ class LocalMediaScannerInstrumentedTest {
                         savedFlows += flow to flow.value
                     }
                 }
-                saveField(UserLibrary, "file").set(UserLibrary, File(context.filesDir, "user-library.json"))
+                libraryBinding = bindLibraryDatabase(context.filesDir.resolve(LibraryDatabase.NAME))
                 for (name in listOf("appContext", "index", "durableBeforeEnrichment")) {
                     saveField(LocalMediaStore, name)
                 }
-                UserLibrary.replaceFromBackup("{}")
                 LocalMediaStore.init(context)
                 MeloraSettings.localUseMediaStore.value = false
                 MeloraSettings.localExcludeShort.value = false
@@ -107,11 +110,13 @@ class LocalMediaScannerInstrumentedTest {
     fun restoreFixture() {
         runBlocking {
             (field(PlaybackController, "localQueueCheck").get(PlaybackController) as? Job)?.cancelAndJoin()
+            UserLibrary.enqueueWrite {}.await()
         }
         LocalMediaStore.withIndexLock { _ ->
             synchronized(BackupStateLock.monitor) {
                 savedFields.forEach { (owner, field, value) -> field.set(owner, value) }
                 savedFlows.forEach { (flow, value) -> flow.value = value }
+                libraryBinding?.close()
             }
         }
         InstrumentationRegistry.getInstrumentation().runOnMainSync {

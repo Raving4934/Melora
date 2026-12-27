@@ -1,0 +1,358 @@
+package com.leyu.melora.playback
+
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import com.leyu.melora.playback.UserLibrary.RECOVERY_ID
+import com.leyu.melora.playback.UserLibrary.Snapshot
+import java.io.File
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+/** 仅在用户库锁内打开。事务结束关库，跨设置恢复日志可以直接保存两个已提交的文件。 */
+internal object LibraryDatabase {
+    const val NAME = "user-library.db"
+    private const val OTHER = "$NAME.bak"
+    fun other(file: File) = File(file.parentFile, if (file.name == NAME) OTHER else NAME)
+
+    private const val LEGACY = "user-library.json"
+    private val legacyFiles = listOf(LEGACY, "$LEGACY.bak", "$LEGACY.tmp")
+    val files = listOf(NAME, OTHER, "$NAME-journal", "$OTHER-journal") + legacyFiles
+
+    private fun open(file: File, create: Boolean = false): SQLiteDatabase {
+        val flags = if (create) SQLiteDatabase.CREATE_IF_NECESSARY else SQLiteDatabase.OPEN_READWRITE
+        // 平台默认的损坏处理会删除数据库及关联备份。由 load 核实健康副本后再处理。
+        return SQLiteDatabase.openDatabase(file.path, null, flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS) {}
+    }
+
+    private inline fun SQLiteDatabase.transaction(write: () -> Unit) {
+        beginTransaction()
+        try {
+            write()
+            setTransactionSuccessful()
+        } finally {
+            endTransaction()
+        }
+    }
+
+    private fun SQLiteDatabase.configure() {
+        rawQuery("PRAGMA main.journal_mode=DELETE", null).use {
+            check(it.moveToFirst() && it.getString(0).equals("delete", ignoreCase = true))
+        }
+        execSQL("PRAGMA main.synchronous=FULL")
+    }
+
+    private fun SQLiteDatabase.createSchema() {
+        execSQL("CREATE TABLE main.meta(id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, cleared INTEGER, recovery TEXT)")
+        execSQL("CREATE TABLE main.items(id INTEGER PRIMARY KEY, section TEXT NOT NULL, pos INTEGER NOT NULL, data BLOB NOT NULL)")
+        execSQL("CREATE INDEX main.items_order ON items(section,pos)")
+        execSQL("PRAGMA main.user_version=1")
+    }
+
+    private fun SQLiteDatabase.requireSchema() {
+        val version = rawQuery("PRAGMA main.user_version", null).use { it.moveToFirst(); it.getInt(0) }
+        check(version <= 1) { "请使用新版应用读取用户库" }
+        val tables = rawQuery(
+            "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name IN ('meta','items')", null,
+        ).use { it.moveToFirst(); it.getInt(0) }
+        if (version != 1 || tables != 2) throw SQLiteDatabaseCorruptException("用户库结构损坏")
+    }
+
+    /** 两个槽轮换，始终只写上一版。刚启动时没有可信的旧槽快照，先从已验证的当前库复制基线。 */
+    fun save(file: File, prior: Snapshot?, current: Snapshot?, next: Snapshot, recovery: String?): File {
+        val target = other(file)
+        if (!file.isFile) {
+            if (!target.exists()) create(target, current ?: UserLibrary.decode(JSONObject()), recovery)
+            create(file, next, recovery, (generation(target) ?: 0L) + 1)
+            return file
+        }
+        val version = checkNotNull(generation(file)) { "用户库未就绪" }
+        if (prior == null && current != null) {
+            create(target, next, recovery, version + 1, file, current)
+            return target
+        }
+        try {
+            if (!target.isFile) throw SQLiteDatabaseCorruptException("缺少上个版本")
+            open(target).use { db ->
+                db.disableWriteAheadLogging()
+                db.configure()
+                db.requireSchema()
+                db.transaction {
+                    val before = if (current != null && db.generation() == version - 1) prior else null
+                    db.store(before, next, recovery, version + 1)
+                }
+            }
+        } catch (failure: SQLiteDatabaseCorruptException) {
+            if (generation(target) != null) throw failure
+            quarantine(target)
+            create(target, next, recovery, version + 1)
+        }
+        return target
+    }
+
+    private fun SQLiteDatabase.store(old: Snapshot?, next: Snapshot, recovery: String?, version: Long) {
+        if (old == null) execSQL("DELETE FROM main.items")
+        rows("favorites", old?.favorites, next.favorites) { it.raw }
+        rows("recents", old?.recents, next.recents) { it.raw }
+        rows("favoritePlaylists", old?.favoritePlaylists, next.favoritePlaylists) { it.raw }
+        rows("favoriteAlbums", old?.favoriteAlbums, next.favoriteAlbums) { it.toJson() }
+        rows("favoriteArtists", old?.favoriteArtists, next.favoriteArtists) { it.toJson() }
+        rows("recentContainers", old?.recentContainers, next.recentContainers) { it.toJson() }
+        rows("searchHistory", old?.searchHistory, next.searchHistory) { it }
+        if (old?.playlists !== next.playlists) {
+            fun Snapshot.headers() = playlists.map { it.copy(songs = emptyList()) }
+            rows("playlists", old?.headers(), next.headers()) { it.toJson() }
+            val original = old?.playlists.orEmpty().associateByTo(hashMapOf()) { it.id }
+            for (list in next.playlists) {
+                rows("songs:" + list.id, original.remove(list.id)?.songs, list.songs) { it.raw }
+            }
+            for (id in original.keys) execSQL("DELETE FROM items WHERE section=?", arrayOf("songs:$id"))
+        }
+        execSQL("INSERT OR REPLACE INTO meta VALUES(1,?,?,?)", arrayOf<Any?>(version, next.historyClearedAt, recovery))
+    }
+
+    /** 保留有序子序列。置顶、移除、追加无需重写其余行；重排时仅替换受影响的后缀。 */
+    private fun <T> SQLiteDatabase.rows(section: String, before: List<T>?, after: List<T>, encode: (T) -> Any) {
+        if (before === after) return
+        val old = before.orEmpty()
+        // 两次提交之间可能既取消旧置顶，又加入一批新歌。找到第一个仍可复用的槽位。
+        val head = if (old.isEmpty() || after.isEmpty()) 0 else {
+            val first = after.indexOf(old.first())
+            if (first >= 0) first else after.indexOfFirst(old.toHashSet()::contains).coerceAtLeast(0)
+        }
+        var kept = head
+        var removed: MutableList<Int>? = null
+        for ((i, value) in old.withIndex()) {
+            if (kept < after.size && value == after[kept]) kept++
+            else {
+                if (removed == null) removed = ArrayList()
+                removed.add(i)
+            }
+        }
+        val args = arrayOf(section)
+        if (removed != null) {
+            if (removed.size == old.size) execSQL("DELETE FROM items WHERE section=?", args)
+            else {
+                val ids = rawQuery("SELECT id FROM items WHERE section=? ORDER BY pos", args).use { cursor ->
+                    removed.map { check(cursor.moveToPosition(it)); cursor.getLong(0) }
+                }
+                compileStatement("DELETE FROM items WHERE id=?").use { delete ->
+                    for (id in ids) { delete.bindLong(1, id); delete.execute() }
+                }
+            }
+        }
+        if (head == 0 && kept == after.size) return
+        compileStatement("INSERT INTO items(section,pos,data) VALUES(?,?,?)").use { insert ->
+            insert.bindString(1, section)
+            fun append(start: Int, end: Int, pos: Long) {
+                for (i in start until end) {
+                    insert.bindLong(2, pos + (i - start))
+                    insert.bindBlob(3, encode(after[i]).toString().toByteArray())
+                    insert.execute()
+                }
+            }
+            if (head > 0) {
+                val first = rawQuery("SELECT min(pos) FROM items WHERE section=?", args).use { it.moveToFirst(); it.getLong(0) }
+                append(0, head, first - head)
+            }
+            if (kept < after.size) {
+                val last = rawQuery("SELECT max(pos) FROM items WHERE section=?", args).use { it.moveToFirst(); it.getLong(0) }
+                append(kept, after.size, last + 1)
+            }
+        }
+    }
+
+    private const val WINDOW_CHUNK = 256 * 1024
+
+    // 大字段按字节拼合后再解码，避免多字节字符在窗口边界被拆开。
+    private fun SQLiteDatabase.largeItem(id: Long, length: Int): ByteArray {
+        val result = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            rawQuery("SELECT substr(data,?,$WINDOW_CHUNK) FROM items WHERE id=?", arrayOf((offset + 1).toString(), id.toString())).use {
+                check(it.moveToFirst())
+                val bytes = it.getBlob(0)
+                check(bytes.isNotEmpty())
+                bytes.copyInto(result, offset)
+                offset += bytes.size
+            }
+        }
+        return result
+    }
+
+    fun read(file: File): JSONObject = open(file).use { db ->
+        db.requireSchema()
+        val root = JSONObject()
+        db.rawQuery("SELECT cleared,recovery FROM meta WHERE id=1", null).use {
+            if (!it.moveToFirst()) throw SQLiteDatabaseCorruptException("缺少用户库快照")
+            if (it.getLong(0) > 0) root.put("historyClearedAt", it.getLong(0))
+            if (!it.isNull(1)) root.put(RECOVERY_ID, it.getString(1))
+        }
+        val collections = linkedMapOf<String, JSONArray>()
+        db.rawQuery(
+            "SELECT section,id,length(data),CASE WHEN length(data)<=$WINDOW_CHUNK THEN data END FROM items ORDER BY section,pos",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = cursor.getString(0)
+                val bytes = if (cursor.isNull(3)) db.largeItem(cursor.getLong(1), cursor.getInt(2)) else cursor.getBlob(3)
+                val text = String(bytes, Charsets.UTF_8)
+                val array = collections.getOrPut(key) { JSONArray() }
+                if (key == "searchHistory") array.put(text) else array.put(JSONObject(text))
+            }
+        }
+        val playlists = collections["playlists"]
+        repeat(playlists?.length() ?: 0) {
+            val list = requireNotNull(playlists).getJSONObject(it)
+            collections.remove("songs:" + list.getString("id"))?.let { songs -> list.put("songs", songs) }
+        }
+        for ((key, entries) in collections) root.put(key, entries)
+        if (!root.hasReadableLibraryCollections()) throw SQLiteDatabaseCorruptException("用户库条目损坏")
+        root
+    }
+
+    private fun create(
+        file: File, snapshot: Snapshot, recovery: String?, generation: Long = 0,
+        source: File? = null, previous: Snapshot? = null,
+    ) {
+        val temp = File(file.path + ".tmp")
+        if (temp.isFile) SQLiteDatabase.deleteDatabase(temp)
+        check(!temp.exists()) { "无法暂存用户库" }
+        try {
+            if (source != null) java.nio.file.Files.copy(source.toPath(), temp.toPath())
+            open(temp, create = true).use { db ->
+                db.disableWriteAheadLogging()
+                db.configure()
+                db.transaction {
+                    if (source == null) db.createSchema()
+                    db.store(previous, snapshot, recovery, generation)
+                }
+            }
+            replaceFile(temp, file, requireAtomicMove = true)
+        } finally {
+            if (temp.isFile) SQLiteDatabase.deleteDatabase(temp)
+        }
+    }
+
+    private fun SQLiteDatabase.generation(): Long? = rawQuery("SELECT generation FROM meta WHERE id=1", null)
+        .use { if (it.moveToFirst()) it.getLong(0) else null }
+
+    private fun generation(file: File): Long? = readable(file) {
+        open(file).use { db -> db.requireSchema(); db.generation() }
+    }
+
+    private inline fun <T> readable(file: File, block: () -> T): T? {
+        if (!file.isFile || file.length() == 0L) return null
+        return try {
+            block()
+        } catch (_: SQLiteDatabaseCorruptException) {
+            null
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
+    private fun readable(file: File) = readable(file) { read(file) }
+
+    /** 冷启动回滚发生在用户库绑定之前。损坏的暂存库不能替换活动文件。 */
+    fun verifyRollback(directory: File) {
+        val primary = File(directory, NAME)
+        val backup = other(primary)
+        if (primary.exists() || backup.exists()) {
+            check(readable(primary) != null || readable(backup) != null) { "恢复日志中的用户库损坏" }
+        }
+    }
+
+    private fun quarantine(file: File) {
+        val damaged = File(file.path + ".corrupt-" + UUID.randomUUID())
+        for (suffix in listOf("-journal", "")) {
+            val source = File(file.path + suffix)
+            if (source.isFile) replaceFile(source, File(damaged.path + suffix), requireAtomicMove = true)
+        }
+    }
+
+    private fun preserve(file: File) {
+        if (file.isFile) file.copyTo(File(file.path + ".corrupt-" + UUID.randomUUID()))
+    }
+
+    private fun legacy(file: File): JSONObject? {
+        if (!file.isFile) return null
+        return try { JSONObject(file.readText()) } catch (_: JSONException) { null }
+    }
+
+    /** 仅在两份旧库都不完整时修复可读条目，避免把相同坏字段带入两份新库。 */
+    private fun repairLegacy(root: JSONObject) {
+        fun JSONObject.each(key: String, repair: JSONObject.() -> Unit) {
+            val rows = optJSONArray(key) ?: return
+            repeat(rows.length()) { rows.optJSONObject(it)?.repair() }
+        }
+        fun JSONObject.song() {
+            put("source", optString("source"))
+            if (opt("songmid") !is Number) put("songmid", optString("songmid"))
+        }
+        root.each("favorites") { song() }
+        root.each("recents") {
+            song()
+            if (has("playedAt")) put("playedAt", optLong("playedAt").coerceIn(0, MAX_LIBRARY_TIMESTAMP))
+        }
+        root.each("favoritePlaylists") {
+            put("name", optString("name"))
+            if (opt("id") !is Number) put("id", optString("id"))
+        }
+        root.each("playlists") {
+            if (optString("id").isBlank()) put("id", UUID.randomUUID().toString())
+            if (optString("name").isBlank()) put("name", "未命名歌单")
+            each("songs") { song() }
+        }
+    }
+
+    data class Loaded(val file: File, val snapshot: Snapshot, val recovery: String?)
+
+    fun load(slot: File): Loaded {
+        val old = legacyFiles.map { File(slot.parentFile, it) }
+        val first = File(slot.parentFile, NAME)
+        val second = other(first)
+        val migrating = !first.exists() && (old[0].isFile || old[1].isFile)
+        val a = generation(first)
+        val b = if (migrating) null else generation(second)
+        // 仅剩一份时以它为回退点，并记录恢复标识，避免离线期间向远端传播误删。
+        val file = if (!migrating && a != null && (b == null || b > a)) second else first
+        val backup = other(file)
+        if (a != null && b != null) {
+            readable(file)?.let { current ->
+                old.forEach { it.delete() }
+                return Loaded(file, UserLibrary.decode(current), current.opt(RECOVERY_ID) as? String)
+            }
+        }
+        val primary = if (migrating) legacy(old[0]) else null
+        val previous = if (migrating) legacy(old[1]) else readable(backup)
+        val healthy = primary?.takeIf { it.hasReadableLibraryCollections() }
+        val fallback = previous?.takeIf { it.hasReadableLibraryCollections() }
+        val root = healthy ?: fallback ?: primary ?: previous ?: JSONObject()
+        val recovery = if (healthy == null) UUID.randomUUID().toString() else healthy.opt(RECOVERY_ID) as? String
+        if (migrating && healthy == null && fallback == null) repairLegacy(root)
+        val snapshot = UserLibrary.decode(root)
+        // 先发布备份，再原子发布主库。此间中断仍以尚未清理的旧文件为准。
+        try {
+            if (migrating) {
+                if (healthy == null) preserve(old[0])
+                if (fallback == null) preserve(old[1])
+                create(backup, fallback?.let(UserLibrary::decode) ?: snapshot, recovery)
+            } else {
+                quarantine(file)
+                if (fallback == null) {
+                    quarantine(backup)
+                    create(backup, snapshot, recovery)
+                }
+            }
+            create(file, snapshot, recovery, maxOf(a ?: 0, b ?: 0) + 1)
+        } catch (failure: Exception) {
+            // 满盘时仍能展示健康快照，未成功创建主库前不清除迁移来源。
+            if (fallback == null && primary == null) throw failure
+            return Loaded(file, snapshot, recovery)
+        }
+        old.forEach { it.delete() }
+        return Loaded(file, snapshot, recovery)
+    }
+}

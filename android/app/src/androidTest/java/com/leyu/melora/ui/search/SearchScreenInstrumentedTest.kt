@@ -37,10 +37,13 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.LibraryDatabase
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.SourceAlias
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.bindLibraryDatabase
+import com.leyu.melora.playback.readLibraryFixture
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -76,18 +79,17 @@ class SearchScreenInstrumentedTest {
     private val keyword = "search-fixture-${System.nanoTime()}"
     private val platform = PlatformSource.Kuwo.id
     private val previousPlatform = MeloraSettings.searchPlatform.value
-    private val previousHistory = UserLibrary.searchHistory.value
     private val previousCache = mutableMapOf<String, Any?>()
     private val restoration = StateRestorationTester(compose)
-    private val libraryFile = UserLibrary::class.java.getDeclaredField("file").apply { isAccessible = true }
-    private var previousLibraryFile: Any? = null
-    private lateinit var libraryDirectory: File
+    private lateinit var libraryFile: File
+    private var libraryBinding: AutoCloseable? = null
 
     @Before fun setUp() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        libraryDirectory = Files.createTempDirectory(context.cacheDir.toPath(), "search-library").toFile()
-        previousLibraryFile = libraryFile.get(UserLibrary)
-        libraryFile.set(UserLibrary, File(libraryDirectory, "user-library.json"))
+        runBlocking { UserLibrary.enqueueWrite {}.await() }
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "search-library").toFile()
+        libraryFile = directory.resolve(LibraryDatabase.NAME)
+        libraryBinding = bindLibraryDatabase(libraryFile)
         MeloraSettings.updateSearchPlatform(platform)
         seedIdlePanels(platform)
     }
@@ -98,9 +100,12 @@ class SearchScreenInstrumentedTest {
             if (value == null) OnlineCache.clear(key) else OnlineCache.put(key, value)
         }
         MeloraSettings.updateSearchPlatform(previousPlatform)
-        UserLibrary.searchHistory.value = previousHistory
-        libraryFile.set(UserLibrary, previousLibraryFile)
-        libraryDirectory.deleteRecursively()
+        try {
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            libraryBinding?.close()
+        } finally {
+            if (::libraryFile.isInitialized) libraryFile.parentFile?.deleteRecursively()
+        }
     }
 
     @Test fun sameKeywordUsesTheActiveCategoryAndPlaylistPlatformForSuggestions() {
@@ -197,6 +202,7 @@ class SearchScreenInstrumentedTest {
         field.assertTextContains(name)
         compose.waitUntil(5_000) { UserLibrary.searchHistory.value.firstOrNull() == name }
         compose.runOnIdle { assertEquals(name, UserLibrary.searchHistory.value.firstOrNull()) }
+        assertEquals(name, readLibraryFixture(libraryFile).getJSONArray("searchHistory").getString(0))
     }
 
     @Test fun emptyPlaylistSuggestionsStillAllowKeyboardSearch() {
@@ -582,7 +588,7 @@ class SearchScreenInstrumentedTest {
     }
 
     private fun seedIdlePanels(source: String) {
-        val intent = searchIntentKey(previousHistory)
+        val intent = searchIntentKey(UserLibrary.searchHistory.value)
         putFixture(searchHotKey(SearchCategory.Song, source), listOf(keyword))
         putFixture(searchHotKey(SearchCategory.Audiobook, PlatformSource.Kuwo.id), emptyList<String>())
         putFixture(searchHotPlaylistKey(source), emptyList<OnlinePlaylist>())

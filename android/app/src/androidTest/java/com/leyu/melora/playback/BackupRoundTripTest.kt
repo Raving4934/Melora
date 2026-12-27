@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import okio.ByteString.Companion.encodeUtf8
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -54,10 +55,9 @@ class BackupRoundTripTest {
         private val transactionPreferences = listOf(MeloraSettings.PREFS, LxScriptStore.PREFS, BookListeningProgress.PREFS)
         private val fixturePreferences = transactionPreferences + listOf(PlaylistAutoUpdate.PREFS, "melora-backup-schedule")
         private const val PROGRESS_FIXTURE_UID = "kw_backup_fixture"
-        private val libraryFile = UserLibrary.javaClass.getDeclaredField("file").apply { isAccessible = true }
+        private lateinit var libraryBinding: AutoCloseable
         private val settingsPrefs = MeloraSettings.javaClass.getDeclaredField("prefs").apply { isAccessible = true }
         private val settingsInitialized = MeloraSettings.javaClass.getDeclaredField("initialized").apply { isAccessible = true }
-        private var previousFile: Any? = null
         private var previousPrefs: Any? = null
         private var previousInitialized = false
         private val previousFlows = mutableListOf<Pair<MutableStateFlow<Any?>, Any?>>()
@@ -66,39 +66,39 @@ class BackupRoundTripTest {
         @BeforeClass @JvmStatic fun isolateFixture() {
             runBlocking { UserLibrary.enqueueWrite { }.await() }
             synchronized(BackupStateLock.monitor) {
-                previousFile = libraryFile.get(UserLibrary)
+                libraryBinding = bindLibraryDatabase(null)
                 previousPrefs = settingsPrefs.get(MeloraSettings)
                 previousInitialized = settingsInitialized.getBoolean(MeloraSettings)
-                for (owner in listOf(UserLibrary, MeloraSettings)) {
-                    for (field in owner.javaClass.declaredFields) {
-                        if (!MutableStateFlow::class.java.isAssignableFrom(field.type)) continue
-                        field.isAccessible = true
-                        @Suppress("UNCHECKED_CAST")
-                        val flow = field.get(owner) as MutableStateFlow<Any?>
-                        previousFlows += flow to flow.value
-                    }
+                for (field in MeloraSettings.javaClass.declaredFields) {
+                    if (!MutableStateFlow::class.java.isAssignableFrom(field.type)) continue
+                    field.isAccessible = true
+                    @Suppress("UNCHECKED_CAST")
+                    val flow = field.get(MeloraSettings) as MutableStateFlow<Any?>
+                    previousFlows += flow to flow.value
                 }
-                libraryFile.set(UserLibrary, null)
                 settingsPrefs.set(MeloraSettings, null)
                 settingsInitialized.setBoolean(MeloraSettings, false)
             }
         }
 
         @AfterClass @JvmStatic fun cleanupFixture() {
-            runBlocking {
-                UserLibrary.enqueueWrite { }.await()
-                releaseAudioCacheFixture()
+            try {
+                runBlocking {
+                    UserLibrary.enqueueWrite { }.await()
+                    releaseAudioCacheFixture()
+                }
+                context.commitAction = null
+                BackupRestoreTransaction.recover(context)
+            } finally {
+                synchronized(BackupStateLock.monitor) {
+                    libraryBinding.close()
+                    settingsPrefs.set(MeloraSettings, previousPrefs)
+                    settingsInitialized.setBoolean(MeloraSettings, previousInitialized)
+                    previousFlows.forEach { (flow, value) -> flow.value = value }
+                    previousFlows.clear()
+                }
+                context.cleanup()
             }
-            context.commitAction = null
-            BackupRestoreTransaction.recover(context)
-            synchronized(BackupStateLock.monitor) {
-                libraryFile.set(UserLibrary, previousFile)
-                settingsPrefs.set(MeloraSettings, previousPrefs)
-                settingsInitialized.setBoolean(MeloraSettings, previousInitialized)
-                previousFlows.forEach { (flow, value) -> flow.value = value }
-                previousFlows.clear()
-            }
-            context.cleanup()
         }
     }
 
@@ -1460,6 +1460,52 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun preUpgradeRestoreJournalWinsOverPartiallyMigratedDatabase() {
+        seedExistingData()
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
+        val journal = File(context.filesDir, "backup-restore")
+        LibraryDatabase.files.forEach { File(journal, it).delete() }
+        File(journal, "user-library.json").writeText(library("before upgrade").toString())
+        UserLibrary.replaceFromBackup(library("uncommitted").toString())
+
+        bindLibraryDatabase(null).use {
+            BackupRestoreTransaction.recover(context)
+            UserLibrary.init(context)
+            assertEquals("before upgrade", UserLibrary.favorites.value.single().name)
+        }
+        repeat(2) {
+            UserLibrary.reloadAfterRestore()
+            assertEquals("before upgrade", UserLibrary.favorites.value.single().name)
+            assertTrue(physicalLibraryFile(File(context.filesDir, LibraryDatabase.NAME)).isFile)
+            assertFalse(File(context.filesDir, "user-library.json").exists())
+        }
+    }
+
+    @Test
+    fun unreadableStagedDatabasesKeepTheActiveLibraryAndReadyJournalUntilRetry() {
+        seedExistingData()
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
+        val journal = File(context.filesDir, "backup-restore")
+        val staged = File(journal, LibraryDatabase.NAME)
+        val saved = listOf(staged, libraryBackup(staged)).associateWith(File::readBytes)
+        UserLibrary.replaceFromBackup(library("active").toString())
+        val active = physicalLibraryFile(File(context.filesDir, LibraryDatabase.NAME))
+        try {
+            saved.keys.forEach { it.writeText("bad") }
+            bindLibraryDatabase(null).use {
+                assertTrue(runCatching { BackupRestoreTransaction.recover(context) }.isFailure)
+                assertTrue(File(journal, "ready").exists())
+                val rows = LibraryDatabase.read(active).getJSONArray("favorites")
+                assertEquals("active", rows.getJSONObject(0).getString("name"))
+            }
+        } finally {
+            saved.forEach { (slot, bytes) -> slot.writeBytes(bytes) }
+            BackupRestoreTransaction.recover(context)
+        }
+        assertEquals("existing", UserLibrary.favorites.value.single().name)
+    }
+
+    @Test
     fun legacyReadyJournalWithoutProgressStillRollsBackFinitePreferences() {
         seedExistingData()
         val prefs = context.getSharedPreferences(MeloraSettings.PREFS, Context.MODE_PRIVATE)
@@ -1874,14 +1920,14 @@ class BackupRoundTripTest {
         JSONObject().put("source", "kw").put("songmid", "test-id").put("name", name)))
     private fun document(name: String): Uri = Uri.fromFile(File(context.cacheDir, name).apply { createNewFile() })
     private fun diskSnapshot(): Map<String, String> = buildMap {
-        context.filesDir.walkTopDown().filter { it.isFile }.forEach { put(it.relativeTo(context.filesDir).path, it.readText()) }
+        context.filesDir.walkTopDown().filter { it.isFile }.forEach { put(it.relativeTo(context.filesDir).path, it.readBytes().toByteString().sha256().hex()) }
         for (name in transactionPreferences) {
             put("prefs:$name", context.getSharedPreferences(name, Context.MODE_PRIVATE).all.toSortedMap().toString())
         }
     }
 
     private class BackupContext(base: Context) : ContextWrapper(base) {
-        private val root = File(base.cacheDir, "isolated-backup-tests").apply { mkdirs() }
+        private val root = java.nio.file.Files.createTempDirectory(base.cacheDir.toPath(), "isolated-backup-").toFile()
         var commitAction: ((String) -> Boolean)? = null
         private var memoryFirstCommitFailure = false
         private val persistedPreferences = mutableMapOf<String, Map<String, *>>()
@@ -1889,7 +1935,7 @@ class BackupRoundTripTest {
         fun emulateMemoryFirstCommitFailures() {
             memoryFirstCommitFailure = true
             for (name in transactionPreferences) {
-                persistedPreferences[name] = super.getSharedPreferences("isolated-backup-tests.$name", Context.MODE_PRIVATE).all
+                persistedPreferences[name] = super.getSharedPreferences("${root.name}.$name", Context.MODE_PRIVATE).all
             }
         }
 
@@ -1897,7 +1943,7 @@ class BackupRoundTripTest {
 
         fun reloadPersistedPreferences() {
             for ((name, values) in persistedPreferences) {
-                super.getSharedPreferences("isolated-backup-tests.$name", Context.MODE_PRIVATE)
+                super.getSharedPreferences("${root.name}.$name", Context.MODE_PRIVATE)
                     .replaceValues(values, clear = true)
             }
         }
@@ -1912,7 +1958,7 @@ class BackupRoundTripTest {
             resetPreferenceFailureModel()
             root.deleteRecursively()
             for (name in fixturePreferences) {
-                super.deleteSharedPreferences("isolated-backup-tests.$name")
+                super.deleteSharedPreferences("${root.name}.$name")
             }
         }
         override fun getApplicationContext(): Context = this
@@ -1923,7 +1969,7 @@ class BackupRoundTripTest {
         override fun startForegroundService(service: Intent): ComponentName? = service.component
         override fun stopService(name: Intent): Boolean = true
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
-            val real = super.getSharedPreferences("isolated-backup-tests.$name", mode)
+            val real = super.getSharedPreferences("${root.name}.$name", mode)
             return object : SharedPreferences by real {
                 override fun edit(): SharedPreferences.Editor {
                     val editor = real.edit()

@@ -26,7 +26,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/** 用户库（收藏 / 最近播放 / 自建歌单）：所有状态变更与 JSON 快照写入共用同一临界区。 */
+/** 用户库（收藏 / 最近播放 / 自建歌单）：所有状态变更与数据库提交共用同一临界区。 */
 object UserLibrary {
     data class UserPlaylist(
         val id: String,
@@ -90,9 +90,10 @@ object UserLibrary {
     internal const val MAX_RECENTS = 100
     internal const val MAX_RECENT_CONTAINERS = 30
     private lateinit var file: File
-    private var hasReadablePrimary = false
+    // 与另一个槽对应的已提交列表，未改变的对象和当前版本共享。重新开库时失效。
+    private var prior: Snapshot? = null
     // 只随本机库落盘。离线编辑及重启后，各同步目录仍须独立核对这次回退。
-    private const val RECOVERY_ID = "_libraryRecoveryId"
+    internal const val RECOVERY_ID = "_libraryRecoveryId"
     @Volatile internal var recoveryId: String? = null
         private set
     private val lock = BackupStateLock.monitor
@@ -120,7 +121,7 @@ object UserLibrary {
     internal fun <T> enqueueWrite(block: () -> T): Deferred<T> = writes.async { block() }
 
     /** 事务内的候选值：变换只改这个快照，写盘成功后才向观察者发布。 */
-    private class Snapshot {
+    internal class Snapshot {
         var favoriteUids = UserLibrary.favoriteUids.value
             private set
         var favorites: List<OnlineSong> = UserLibrary.favorites.value
@@ -159,9 +160,11 @@ object UserLibrary {
     }
 
     fun init(context: Context) {
-        if (::file.isInitialized) return
-        file = File(context.applicationContext.filesDir, "user-library.json")
-        synchronized(lock) { applyRoot(readRoot()) }
+        synchronized(lock) {
+            if (::file.isInitialized) return
+            val target = File(context.applicationContext.filesDir, LibraryDatabase.NAME)
+            load(target)
+        }
         // 本地索引可能先于用户库初始化，也可能反过来；两端就绪后由本地索引协调一次刷新。
         LocalMediaStore.refreshLibrary()
     }
@@ -182,12 +185,13 @@ object UserLibrary {
     /** 已发布条目以替换副本的方式更新，抓取后的快照可在锁外编码。 */
     internal fun backupSnapshot(fields: Set<String>? = null): JSONObject {
         check(Thread.holdsLock(lock))
+        check(::file.isInitialized) { "用户库尚未加载，无法备份或同步" }
         return buildRoot(fields = fields)
     }
 
-    fun replaceFromBackup(json: String) = BackupStateLock.write { replaceRoot(JSONObject(json)) }
+    fun replaceFromBackup(json: String) = BackupStateLock.write { commit(null, decode(JSONObject(json))) }
 
-    internal fun replaceFromSync(root: JSONObject) = BackupStateLock.write { replaceRoot(root, sync = false) }
+    internal fun replaceFromSync(root: JSONObject) = BackupStateLock.write { commit(Snapshot(), decode(root), sync = false) }
 
     /** 返回这次恢复是否写入了可参与记录同步的最近播放。 */
     internal fun restoreBackupSections(json: String, fields: Set<String>): Boolean = BackupStateLock.write {
@@ -201,49 +205,31 @@ object UserLibrary {
         }
         // 清空时间点与 recents 同属“最近播放”，备份未写时应显式归零而不是继承本机旧值。
         if ("recents" in present && !incoming.has("historyClearedAt")) merged.remove("historyClearedAt")
-        replaceRoot(merged)
+        commit(Snapshot(), decode(merged))
         ("recents" in present && recordedRecents.any { it.source != LocalSong.SOURCE }) ||
             ("recentContainers" in present && recordedContainers.any { it.source != LocalSong.SOURCE })
     }
 
-    private fun replaceRoot(root: JSONObject, sync: Boolean = true) {
-        persistRoot(root)
-        applyRoot(root, sync)
+    private fun commit(previous: Snapshot?, next: Snapshot, sync: Boolean = true) {
+        val saved = LibraryDatabase.save(file, prior, previous, next, recoveryId)
+        prior = previous.takeIf { saved != file }
+        file = saved
+        publish(next, sync)
     }
 
     internal fun reloadAfterRestore() = synchronized(lock) {
-        if (::file.isInitialized) applyRoot(readRoot())
+        if (::file.isInitialized) load(file)
     }
 
-    private fun readRoot(): JSONObject {
-        val primary = readLibraryFile(file)
-        hasReadablePrimary = primary?.hasReadableLibraryCollections() == true
-        if (hasReadablePrimary) {
-            recoveryId = requireNotNull(primary).opt(RECOVERY_ID) as? String
-            return primary
-        }
-        recoveryId = UUID.randomUUID().toString()
-        if (file.isFile) {
-            val _ = runCatching { file.copyTo(File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")) }
-        }
-        val backup = readLibraryFile(File(file.parentFile, "${file.name}.bak"))
-        // 优先恢复完整快照。没有健康备份时仍用现有解析器保留可读取的条目。
-        return backup?.takeIf { it.hasReadableLibraryCollections() } ?: primary ?: backup ?: JSONObject()
+    private fun load(target: File) {
+        val (current, snapshot, recovery) = LibraryDatabase.load(target)
+        file = current
+        prior = null
+        recoveryId = recovery
+        publish(snapshot)
     }
 
-    private fun readLibraryFile(snapshot: File): JSONObject? = runCatching {
-        if (snapshot.isFile) JSONObject(snapshot.readText()) else null
-    }.getOrNull()
-
-    private fun persistRoot(root: JSONObject) {
-        // 只有校验成功的主文件才能滚动到备份。回退读取后的首次保存保留健康 .bak。
-        // 原子替换失败不改变主文件：保留原可信状态，让重试仍能修复失败的备份复制。
-        root.put(RECOVERY_ID, recoveryId)
-        writeTextAtomically(file, root.toString(), keepBackup = hasReadablePrimary, requireAtomicMove = true)
-        hasReadablePrimary = true
-    }
-
-    private fun applyRoot(root: JSONObject, sync: Boolean = true) {
+    internal fun decode(root: JSONObject): Snapshot {
         val snapshot = Snapshot()
         snapshot.historyClearedAt = root.optLong("historyClearedAt").coerceIn(0L, MAX_LIBRARY_TIMESTAMP)
         snapshot.favorites = parseSongs(root.optJSONArray("favorites"))
@@ -302,7 +288,7 @@ object UserLibrary {
                 playlistFromJson(node)
             }
         }.orEmpty().distinctBy(UserPlaylist::id)
-        publish(snapshot, sync)
+        return snapshot
     }
 
     private fun buildRoot(snapshot: Snapshot = Snapshot(), fields: Set<String>? = null): JSONObject {
@@ -315,24 +301,9 @@ object UserLibrary {
         if (snapshot.historyClearedAt > 0) include("historyClearedAt") { snapshot.historyClearedAt }
         include("searchHistory") { JSONArray(snapshot.searchHistory) }
         include("favoritePlaylists") { JSONArray(snapshot.favoritePlaylists.map { it.raw }) }
-        include("favoriteAlbums") {
-            JSONArray(snapshot.favoriteAlbums.map { album ->
-                JSONObject().put("name", album.name).put("artist", album.artist)
-                    .put("source", album.source).put("img", album.img.orEmpty()).put("albumId", album.albumId)
-            })
-        }
-        include("favoriteArtists") {
-            JSONArray(snapshot.favoriteArtists.map { artist ->
-                JSONObject().put("name", artist.name).put("source", artist.source).put("img", artist.img.orEmpty())
-            })
-        }
-        include("recentContainers") {
-            JSONArray(snapshot.recentContainers.map { container ->
-                JSONObject().put("kind", container.kind).put("id", container.id).put("name", container.name)
-                    .put("img", container.img.orEmpty()).put("source", container.source).put("queueId", container.queueId)
-                    .put("updatedAt", container.updatedAt).put("artist", container.artist).put("albumId", container.albumId)
-            })
-        }
+        include("favoriteAlbums") { JSONArray(snapshot.favoriteAlbums.map { it.toJson() }) }
+        include("favoriteArtists") { JSONArray(snapshot.favoriteArtists.map { it.toJson() }) }
+        include("recentContainers") { JSONArray(snapshot.recentContainers.map { it.toJson() }) }
         include("playlists") { JSONArray(snapshot.playlists.map(UserPlaylist::toJson)) }
         return root
     }
@@ -349,10 +320,7 @@ object UserLibrary {
     ): T = BackupStateLock.write {
         val snapshot = Snapshot()
         val result = snapshot.change()
-        if (shouldPersist(result)) {
-            persistRoot(buildRoot(snapshot))
-            publish(snapshot, sync)
-        }
+        if (shouldPersist(result)) commit(Snapshot(), snapshot, sync)
         result
     }
 
@@ -664,6 +632,16 @@ object UserLibrary {
         }
     }
 }
+
+internal fun UserLibrary.FavoriteAlbum.toJson(): JSONObject = JSONObject()
+    .put("name", name).put("artist", artist).put("source", source).put("img", img.orEmpty()).put("albumId", albumId)
+
+internal fun UserLibrary.FavoriteArtist.toJson(): JSONObject = JSONObject()
+    .put("name", name).put("source", source).put("img", img.orEmpty())
+
+internal fun UserLibrary.RecentContainer.toJson(): JSONObject = JSONObject()
+    .put("kind", kind).put("id", id).put("name", name).put("img", img.orEmpty()).put("source", source)
+    .put("queueId", queueId).put("updatedAt", updatedAt).put("artist", artist).put("albumId", albumId)
 
 private fun <T> List<T>.retainHistory(limit: Int, source: (T) -> String): List<T> {
     var localLeft = limit
