@@ -46,6 +46,20 @@ class LyricCacheStoreTest {
         assertEquals(LyricChoice(LyricSourceMode.Matched, selected), LyricChoiceStore(choices).read("a"))
     }
 
+    @Test fun pinnedCandidateIsIndependentOfSimulatedPlaybackAndRechecking() {
+        val store = LyricChoiceStore(root)
+        val base = wordLyric("a")
+        val mixed = base.copy(lines = base.lines + LyricLine(1000, "普通行"))
+        val saved = store.write("a", LyricSourceMode.Matched, mixed)
+        assertNotEquals(mixed.lines, mixed.withSimulatedWords(4000).lines)
+        assertEquals(LyricSourceMode.Matched, saved.selectedMode(mixed))
+        assertEquals(saved, store.read("a"))
+        assertNull(saved.selectedMode(base))
+        assertNull(saved.selectedMode(mixed.copy(source = "other")))
+        assertNull(saved.selectedMode(null))
+        assertEquals(LyricSourceMode.Auto, store.write("a", LyricSourceMode.Auto).selectedMode(mixed))
+    }
+
     @Test fun changingSourceDropsPinnedDataAndAutoRemovesChoiceRecord() {
         val store = LyricChoiceStore(root)
         store.write("a", LyricSourceMode.Matched, wordLyric("a"))

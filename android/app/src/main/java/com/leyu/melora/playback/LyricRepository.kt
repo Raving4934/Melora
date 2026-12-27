@@ -49,14 +49,14 @@ object LyricRepository {
 
     private fun choices(context: Context) = LyricChoiceStore(File(context.filesDir, "lyric_choices"))
 
-    fun sourceMode(context: Context, uid: String): LyricSourceMode = choices(context).read(uid).mode
+    internal fun sourceChoice(context: Context, uid: String) = choices(context).read(uid)
 
-    suspend fun chooseSource(context: Context, uid: String, mode: LyricSourceMode, selected: PlayerLyric? = null) =
+    internal suspend fun chooseSource(context: Context, uid: String, mode: LyricSourceMode, selected: PlayerLyric? = null) =
         withContext(Dispatchers.IO) { choices(context.applicationContext).write(uid, mode, selected) }
 
     fun observe(context: Context, track: UiTrack, local: LocalPlaybackFile?, background: Boolean = false): Flow<PlayerLyric?> = flow {
         val app = context.applicationContext
-        val choice = if (local == null) LyricChoice() else choices(app).read(track.audioUid)
+        val choice = if (local == null) LyricChoice() else sourceChoice(app, track.audioUid)
         val mode = choice.mode
         val embedded = local?.let { file ->
             val sidecar = if (mode == LyricSourceMode.Auto && !track.isBookChapter) {
@@ -406,7 +406,11 @@ internal class LyricCacheStore(
 }
 
 /** 用户确认的歌词是持久化选择，不随自动缓存过期、重查或清理而被替换。 */
-internal data class LyricChoice(val mode: LyricSourceMode = LyricSourceMode.Auto, val lyric: PlayerLyric? = null)
+internal data class LyricChoice(val mode: LyricSourceMode = LyricSourceMode.Auto, val lyric: PlayerLyric? = null) {
+    // 候选与已保存原词比较，播放时生成的模拟时间不参与选中判断。
+    fun selectedMode(candidate: PlayerLyric?): LyricSourceMode? =
+        mode.takeIf { lyric == null || (candidate != null && lyric.source == candidate.source && lyric.lines == candidate.lines) }
+}
 
 internal class LyricChoiceStore(private val directory: File) {
     fun read(uid: String): LyricChoice = try {
@@ -421,12 +425,12 @@ internal class LyricChoiceStore(private val directory: File) {
         }
     } catch (_: Exception) { LyricChoice() }
 
-    fun write(uid: String, mode: LyricSourceMode, selected: PlayerLyric? = null) {
+    fun write(uid: String, mode: LyricSourceMode, selected: PlayerLyric? = null): LyricChoice {
         val key = lyricCacheKey(uid, "")
         if (mode == LyricSourceMode.Auto) {
             val file = File(directory, "$key.json")
             if (file.exists() && !file.delete()) throw IOException("无法清除歌词选择")
-            return
+            return LyricChoice()
         }
         val value = JSONObject().put("mode", mode.storageValue)
         if (mode == LyricSourceMode.Matched) {
@@ -434,6 +438,7 @@ internal class LyricChoiceStore(private val directory: File) {
             value.put("lyric", encodePlayerLyric(selected))
         }
         writeLyricFile(directory, key, value.toString().toByteArray())
+        return LyricChoice(mode, selected.takeIf { mode == LyricSourceMode.Matched })
     }
 }
 

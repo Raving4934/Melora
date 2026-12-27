@@ -51,11 +51,10 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
     val local = localFile?.song
     val current by PlaybackController.lyric.collectAsStateWithLifecycle()
     val audioUid = track.audioUid
-    var mode by remember(audioUid) { mutableStateOf(LyricSourceMode.Auto) }
+    var choice by remember(audioUid) { mutableStateOf<LyricChoice?>(null) }
     var embedded by remember(audioUid) { mutableStateOf<PlayerLyric?>(null) }
     var candidate by remember(audioUid) { mutableStateOf<PlayerLyric?>(null) }
     var loading by remember(audioUid) { mutableStateOf(true) }
-    var preferenceReady by remember(audioUid) { mutableStateOf(false) }
     var confirmWrite by remember(audioUid) { mutableStateOf(false) }
     var choosing by remember(audioUid) { mutableStateOf(false) }
     var writing by remember(audioUid) { mutableStateOf(false) }
@@ -66,8 +65,7 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
         } finally { loading = false }
     }
     LaunchedEffect(audioUid) {
-        mode = withContext(Dispatchers.IO) { LyricRepository.sourceMode(context, audioUid) }
-        preferenceReady = true
+        choice = withContext(Dispatchers.IO) { LyricRepository.sourceChoice(context, audioUid) }
         embedded = LyricRepository.embedded(context, track, localFile)
         findCandidate(false)
     }
@@ -95,17 +93,17 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                 }
                 LyricsCandidateSummary(track, candidate, loading)
                 if (localFile != null) {
+                    val selectedMode = remember(choice, candidate) { choice?.selectedMode(candidate) }
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.cardSurface)
                         .then(if (MeloraAppearance.isEInk) Modifier.border(MeloraAppearance.cardBorder, RoundedCornerShape(16.dp)) else Modifier)
                         .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                         LyricSourceMode.entries.forEach { option ->
-                            val enabled = preferenceReady && !choosing && when (option) {
+                            val enabled = choice != null && !choosing && when (option) {
                                 LyricSourceMode.Auto -> true
                                 LyricSourceMode.Embedded -> embedded != null
                                 LyricSourceMode.Matched -> !loading && candidate?.lines?.any { it.words.isNotEmpty() } == true
                             }
-                            val isSelected = preferenceReady && mode == option && (option != LyricSourceMode.Matched ||
-                                (candidate != null && candidate?.lines == current?.lines && candidate?.source == current?.source))
+                            val isSelected = selectedMode == option
                             Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                                 .background(if (isSelected) colors.textPrimary else Color.Transparent)
                                 .selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton) {
@@ -115,10 +113,9 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                                         try {
                                             val saved = recoverableOrNull {
                                                 LyricRepository.chooseSource(context, audioUid, option, selected)
-                                                true
-                                            } == true
-                                            if (saved) {
-                                                mode = option
+                                            }
+                                            if (saved != null) {
+                                                choice = saved
                                                 PlaybackController.refreshLyrics(audioUid)
                                             } else PlaybackController.postMessage(context, "无法保存歌词选择，请重试")
                                         } finally { choosing = false }
@@ -139,9 +136,9 @@ internal fun LyricsSourceSheet(track: UiTrack, localFile: LocalPlaybackFile?, on
                         local == null -> "将当前文件加入本地曲库后即可写入歌词。"
                         local.tagExtension() == null -> "支持 MP3、FLAC、M4A/MP4、Ogg、APE、WAV、WMA 和 DSF。"
                         !canWrite -> "当前歌曲有可用歌词后，即可写入文件。"
-                        mode == LyricSourceMode.Auto -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
-                        mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"
-                        else -> "重查不会替换已固定的歌词，点选「匹配逐字」可更新。"
+                        choice?.mode == LyricSourceMode.Embedded -> "只使用歌曲文件里的歌词，不使用匹配结果。"
+                        choice?.mode == LyricSourceMode.Matched -> "重查不会替换已固定的歌词，点选「匹配逐字」可更新。"
+                        else -> "优先同名外挂歌词，其次内嵌歌词，仅为同句同时间补充逐字。"
                     }, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp, minLines = 2, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
                     FilledTonalButton(enabled = canWrite && !writing, onClick = { confirmWrite = true },

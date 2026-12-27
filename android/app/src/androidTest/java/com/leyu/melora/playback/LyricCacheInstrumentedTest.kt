@@ -97,7 +97,7 @@ class LyricCacheInstrumentedTest {
         ), "fixture")
         LyricRepository.chooseSource(context, track.uid, LyricSourceMode.Matched, selected)
         LyricRepository.clear(context)
-        assertEquals(LyricSourceMode.Matched, LyricRepository.sourceMode(context, track.uid))
+        assertEquals(LyricSourceMode.Matched, LyricRepository.sourceChoice(context, track.uid).mode)
         assertEquals(selected, LyricRepository.observe(context, track, local).first())
         assertArrayEquals(audioBeforeClear, file.readBytes())
     }
