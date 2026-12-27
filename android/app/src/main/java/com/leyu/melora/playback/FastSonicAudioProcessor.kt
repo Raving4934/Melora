@@ -19,7 +19,8 @@ internal class FastSonicAudioProcessor : AudioProcessor {
     private var pendingOutputAudioFormat = AudioProcessor.AudioFormat.NOT_SET
     private var inputAudioFormat = AudioProcessor.AudioFormat.NOT_SET
     private var outputAudioFormat = AudioProcessor.AudioFormat.NOT_SET
-    private var pendingSonicRecreation = false
+    private var streamSpeed = 1f
+    private var streamPitch = 1f
     private var handle = 0L
     private var pendingBytes = 0L
     private var readableBytes = 0
@@ -30,18 +31,12 @@ internal class FastSonicAudioProcessor : AudioProcessor {
 
     fun setSpeed(speed: Float) {
         require(speed.isFinite() && speed > 0f)
-        if (this.speed != speed) {
-            this.speed = speed
-            pendingSonicRecreation = true
-        }
+        this.speed = speed
     }
 
     fun setPitch(pitch: Float) {
         require(pitch.isFinite() && pitch > 0f)
-        if (this.pitch != pitch) {
-            this.pitch = pitch
-            pendingSonicRecreation = true
-        }
+        this.pitch = pitch
     }
 
     fun setOutputSampleRateHz(sampleRateHz: Int) {
@@ -102,7 +97,6 @@ internal class FastSonicAudioProcessor : AudioProcessor {
             inputAudioFormat.channelCount,
             inputAudioFormat.encoding,
         )
-        pendingSonicRecreation = true
         return pendingOutputAudioFormat
     }
 
@@ -117,8 +111,16 @@ internal class FastSonicAudioProcessor : AudioProcessor {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        check(handle != 0L && !inputEnded)
+        check(inputAudioFormat != AudioProcessor.AudioFormat.NOT_SET && !inputEnded)
         require(size % inputAudioFormat.bytesPerFrame == 0)
+        // Media3 的 reset 会先 flush。收到有效数据再分配，空段不创建 native 状态。
+        if (handle == 0L) {
+            handle = NativeDsp.create(
+                inputAudioFormat.sampleRate, inputAudioFormat.channelCount, streamSpeed, streamPitch,
+                outputAudioFormat.sampleRate, inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT,
+            )
+            check(handle != 0L)
+        }
         updateCounts(NativeDsp.queue(handle, inputBuffer, inputBuffer.position(), size))
         inputBuffer.position(inputBuffer.limit())
         inputBytes += size
@@ -156,21 +158,16 @@ internal class FastSonicAudioProcessor : AudioProcessor {
     override fun flush() = flush(AudioProcessor.StreamMetadata.DEFAULT)
 
     override fun flush(streamMetadata: AudioProcessor.StreamMetadata) {
-        if (!isActive || pendingSonicRecreation) releaseStream()
-        if (isActive) {
-            inputAudioFormat = pendingInputAudioFormat
-            outputAudioFormat = pendingOutputAudioFormat
-            if (handle == 0L) {
-                handle = NativeDsp.create(
-                    inputAudioFormat.sampleRate, inputAudioFormat.channelCount, speed, pitch,
-                    outputAudioFormat.sampleRate, inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT,
-                )
-                check(handle != 0L)
-            } else {
-                NativeDsp.flush(handle)
-            }
+        val input = if (isActive) pendingInputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
+        if (handle != 0L) {
+            if (streamSpeed == speed && streamPitch == pitch &&
+                inputAudioFormat == input && outputAudioFormat == pendingOutputAudioFormat
+            ) NativeDsp.flush(handle) else releaseStream()
         }
-        pendingSonicRecreation = false
+        inputAudioFormat = input
+        outputAudioFormat = pendingOutputAudioFormat
+        streamSpeed = speed
+        streamPitch = pitch
         clearCounts()
     }
 
@@ -198,7 +195,6 @@ internal class FastSonicAudioProcessor : AudioProcessor {
         outputAudioFormat = AudioProcessor.AudioFormat.NOT_SET
         buffer = AudioProcessor.EMPTY_BUFFER
         pendingOutputSampleRate = SAMPLE_RATE_NO_CHANGE
-        pendingSonicRecreation = false
     }
 
     companion object {

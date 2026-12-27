@@ -276,6 +276,27 @@ class FastSonicAudioProcessorTest {
     }
 
     @Test
+    fun emptyEndAndPendingChangesBeforeFirstInputRespectFlushBoundaries() {
+        val format = AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT)
+        val source = makeFixedInput(format, 4097)
+        val processor = FastSonicAudioProcessor().apply { setSpeed(1.5f) }
+        processor.configure(format)
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        repeat(2) { processor.queueEndOfStream() }
+        assertTrue(processor.isEnded)
+        assertFalse(processor.output.hasRemaining())
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        processor.setSpeed(0.75f)
+        processor.setPitch(1.1f)
+        val output = ByteArrayOutputStream()
+        queueChunks(processor, source, format, 197, output)
+        finish(processor, output)
+        val reference = SonicAudioProcessor().apply { setSpeed(1.5f) }
+        assertArrayEquals(runProcessor(reference, source, format, 197), output.toByteArray())
+        processor.reset()
+    }
+
+    @Test
     fun highRate192kAnd384kRunsMuchFasterThanMedia3Sonic() {
         for ((rate, maxMs) in listOf(192_000 to 200L, 384_000 to 300L)) {
             val format = AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT)
