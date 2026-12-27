@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -43,7 +44,18 @@ class PcmOutputInstrumentedTest {
     private val signal = AtomicReference<OutputSignal?>()
     private val effects = PcmEffectsAudioProcessor()
     private val tracks = AtomicInteger()
+    private val advancingAt = AtomicLong()
+    private val underruns = AtomicInteger()
     private val trackCounter = object : AnalyticsListener {
+        override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+            advancingAt.compareAndSet(0L, SystemClock.elapsedRealtime())
+        }
+
+        override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+            bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+            underruns.incrementAndGet()
+        }
+
         override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
             tracks.incrementAndGet()
         }
@@ -283,7 +295,70 @@ class PcmOutputInstrumentedTest {
                 }
             }
             assertEquals(seen.toString(), listOf("part-0", "part-1", "part-2"), applied.map { it.key?.slot?.uid }.distinct())
-            Log.i("MeloraPcmTest", "queue=3 tracks=${tracks.get()} ${applied.last()}")
+            Log.i("MeloraPcmTest", "queue=3 tracks=${tracks.get()} underruns=${underruns.get()} ${applied.last()}")
+        } finally {
+            main { player.release() }
+            file.delete()
+        }
+    }
+
+    @Test(timeout = 45_000)
+    fun silentSpeedChangesAndSeeksKeepOneTrackAndAdvanceAfterEveryFlush() {
+        val file = File.createTempFile("silent-speed-", ".wav", context.cacheDir)
+        val player = main {
+            ExoPlayer.Builder(context, PlaybackRenderersFactory(context, effects, signal::set))
+                .experimentalSetDynamicSchedulingEnabled(true).build().apply {
+                    volume = 0f
+                    addAnalyticsListener(trackCounter)
+                }
+        }
+        fun await(label: String, condition: () -> Boolean) {
+            val until = SystemClock.elapsedRealtime() + 5_000
+            while (SystemClock.elapsedRealtime() < until) {
+                if (main {
+                    player.playerError?.let { throw it }
+                    player.isPlaying && condition()
+                }) return
+                SystemClock.sleep(8)
+            }
+            fail("$label position=${main { player.currentPosition }} signal=${signal.get()}")
+        }
+        try {
+            file.writeSilence(96_000, 3, seconds = 12)
+            main {
+                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                player.prepare()
+                player.play()
+            }
+            await("start") { player.currentPosition >= 150 && signal.get() != null }
+            val output = checkNotNull(signal.get()).output
+            for ((speed, target) in listOf(1.5f to 5800L, 0.75f to 500L, 1.25f to 7200L, 1f to 1000L)) {
+                val from = main {
+                    player.setPlaybackSpeed(speed)
+                    player.currentPosition
+                }
+                await("speed $speed") {
+                    val processing = signal.get()?.processing.orEmpty()
+                    val applied = if (speed == 1f) "×" !in processing else "$speed×" in processing
+                    applied && player.currentPosition > from + 100
+                }
+                val start = main {
+                    advancingAt.set(0L)
+                    SystemClock.elapsedRealtime().also { player.seekTo(target) }
+                }
+                // 过滤 seekTo 立即回报的目标位置，确认新段确实继续走时。
+                await("seek $target") { player.currentPosition in (target + 75)..(target + 2000) }
+                val confirmed = SystemClock.elapsedRealtime() - start
+                // 播放头回调可能晚于进度更新，单独等待首个回调，超时仍保留缺测。
+                while (advancingAt.get() == 0L && SystemClock.elapsedRealtime() - start < 1000L) {
+                    SystemClock.sleep(10)
+                }
+                val callback = advancingAt.get().takeIf { it >= start }?.minus(start)
+                assertEquals(output, signal.get()?.output)
+                assertEquals(1, tracks.get())
+                Log.i("MeloraPcmTest", "silent speed=$speed target=$target advancingMs=$callback " +
+                    "confirmed75Ms=$confirmed tracks=${tracks.get()} underruns=${underruns.get()} output=$output")
+            }
         } finally {
             main { player.release() }
             file.delete()
