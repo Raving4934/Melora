@@ -516,14 +516,22 @@ internal fun FullPlayerPageContent(
         // 单栏按普通态安全高度决定是否合并两排播放键，保持进入沉浸和切换预览时的控制区端点不变。
         // 标题与海报均需两行，空间不足时曲名只在顶部保留一次，三页仍共享同一可滑动区域。
         val normalHeight = maxHeight - normalPadding.calculateTopPadding() - normalPadding.calculateBottomPadding()
+        val direction = LocalLayoutDirection.current
+        val normalWidth = maxWidth - normalPadding.calculateLeftPadding(direction) - normalPadding.calculateRightPadding(direction)
         val compactPortrait = !twoPanes && with(LocalDensity.current) {
             val header = 26.dp + maxOf(48.dp, 44.sp.toDp() + 2.dp)
             val transport = 150.dp + 24.sp.toDp()
-            val posterMinimum = 47.sp.toDp() + 24.dp + 48.dp
+            // 海报至少留一个预览封面和两行文字。大字号可借用部分封面空间。
+            val posterMinimum = maxOf(120.dp + 47.dp, 88.dp + 47.sp.toDp()) + 24.dp
             normalHeight < header + transport + posterMinimum
         }
         val compactControls = compactLandscapeNormal || compactPortrait
-        val sharedTransport = compactPortrait || (!immersive && playerUsesSharedTransport(maxWidth.value, maxHeight.value))
+        // 窄窗优先保留两排易点按的控件，矮窗才把播放键合并到一排。
+        val sharedTransport = if (compactPortrait) {
+            val minHeight = if (normalWidth < 300.dp) 290.dp else 390.dp
+            normalHeight < minHeight + with(LocalDensity.current) { 44.sp.toDp() - 44.dp }
+        } else !immersive && playerUsesSharedTransport(maxWidth.value, maxHeight.value)
+        val compactChrome = compactPortrait || sharedTransport
         val posterMode = !miniLyricsEnabled && !twoPanes && !compactPortrait
         val poster = if (posterMode) rememberHeadingLayout(poster = true) else null
         // 系统栏临时浮现不改变版心。边距只跟随主动进出沉浸的同一个进度。
@@ -542,13 +550,13 @@ internal fun FullPlayerPageContent(
         val compactPaneGap = if (sharedTransport) 0.dp else 20.dp
         val compactReadingInset = if (sharedTransport) 14.dp else 18.dp
         val compactTopInset = compactLandscapeTopInsetDp(playerTopInset.value, maxHeight.value).dp
-        val compactHeading = if (compactControls) rememberHeadingLayout(compact = true, shared = sharedTransport) else null
+        val compactHeading = if (compactControls) rememberHeadingLayout(compact = true, shared = compactChrome) else null
         // 时间是单行小字。保留常规行高，大字号按时间文字自身缩放，避免继承正文的额外留白。
         val compactClockHeight = if (compactControls) with(LocalDensity.current) {
             maxOf(24.dp, 15.sp.toDp())
         } else 0.dp
         // 先给双行标题、设备按钮、控制区和间隔留位。矮窗和大字号优先让出外边距。
-        val extraHeight = if (compactHeading != null && !sharedTransport) {
+        val extraHeight = if (compactHeading != null && !compactChrome) {
             val minimumHeight = compactHeading.height + 48.dp + 8.dp + 116.dp + compactClockHeight
             (maxHeight - compactTopInset - normalPadding.calculateBottomPadding() - minimumHeight).coerceAtLeast(0.dp)
         } else 0.dp
@@ -558,7 +566,6 @@ internal fun FullPlayerPageContent(
             ((extraHeight - compactPadding) / 6).coerceIn(2.dp, 8.dp)
         } else 4.dp
         val compactWidth = if (compactLandscapeNormal) with(LocalDensity.current) {
-            val direction = LocalLayoutDirection.current
             val systemPadding = (playerInsets.getLeft(this, direction) + playerInsets.getRight(this, direction)).toDp()
             maxWidth - systemPadding - compactPaneGap
         } else 0.dp
@@ -583,8 +590,8 @@ internal fun FullPlayerPageContent(
             expandedLayout -> PaddingValues(horizontal = 20.dp)
             else -> playerPaneContentPadding(twoPanes = false, controls = false)
         }
-        val controlsPadding = if (compactPortrait) {
-            PaddingValues(horizontal = ((maxWidth - 48.dp * 7) / 2).coerceIn(4.dp, 22.dp))
+        val controlsPadding = if (compactPortrait && sharedTransport) {
+            PaddingValues(horizontal = ((normalWidth - 48.dp * 7) / 2).coerceIn(6.dp, 22.dp))
         } else playerPaneContentPadding(twoPanes, controls = true)
         val heading: @Composable (Modifier) -> Unit = { headingModifier ->
             val title: @Composable (Modifier) -> Unit = { titleModifier ->
@@ -596,7 +603,7 @@ internal fun FullPlayerPageContent(
                 )
             }
             val openDevice = { showSystemOutputSwitcher(context) }
-            if (sharedTransport) {
+            if (compactChrome) {
                 Box(headingModifier.fillMaxWidth()) {
                     title(Modifier.fillMaxWidth())
                     Box(Modifier.align(Alignment.TopEnd)) {
@@ -730,7 +737,7 @@ internal fun FullPlayerPageContent(
                 state = state, immersive = immersive, immersion = immersion,
                 showTrackTime = !coverStyle.isFluid || !state.playing || controlsVisible,
                 track = track, lyrics = lyricLines, compact = compactLandscape, lyricsInCover = !expandedLayout,
-                largePortrait = largePortrait, portraitSpace = portraitCoverSpace,
+                largePortrait = largePortrait, compactPortrait = compactPortrait, portraitSpace = portraitCoverSpace,
                 miniLyricsEnabled = miniLyricsEnabled, wordLiftEnabled = lyricsConfig.isWordLiftEnabled,
                 poster = poster, roundness = roundness, centered = centered, twoPanes = twoPanes,
                 artwork = { radius -> if (twoPanes) Spacer(Modifier.fillMaxSize().then(artworkAnchor)) else artwork(radius) },
@@ -759,7 +766,7 @@ internal fun FullPlayerPageContent(
                         0 -> AudioInfoPage(
                             artwork = playerArtwork,
                             immersive = immersive,
-                            compact = compactLandscapeNormal,
+                            compact = compactControls,
                             twoPanes = twoPanes,
                             track = track,
                             audioSpec = state.audioSpec,
@@ -891,7 +898,7 @@ internal fun FullPlayerPageContent(
                 inactiveColor = FullPlayerProgressInactive,
                 clockColor = FullPlayerTextMuted.copy(alpha = if (compactControls) 0.78f else 1f),
                 clockSize = if (compactControls) 11.sp else 12.sp,
-                layout = if (sharedTransport) PlayerSeekLayout.Shared else PlayerSeekLayout.Standard,
+                layout = if (compactChrome) PlayerSeekLayout.Shared else PlayerSeekLayout.Standard,
                 clockLineHeight = if (compactControls) with(LocalDensity.current) { compactClockHeight.toSp() }
                     else LocalTextStyle.current.lineHeight,
             )
@@ -919,6 +926,7 @@ internal fun FullPlayerPageContent(
                 },
                 compact = compactControls,
                 shared = sharedTransport,
+                compactLandscape = compactLandscapeNormal,
                 gap = transportGap,
             )
         }
@@ -2356,6 +2364,7 @@ private fun PlayerCoverPage(
     wordLiftEnabled: Boolean,
     lyricsInCover: Boolean,
     largePortrait: Boolean,
+    compactPortrait: Boolean,
     poster: HeadingLayout?,
     portraitSpace: PortraitCoverSpace?,
     centered: Boolean,
@@ -2370,8 +2379,7 @@ private fun PlayerCoverPage(
     val lines = remember(track?.audioUid, track?.title, track?.artist, lyrics) { fullPlayerLyricsOrFallback(track, lyrics) }
     val canPlayLyrics = immersive && lyrics.isNotEmpty()
     val miniFontSize = if (largePortrait) 24f else if (compact) 12f else 16f
-    val preferredPreview = if (compact) 28.dp else with(LocalDensity.current) { maxOf(24f, miniFontSize * 1.5f).sp.toDp() * 5 } + 12.dp
-    val normalLyricsVisible = miniLyricsEnabled && lyricsInCover
+    val lineHeight = with(LocalDensity.current) { miniLyricLineHeight(miniFontSize).toDp() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // 横屏的两个独立布局只报告各自端点；连续插值由共有的封面完成。
         val t = if (twoPanes) (if (immersive) 1f else 0f) else immersion.value
@@ -2380,23 +2388,41 @@ private fun PlayerCoverPage(
         // 进出时用完整控件和系统栏的端点，避免从变化中的剩余空间重复推算封面大小。
         val normalPaneHeight = if (!immersive && t == 0f) maxHeight else portraitSpace?.normal ?: maxHeight
         val immersivePaneHeight = portraitSpace?.immersive ?: maxHeight
-        val previewHeight = if (twoPanes) preferredPreview else portraitMiniLyricsHeight(normalPaneHeight, preferredPreview)
-        val normalLyricsHeight = if (normalLyricsVisible) previewHeight + 16.dp else 0.dp
+        val previewHeight = when {
+            compact -> 28.dp
+            twoPanes -> lineHeight * 5 + MiniLyricGap * 4
+            else -> portraitMiniLyricsHeight(normalPaneHeight, lineHeight)
+        }
+        val normalLyricsVisible = miniLyricsEnabled && lyricsInCover && previewHeight > 0.dp
+        // 极矮分屏将封面与当前句并排，避免把两者各裁到不足一行。
+        val beside = compactPortrait && normalLyricsVisible && normalPaneHeight < previewHeight + 96.dp
+        val reservedHeight = when {
+            beside -> 4.dp
+            compactPortrait -> if (normalLyricsVisible) previewHeight + 24.dp else 16.dp
+            normalLyricsVisible -> previewHeight + 16.dp
+            else -> 0.dp
+        }
         val album = poster?.let { LocalDensity.current.playerPosterLayout(maxWidth, normalPaneHeight, it.height) }
-        val normalSlot = album?.side ?: playerCoverSlot(maxWidth, normalPaneHeight, normalLyricsHeight)
+        val normalSlot = album?.side ?: playerCoverSlot(if (beside) maxWidth * 0.34f else maxWidth, normalPaneHeight, reservedHeight)
         val floatingSide = when {
             targetLandscape != null -> targetLandscape.coverSideDp.dp
             lyricsInCover -> minOf(maxWidth * 0.75f, immersivePaneHeight * 0.40f)
             else -> minOf(maxWidth * 0.85f, maxHeight * 0.70f, 420.dp)
         }
         // 只有沉浸进度改变占位。三种样式共享中心和上下边界，缩小封面不会挤动下面的文字。
-        val slot = lerp(normalSlot, floatingSide, t)
+        // 并排时先让歌词移到封面下方，再展开；反向退出沿同一条路径。
+        val coverTravel = if (beside) ((t - 0.25f) / 0.75f).coerceIn(0f, 1f) else t
+        val slot = lerp(normalSlot, floatingSide, coverTravel)
         val normalBelowCover = if (normalLyricsVisible) previewHeight + 24.dp else 12.dp
         val remaining = (normalPaneHeight - normalSlot - (album?.reservedHeight ?: normalBelowCover)).coerceAtLeast(0.dp)
         val extraCoverToTitle = if (album != null) (remaining * 0.25f).coerceAtMost(4.dp) else 0.dp
-        val roomyLyrics = largePortrait && normalLyricsVisible
+        val roomyLyrics = largePortrait && !compactPortrait && normalLyricsVisible
         val normalTop = when {
             poster != null -> (remaining - extraCoverToTitle).coerceAtLeast(0.dp) * 0.55f
+            compactPortrait -> {
+                val below = if (normalLyricsVisible && !beside) previewHeight + 12.dp else 0.dp
+                (normalPaneHeight - normalSlot - below).coerceAtLeast(0.dp) / 2
+            }
             roomyLyrics -> minOf(12.dp, remaining)
             normalLyricsVisible && !compact -> remaining
             else -> remaining / 2
@@ -2412,9 +2438,9 @@ private fun PlayerCoverPage(
             normalLyricsVisible -> previewHeight
             else -> 0.dp
         }
-        val lyricHeight = lerp(previewSlot, immersiveLyricHeight, t)
+        val lyricHeight = lerp(previewSlot, immersiveLyricHeight, coverTravel)
         // 在屏幕坐标中定位当前句。海报直接在最终焦点淡入，预览提前靠近终点，退回时原路返回。
-        val focusShift = if (portraitSpace != null && t > 0f && t < 1f) {
+        val focusShift = if (!beside && portraitSpace != null && t > 0f && t < 1f) {
             val from = portraitSpace.normalOrigin + normalTop + normalSlot + previewSlot / 2
             val to = immersiveTop + floatingSide + immersiveTimeHeight + immersiveLyricHeight / 2
             (to - from) * (1f - t) * (if (normalLyricsVisible) t else 1f)
@@ -2432,7 +2458,11 @@ private fun PlayerCoverPage(
             val preview = lyricsModifier.testTag("player-mini-lyrics")
             if (previewMode && opacity == null) {
                 // 保留原有热区，等待期间不渲染或朗读「暂无歌词」。
-                Spacer(preview.clickable(onClickLabel = "查看歌词", onClick = onNavigateToLyrics))
+                val interactions = remember { MutableInteractionSource() }
+                Spacer(preview.clickable(
+                    interactionSource = interactions, indication = null,
+                    onClickLabel = "查看歌词", onClick = onNavigateToLyrics,
+                ).contentPressFeedback(interactions))
             } else key(track?.audioUid, lyricContentKey(lines)) {
                 LyricsViewport(
                     lines = lines, position = position,
@@ -2440,13 +2470,13 @@ private fun PlayerCoverPage(
                     mini = previewMode, immersive = !previewMode,
                     previewProgress = if (normalLyricsVisible && !twoPanes) t else 0f,
                     frameState = frame, motionEnabled = motionEnabled,
-                    centered = (centered && (!compact || immersive)) || largePortrait,
+                    centered = (centered && (!compact || immersive)) || largePortrait || compactPortrait,
                     miniCoverRoundness = if (previewMode && !twoPanes && roundCover) roundness else null,
                     modifier = preview
                         .then(
                             when {
                                 !previewMode || roomyLyrics -> Modifier.lyricViewportFade()
-                                !compact -> Modifier.lyricViewportFade(0.14f)
+                                !compact && previewHeight > lineHeight -> Modifier.lyricViewportFade(0.14f)
                                 else -> Modifier
                             },
                         )
@@ -2483,18 +2513,27 @@ private fun PlayerCoverPage(
                 }
             }
         }
-        if (targetLandscape != null) {
+        if (targetLandscape != null || beside) {
+            val coverX = targetLandscape?.coverXDp?.dp ?: (maxWidth - slot) / 2 * coverTravel
+            val coverY = targetLandscape?.coverYDp?.dp ?: topSpace
             Box(Modifier.fillMaxSize()) {
                 Column(
-                    Modifier.offset(x = targetLandscape.coverXDp.dp, y = targetLandscape.coverYDp.dp).width(slot),
+                    Modifier.offset(x = coverX, y = coverY).width(slot),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(Modifier.size(slot), contentAlignment = Alignment.Center) { artwork(18) }
                     trackTime()
                 }
-                lyricsContent(Modifier.offset(x = targetLandscape.lyricsXDp.dp, y = targetLandscape.lyricsYDp.dp)
-                    .size(targetLandscape.lyricsWidthDp.dp, targetLandscape.lyricsHeightDp.dp)
-                    .graphicsLayer { alpha = immersion.value })
+                if (targetLandscape != null) {
+                    lyricsContent(Modifier.offset(x = targetLandscape.lyricsXDp.dp, y = targetLandscape.lyricsYDp.dp)
+                        .size(targetLandscape.lyricsWidthDp.dp, targetLandscape.lyricsHeightDp.dp)
+                        .graphicsLayer { alpha = immersion.value })
+                } else {
+                    // 与预览转正文同步，正文开始换行时已是完整列宽。
+                    val x = (normalSlot + 12.dp) * (2f - 4f * t).coerceIn(0f, 1f)
+                    val y = lerp((normalPaneHeight - previewSlot) / 2, coverY + slot + timeHeight + 12.dp, (4f * t).coerceAtMost(1f))
+                    lyricsContent(Modifier.offset(x, y).size((paneWidth - x).coerceAtLeast(0.dp), lyricHeight))
+                }
             }
         } else {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

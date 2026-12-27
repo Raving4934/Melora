@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -158,6 +159,36 @@ class PlayerWindowAndActionsTest {
         } catch (timeout: ComposeTimeoutException) {
             throw AssertionError("队列未进入可见区域，转场=${back.transition}\n${compose.onRoot().printToString()}", timeout)
         }
+    }
+
+    @Test fun narrowSplitKeepsAllSecondaryActionsOnOneLine() {
+        show(DpSize(258.dp, 510.dp), 1f, false)
+        compose.onNodeWithTag("player-artwork").assertWidthIsAtLeast(120.dp)
+        val buttons = listOf(
+            hasContentDescription("循环模式"), hasContentDescription("定时与播放设置"),
+            hasContentDescription("音效设置") or hasContentDescription("音效已开启"),
+            hasContentDescription("播放队列"), hasContentDescription("更多操作"),
+        ).map { compose.onNode(it).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot }
+        assertTrue("窄窗按钮需要同排且互不覆盖 $buttons", buttons.zipWithNext().all { (a, b) ->
+            kotlin.math.abs(a.center.y - b.center.y) <= 1f && a.right <= b.left
+        })
+    }
+
+    @Test fun shortPortraitReservesSpaceForArtworkAndWholeMiniLines() {
+        show(DpSize(390.dp, 425.dp), 1f, true)
+        compose.onNodeWithTag("player-artwork").assertWidthIsAtLeast(94.dp)
+        val preview = compose.onNodeWithTag("player-mini-lyrics").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val height = preview.bottom - preview.top
+        assertTrue("迷你歌词按整行收起 $preview", height in 77.dp..79.dp || height in 131.dp..133.dp)
+    }
+
+    @Test fun largeFontSquarePlayerKeepsCurrentLineReadable() {
+        show(DpSize(300.dp, 300.dp), 1.8f, true)
+        val cover = compose.onNodeWithTag("player-artwork").assertWidthIsAtLeast(40.dp).fetchSemanticsNode().boundsInRoot
+        // Android 14 及以上按实际字号非线性缩放。
+        val line = with(Density(1f, 1.8f)) { 24.sp.toDp() }
+        val lyrics = compose.onNodeWithTag("player-mini-lyrics").assertHeightIsAtLeast(line).fetchSemanticsNode().boundsInRoot
+        assertTrue("封面与当前句不能重叠 $cover $lyrics", !cover.overlaps(lyrics))
     }
 
     @Test fun squarePlayerKeepsCoverAndReadingPagesReachable() {

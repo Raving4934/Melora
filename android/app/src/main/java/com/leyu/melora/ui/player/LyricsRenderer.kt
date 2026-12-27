@@ -31,7 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -107,6 +107,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.leyu.melora.playback.*
+import com.leyu.melora.ui.common.contentPressFeedback
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -595,6 +596,9 @@ internal fun interludeDotVisuals(
     }
 }
 
+internal val MiniLyricGap = 3.dp
+internal fun miniLyricLineHeight(fontSizeSp: Float) = maxOf(24f, fontSizeSp * 1.5f).sp
+
 /**
  * 统一歌词视口上下缓冲，主歌词页和沉浸页共用同一离屏 alpha mask。
  * 调用方只需把它放在视口尺寸 modifier 之后；不要再叠加另一层 DstIn mask。
@@ -721,7 +725,7 @@ internal fun LyricsViewport(
         (start + (IMMERSIVE_LYRICS_FONT_SIZE_SP - start) * previewProgress * previewProgress) / fontSize
     } else 1f
     val lineHeightMultiplier = if (immersiveMode) IMMERSIVE_LYRICS_LINE_HEIGHT_MULTIPLIER else 1.3f
-    val miniLineHeight = maxOf(24f, fontSize * 1.5f).sp
+    val miniLineHeight = miniLyricLineHeight(fontSize)
     val style = baseStyle.copy(fontSize = fontSize.sp, lineHeight = if (mini) miniLineHeight else (fontSize * lineHeightMultiplier).sp,
         fontWeight = when {
             immersive && !mini -> FontWeight.Bold
@@ -829,7 +833,7 @@ internal fun LyricsViewport(
         val enter = if (animate) fadeIn(tween(150)) else EnterTransition.None
         val exit = if (animate) fadeOut(tween(220)) else ExitTransition.None
         val rowSpacingDp = when {
-            mini -> 3.dp
+            mini -> MiniLyricGap
             immersiveMode -> (fontSize * IMMERSIVE_LYRICS_SPACING_MULTIPLIER).dp
             else -> maxOf(14f, fontSize * 0.66f).dp
         }
@@ -961,6 +965,7 @@ internal fun LyricsViewport(
                             val widthForCover = { 1f - (1f - fraction.value) * miniCoverRoundness.value * taper }
                             widthForCover
                         } else null
+                        val interactions = if (mini && onLineClick != null) remember { MutableInteractionSource() } else null
                         Column(Modifier.fillMaxWidth().then(
                             if (rowInterlude != null) Modifier.drawWithContent {
                                 drawContent()
@@ -979,8 +984,8 @@ internal fun LyricsViewport(
                             } else Modifier
                         ).clickable(
                             enabled = onLineClick != null,
-                            interactionSource = null,
-                            indication = if (mini) LocalIndication.current else null,
+                            interactionSource = interactions,
+                            indication = null,
                         ) {
                             if (mini) {
                                 onLineClick?.invoke(line)
@@ -993,7 +998,9 @@ internal fun LyricsViewport(
                                 browsing = false
                                 showBrowseGuide = false
                             }
-                        }, horizontalAlignment = alignment) {
+                        }.then(
+                            if (interactions == null) Modifier else Modifier.contentPressFeedback(interactions),
+                        ), horizontalAlignment = alignment) {
                             Column(Modifier.fillMaxWidth()
                                 .graphicsLayer {
                                     alpha = if (eInk) 1f else (if (line.isBackground) 0.78f else 1f) * depthAlpha.value

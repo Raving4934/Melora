@@ -376,6 +376,35 @@ class PlayerLyricsPagingTest {
             (cover.left.value + cover.right.value) / 2f, 1f)
     }
 
+    @Test fun sideBySideLyricsClearTheCoverThroughoutImmersion() {
+        resizedViewport.value = DpSize(258.dp, 330.dp)
+        testDensity.value = Density(2f, 1.8f)
+        val line = "分屏长句测试文字需要超过封面旁边的可用宽度"
+        showPlayer(lines = listOf(LyricLine(0, line)))
+        compose.onNode(hasText(line) and hasAnyAncestor(hasTestTag("player-mini-lyrics")), useUnmergedTree = true).assertIsDisplayed()
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        val initial = bounds("player-artwork")
+        assertTrue(initial.right <= bounds("player-mini-lyrics").left)
+        compose.mainClock.autoAdvance = false
+        try {
+            for (entering in listOf(true, false)) {
+                compose.runOnIdle { immersiveState.value = entering }
+                repeat(18) { frame ->
+                    compose.mainClock.advanceTimeBy(32)
+                    val cover = bounds("player-artwork")
+                    val lyrics = bounds("player-mini-lyrics")
+                    assertTrue("进入=$entering 帧=$frame 封面=$cover 歌词=$lyrics",
+                        !cover.overlaps(lyrics) && lyrics.height > 0f)
+                }
+                compose.mainClock.advanceTimeBy(900)
+                if (entering) assertTrue(bounds("player-artwork").bottom <= bounds("player-mini-lyrics").top)
+            }
+            assertEquals(initial, bounds("player-artwork"))
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
     @Test fun coverStyleChangesAnimateArtworkGeometryAndRetargetWithoutMovingChrome() {
         showPlayer()
         compose.mainClock.autoAdvance = false

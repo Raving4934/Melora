@@ -503,6 +503,7 @@ internal fun FullPlayerControls(
     queueOpen: Boolean,
     compact: Boolean,
     shared: Boolean,
+    compactLandscape: Boolean,
     gap: Dp,
 ) {
     val skipBurstGate = remember { PlayerSkipBurstGate() }
@@ -578,14 +579,22 @@ internal fun FullPlayerControls(
             Primary(Modifier, Modifier.size(if (compact) 52.dp else 68.dp))
         }
         Spacer(Modifier.height(gap))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val button = if (compact) Modifier.size(40.dp) else Modifier
+        val actions = Modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding)
+        @Composable fun Secondary(cell: Modifier) {
+            val button = if (compact) cell.size(40.dp) else cell
             PlaybackOptions(button)
             QueueAndMore(button)
+        }
+        if (compactLandscape) {
+            // 横屏左栏可滚动，极窄时保留按钮触控宽度。
+            FlowRow(actions, horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Secondary(Modifier)
+            }
+        } else {
+            // 单栏的控制区固定在底部，窄窗等分五格，常规宽度保留原尺寸。
+            Row(actions, horizontalArrangement = Arrangement.SpaceBetween) {
+                Secondary(Modifier.weight(1f, fill = false))
+            }
         }
     }
 }
