@@ -246,22 +246,26 @@ class SourceResolverMatchingTest {
     }
 
     @Test
-    fun localMetadataScoreAllowsMissingArtistOnlyWithStrongDurationEvidence() {
+    fun localMatchCanUseDurationOrAlbumWhenArtistIsMissing() {
         val local = song(source = "local", songmid = "local-1", name = "夜曲", singer = "", album = "", interval = "03:46")
         val exact = song(source = "kw", songmid = "exact", name = "夜曲", singer = "周杰伦", album = "十一月的萧邦", interval = "03:48")
         val wrongDuration = song(source = "kw", songmid = "wrong", name = "夜曲", singer = "周杰伦", album = "十一月的萧邦", interval = "04:20")
 
-        assertEquals(12, SourceResolver.localMetadataScore(local, exact))
-        assertNull(SourceResolver.localMetadataScore(local, wrongDuration))
-        assertNull(SourceResolver.localMetadataScore(local.copyRaw(album = "另一张专辑"), exact))
+        assertNull(SourceResolver.alternativeScore(local, exact))
+        assertEquals(12, SourceResolver.alternativeScore(local, exact, requireArtist = false))
+        val sameAlbum = local.copyRaw(album = exact.albumName)
+        assertEquals(14, SourceResolver.alternativeScore(sameAlbum, exact, requireArtist = false))
+        assertEquals(10, SourceResolver.alternativeScore(sameAlbum.copyRaw(interval = ""), exact, requireArtist = false))
+        assertNull(SourceResolver.alternativeScore(local, wrongDuration, requireArtist = false))
+        assertNull(SourceResolver.alternativeScore(local.copyRaw(album = "另一张专辑"), exact, requireArtist = false))
     }
 
     @Test
-    fun localMetadataScoreKeepsStrictArtistMatchingWhenArtistExists() {
+    fun localMatchKeepsStrictArtistMatchingWhenArtistExists() {
         val local = song(source = "local", songmid = "local-1", name = "夜曲", singer = "周杰伦", album = "十一月的萧邦", interval = "03:46")
         val wrongArtist = song(source = "kw", songmid = "wrong", name = "夜曲", singer = "其他歌手", album = "十一月的萧邦", interval = "03:46")
 
-        assertNull(SourceResolver.localMetadataScore(local, wrongArtist))
+        assertNull(SourceResolver.alternativeScore(local, wrongArtist, requireArtist = false))
     }
 
     @Test

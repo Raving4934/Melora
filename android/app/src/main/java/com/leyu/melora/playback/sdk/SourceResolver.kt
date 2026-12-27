@@ -720,7 +720,6 @@ object SourceResolver {
         timeoutMs: Long,
         requireArtist: Boolean = true,
         cacheNamespace: String = "",
-        score: (OnlineSong, OnlineSong) -> Int? = ::alternativeScore,
         force: Boolean = false,
         search: suspend (String) -> List<OnlineSong>,
     ): List<OnlineSong> {
@@ -735,7 +734,7 @@ object SourceResolver {
                         withTimeoutOrNull(timeoutMs) {
                             search("${song.name} ${song.singer}".trim()).mapNotNull { candidate ->
                                 if (candidate.source != targetSource) return@mapNotNull null
-                                score(song, candidate)?.let { it to candidate }
+                                alternativeScore(song, candidate, requireArtist)?.let { it to candidate }
                             }.sortedByDescending { it.first }.map { it.second }.distinctBy { it.uid }
                         }.orEmpty()
                     }
@@ -770,15 +769,17 @@ object SourceResolver {
         versionTags(song.name, song.albumName).joinToString(","),
     ).joinToString("|")
 
-    /** 同名不等于同录音：歌手与版本必须一致；缺失时长时额外要求同专辑。 */
-    internal fun alternativeScore(song: OnlineSong, candidate: OnlineSong): Int? {
+    /** 换源要求歌手相同。仅本地补全允许歌手缺失，此时已知专辑不能冲突。 */
+    internal fun alternativeScore(song: OnlineSong, candidate: OnlineSong, requireArtist: Boolean = true): Int? {
         if (song.isBookChapter || candidate.isBookChapter || song.source.isBlank() || song.songmid.isBlank() ||
             candidate.source.isBlank() || candidate.songmid.isBlank()
         ) return null
         val name = recordingTextKey(song.name)
         if (name.isBlank() || recordingTextKey(candidate.name) != name) return null
         val artists = artistNames(song.singer)
-        if (artists.isEmpty() || artists != artistNames(candidate.singer)) return null
+        if (artists.isEmpty()) {
+            if (requireArtist || !compatibleKnownAlbums(song.albumName, candidate.albumName)) return null
+        } else if (artists != artistNames(candidate.singer)) return null
         if (!sameRecordingVersion(song, candidate)) return null
 
         val album = recordingTextKey(song.albumName)
@@ -786,28 +787,12 @@ object SourceResolver {
         val knownDurations = song.intervalSeconds > 0 && candidate.intervalSeconds > 0
         if (knownDurations && kotlin.math.abs(candidate.intervalSeconds - song.intervalSeconds) > 5) return null
         if (!knownDurations && !albumMatch) return null
-        return 12 + (if (albumMatch) 2 else 0) + (if (knownDurations) 2 else 0)
-    }
-
-    /**
-     * 本地文件可能没有歌手标签；此时只在“同名 + 同版本 + 时长接近”证据充分时放宽歌手约束。
-     * 在线换源仍使用 alternativeScore 的严格歌手匹配，不受这里影响。
-     */
-    internal fun localMetadataScore(song: OnlineSong, candidate: OnlineSong): Int? {
-        if (artistNames(song.singer).isNotEmpty()) return alternativeScore(song, candidate)
-        if (song.isBookChapter || candidate.isBookChapter || song.source.isBlank() || song.songmid.isBlank() ||
-            candidate.source.isBlank() || candidate.songmid.isBlank()
-        ) return null
-        val name = recordingTextKey(song.name)
-        if (name.isBlank() || recordingTextKey(candidate.name) != name) return null
-        if (!sameRecordingVersion(song, candidate)) return null
-        if (!compatibleKnownAlbums(song.albumName, candidate.albumName)) return null
-        val album = recordingTextKey(song.albumName)
-        val albumMatch = album.isNotEmpty() && recordingTextKey(candidate.albumName) == album
-        val knownDurations = song.intervalSeconds > 0 && candidate.intervalSeconds > 0
-        if (knownDurations && kotlin.math.abs(candidate.intervalSeconds - song.intervalSeconds) > 5) return null
-        if (!knownDurations && !albumMatch) return null
-        return 8 + (if (albumMatch) 2 else 0) + (if (knownDurations) 4 else 0)
+        val score = when {
+            artists.isEmpty() && !knownDurations -> 8
+            artists.isNotEmpty() && knownDurations -> 14
+            else -> 12
+        }
+        return score + if (albumMatch) 2 else 0
     }
 
     private val punctuation = Regex("[\\p{P}\\p{Z}\\s]+")
@@ -874,7 +859,6 @@ object SourceResolver {
             timeoutMs = ALT_SEARCH_REQUEST_TIMEOUT_MS,
             requireArtist = false,
             cacheNamespace = LOCAL_MATCH_CACHE,
-            score = ::localMetadataScore,
             force = force,
         ) { keyword -> search(source, keyword) }
 
@@ -919,7 +903,7 @@ object SourceResolver {
     private fun selectLocalInfoMatch(song: OnlineSong, matches: List<OnlineSong>): OnlineSong? {
         val versions = song.localInfoVersions()
         val candidates = matches.mapNotNull { candidate ->
-            val score = localMetadataScore(song, candidate) ?: return@mapNotNull null
+            val score = alternativeScore(song, candidate, requireArtist = false) ?: return@mapNotNull null
             val artists = artistNames(candidate.singer)
             if (artists.isEmpty() || !compatibleKnownAlbums(song.albumName, candidate.albumName) ||
                 versions != candidate.localInfoVersions()
