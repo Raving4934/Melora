@@ -421,7 +421,7 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
                     onCheckedChange = MeloraSettings::updatePauseOnOtherAudio)
                 SettingsDivider(Modifier.padding(horizontal = 14.dp))
 
-                SwitchItem("模拟逐字歌词", "普通歌词按句长和文本估算高亮进度，优先使用原有逐字时间", simulateWordLyrics) {
+                SwitchItem("模拟逐字歌词", "让普通歌词也能逐字高亮", simulateWordLyrics) {
                     MeloraSettings.updateSimulateWordLyrics(it)
                 }
             }
@@ -451,7 +451,7 @@ internal fun PlaybackSettingsSubPage(split: Boolean) {
             SettingsCard(contentPadding = PaddingValues(0.dp)) {
                 AudioQualitySetting(
                     title = "WiFi 网络音质",
-                    subtitle = "WIFI/以太网首选音质，不可用时自动降级",
+                    subtitle = "首选音质，不可用时自动降级",
                     value = wifiQuality,
                     onSelect = MeloraSettings::updatePlayQualityWifi,
                     edgePadding = PaddingValues(top = 4.dp),

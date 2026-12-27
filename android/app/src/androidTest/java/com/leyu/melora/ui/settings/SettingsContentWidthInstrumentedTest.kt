@@ -337,6 +337,7 @@ class SettingsContentWidthInstrumentedTest {
             compose.onNode(focus).assertIsDisplayed()
             val toggle = hasContentDescription("模拟逐字歌词")
             compose.onNode(hasScrollAction()).performScrollToNode(toggle)
+            compose.onNodeWithText("让普通歌词也能逐字高亮").assertIsDisplayed()
             val row = compose.onNode(toggle)
             row.assertIsDisplayed().assertIsOn().performClick()
             row.assertIsOff()
@@ -395,7 +396,7 @@ class SettingsContentWidthInstrumentedTest {
                 compose.onNode(hasText(setting) and hasText("母带优先")).assertIsDisplayed()
             }
 
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText("WIFI/以太网首选音质，不可用时自动降级"))
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("首选音质，不可用时自动降级"))
             chooseMaster("WiFi 网络音质", "320k 高品", touchNearTop = true)
             assertEquals("master", MeloraSettings.playQualityWifi.value)
             assertEquals("128k", MeloraSettings.playQualityMobile.value)
