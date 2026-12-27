@@ -15,13 +15,15 @@ fn encode<const WIDTH: usize>(input: &[u8], output: &mut [u8]) -> usize {
     if !extra.is_empty() || input.len() > frames.len() {
         return 0;
     }
-    let scale = (1u32 << (8 * WIDTH - 1)) as f64;
+    // 乘二的整数次幂只改变指数。宽整数先按半格远离零舍入，再饱和到目标范围。
+    let scale = 1i64 << (8 * WIDTH - 1);
     for (&sample, dst) in input.iter().zip(frames) {
         let sample = f32::from_le_bytes(sample);
         let value = if WIDTH == 2 {
             (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i32
         } else if sample.is_finite() {
-            (sample as f64 * scale).round().clamp(-scale, scale - 1.0) as i32
+            let rounded = (sample * scale as f32).round() as i32;
+            rounded.clamp(-scale as i32, (scale - 1) as i32)
         } else {
             0
         };
