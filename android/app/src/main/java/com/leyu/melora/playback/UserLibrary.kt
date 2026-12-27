@@ -131,13 +131,7 @@ object UserLibrary {
 
     /** 事务内的候选值：变换只改这个快照，写盘成功后才向观察者发布。 */
     internal class Snapshot {
-        var favoriteUids = UserLibrary.favoriteUids.value
-            private set
         var favorites: List<OnlineSong> = UserLibrary.favorites.value
-            set(value) {
-                field = value
-                favoriteUids = value.mapTo(linkedSetOf()) { it.uid }
-            }
         var recents: List<OnlineSong> = recordedRecents
         var playlists: List<UserPlaylist> = UserLibrary.playlists.value
         var favoritePlaylists: List<OnlinePlaylist> = UserLibrary.favoritePlaylists.value
@@ -147,16 +141,24 @@ object UserLibrary {
         var searchHistory: List<String> = UserLibrary.searchHistory.value
         var historyClearedAt: Long = UserLibrary.historyClearedAt
 
+        fun removedTracks(next: Snapshot): Int {
+            val lists = if (playlists === next.playlists) 0
+                else playlists.sumOf { it.songs.size } - next.playlists.sumOf { it.songs.size }
+            return favorites.size - next.favorites.size + lists
+        }
+
         fun playbackTimestamp(): Long = maxOf(System.currentTimeMillis(), historyClearedAt + 1)
             .coerceAtMost(MAX_LIBRARY_TIMESTAMP)
     }
 
     private fun publish(snapshot: Snapshot, sync: Boolean = true) {
+        val ids = if (favorites.value === snapshot.favorites) favoriteUids.value
+            else snapshot.favorites.mapTo(linkedSetOf()) { it.uid }
         historyClearedAt = snapshot.historyClearedAt
         favorites.value = snapshot.favorites
         recordedRecents = snapshot.recents
         recents.value = snapshot.recents.take(MAX_RECENTS)
-        favoriteUids.value = snapshot.favoriteUids
+        favoriteUids.value = ids
         favoritePlaylists.value = snapshot.favoritePlaylists
         favoriteAlbums.value = snapshot.favoriteAlbums
         favoriteArtists.value = snapshot.favoriteArtists
@@ -221,7 +223,8 @@ object UserLibrary {
 
     private fun commit(previous: Snapshot?, next: Snapshot, sync: Boolean = true) {
         val saved = LibraryDatabase.save(file, prior, previous, next, recoveryId)
-        prior = previous.takeIf { saved != file }
+        // 大批删除后只在磁盘保留回退点，下一次从较小的当前库复制基线。
+        prior = previous?.takeIf { saved != file && it.removedTracks(next) < 1024 }
         file = saved
         publish(next, sync)
     }
