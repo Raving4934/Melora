@@ -34,6 +34,7 @@ class RustProbe : Instrumentation() {
 
     override fun onStart() {
         val status = runCatching {
+            if (only == "stream") return@runCatching stream()
             require(only in listOf("", "kt", "rs"))
             if (only != "kt") System.loadLibrary("probe")
             if (only.isEmpty()) checkPcmBoundaries()
@@ -50,6 +51,59 @@ class RustProbe : Instrumentation() {
     }
 
     private fun direct(n: Int): ByteBuffer = ByteBuffer.allocateDirect(n).order(ByteOrder.LITTLE_ENDIAN)
+
+    // 同一个入口分别在前后两个版本上运行。首轮校验不计时，后续只消费缓冲区。
+    private fun stream() {
+        for (rate in listOf(44_100, 96_000, 384_000)) {
+            val input = signal(rate)
+            val format = Format.Builder().setSampleRate(rate).setChannelCount(2)
+                .setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
+            for ((encoding, speed) in listOf(
+                C.ENCODING_PCM_16BIT to 1f, C.ENCODING_PCM_24BIT to 1f, C.ENCODING_PCM_32BIT to 1f,
+                C.ENCODING_PCM_FLOAT to 1.5f, C.ENCODING_PCM_24BIT to 1.5f, C.ENCODING_PCM_16BIT to 0.75f,
+            )) {
+                val cpu = LongArray(8)
+                val elapsed = LongArray(cpu.size * ((rate + 1023) / 1024))
+                val digest = java.util.zip.CRC32()
+                var count = 0
+                var bytes = 0
+                var pss = 0L
+                val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor())
+                for (round in -3 until cpu.size) {
+                    val pipe = PcmPipeline(format, null, encoding, true, speed != 1f, PlaybackParameters(speed), chain)
+                    var written = 0
+                    val sink: (ByteBuffer) -> Boolean = {
+                        written += it.remaining()
+                        if (round == -3) digest.update(it) else it.position(it.limit())
+                        true
+                    }
+                    input.clear()
+                    val start = Debug.threadCpuTimeNanos()
+                    while (input.position() < input.capacity()) {
+                        input.limit(minOf(input.capacity(), input.position() + 1024 * 8))
+                        val t = System.nanoTime()
+                        check(pipe.write(input, sink))
+                        if (round >= 0) elapsed[count++] = System.nanoTime() - t
+                    }
+                    check(pipe.drain(true, sink))
+                    if (round >= 0) cpu[round] = Debug.threadCpuTimeNanos() - start
+                    if (round == -3) bytes = written
+                    check(written > 0 && written == bytes)
+                    if (round == -1) {
+                        Runtime.getRuntime().gc()
+                        Thread.sleep(60)
+                        pss = Debug.getPss()
+                    }
+                    pipe.reset()
+                }
+                check(count == elapsed.size)
+                elapsed.sort()
+                report.appendLine("stream $rate/$encoding/$speed bytes=$bytes crc=${digest.value} cpuNs=${cpu.joinToString(",")} " +
+                    "p95Ns=${elapsed[count * 95 / 100]} p99Ns=${elapsed[count * 99 / 100]} pssKiB=$pss")
+            }
+        }
+        report.appendLine("OK streams=18")
+    }
 
     private fun checkPcmBoundaries() {
         for (bits in listOf(16, 24, 32)) {
