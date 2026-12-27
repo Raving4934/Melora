@@ -14,8 +14,15 @@ unsafe extern "C" fn pack_pcm(
     pcm::pack(input, output, width)
 }
 
+mod resample;
 mod tempo;
+use resample::Resampler;
 use tempo::Tempo;
+
+enum Processor {
+    Tempo(Tempo),
+    Rate(Resampler),
+}
 
 // 播放线程独占处理器。从 flush 到最后一块输出或 reset，调用方持有唯一句柄。
 #[no_mangle]
@@ -26,7 +33,7 @@ extern "C" fn tempo_create(
     pitch: f32,
     output: i32,
     float: u8,
-) -> *mut Tempo {
+) -> *mut Processor {
     if rate < 400
         || channels <= 0
         || output <= 0
@@ -37,38 +44,68 @@ extern "C" fn tempo_create(
     {
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(Tempo::new(
+    Box::into_raw(Box::new(Processor::Tempo(Tempo::new(
         rate as usize,
         channels as usize,
         speed,
         pitch,
         output as usize,
         float != 0,
-    )))
+    ))))
 }
 
-// 空输入标记 EOS。一次回传待处理和可读字节数，查询时钟与 isEnded 无需再次跨 JNI。
 #[no_mangle]
-unsafe extern "C" fn tempo_queue(state: &mut Tempo, input: *const u8, size: usize) -> i64 {
-    if input.is_null() {
-        state.end();
-    } else {
-        state.queue(std::slice::from_raw_parts(input, size));
+extern "C" fn resampler_create(
+    step: i32,
+    phases: i32,
+    channels: i32,
+    symmetric: u8,
+) -> *mut Processor {
+    if step <= 0 || phases <= 0 || channels <= 0 {
+        return std::ptr::null_mut();
     }
-    ((state.pending_bytes() as i64) << 32) | state.output_bytes() as i64
+    Box::into_raw(Box::new(Processor::Rate(Resampler::new(
+        step as usize,
+        phases as usize,
+        channels as usize,
+        symmetric != 0,
+    ))))
+}
+
+// 空输入标记 EOS。高 32 位仅供倍速时钟计算，低 32 位是本次可读字节数。
+#[no_mangle]
+unsafe extern "C" fn dsp_queue(state: &mut Processor, input: *const u8, size: usize) -> i64 {
+    let input = (!input.is_null()).then(|| std::slice::from_raw_parts(input, size));
+    match state {
+        Processor::Rate(rate) => rate.queue(input) as i64,
+        Processor::Tempo(tempo) => {
+            match input {
+                Some(data) => tempo.queue(data),
+                None => tempo.end(),
+            }
+            ((tempo.pending_bytes() as i64) << 32) | tempo.output_bytes() as i64
+        }
+    }
 }
 
 #[no_mangle]
-unsafe extern "C" fn tempo_read(state: &mut Tempo, output: *mut u8, size: usize) -> usize {
-    state.read(std::slice::from_raw_parts_mut(output, size))
+unsafe extern "C" fn dsp_read(state: &mut Processor, output: *mut u8, size: usize) -> usize {
+    let buffer = std::slice::from_raw_parts_mut(output, size);
+    match state {
+        Processor::Rate(rate) => rate.read(buffer),
+        Processor::Tempo(tempo) => tempo.read(buffer),
+    }
 }
 
 #[no_mangle]
-extern "C" fn tempo_flush(state: &mut Tempo) {
-    state.flush();
+extern "C" fn dsp_flush(state: &mut Processor) {
+    match state {
+        Processor::Rate(rate) => rate.flush(),
+        Processor::Tempo(tempo) => tempo.flush(),
+    }
 }
 
 #[no_mangle]
-unsafe extern "C" fn tempo_release(state: *mut Tempo) {
+unsafe extern "C" fn dsp_release(state: *mut Processor) {
     drop(Box::from_raw(state));
 }

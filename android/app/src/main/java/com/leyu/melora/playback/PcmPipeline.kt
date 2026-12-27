@@ -17,10 +17,6 @@ import com.leyu.melora.playback.local.NativeDsdToPcm
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.PI
-import kotlin.math.ceil
-import kotlin.math.cos
-import kotlin.math.sin
 
 internal interface AudioPipeline : Closeable {
     fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean
@@ -29,7 +25,7 @@ internal interface AudioPipeline : Closeable {
     fun reset()
 
     /** 旧段排空后只释放自有资源，共享处理器继续供下一段使用。 */
-    override fun close() = Unit
+    override fun close()
 }
 
 internal fun canDecimatePcm(input: Int, output: Int): Boolean =
@@ -51,6 +47,7 @@ internal class PcmPipeline(
     outputRate: Int = inputFormat.sampleRate,
 ) : AudioPipeline {
     private val input = AudioProcessor.AudioFormat(inputFormat)
+    private val resampler = if (input.sampleRate == outputRate) null else PcmResampler(input.sampleRate, outputRate)
     private val trim = inputFormat.let { format ->
         val delay = if (start) format.encoderDelay else 0
         if (delay == 0 && format.encoderPadding == 0) null
@@ -65,12 +62,11 @@ internal class PcmPipeline(
         outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
         chain.applyPlaybackParameters(speed)
         // 原速同格式时音效节点直接读写原字宽，切换预设不改变硬件输出。
-        val resample = input.sampleRate != outputRate
-        val floating = resample || speed != PlaybackParameters.DEFAULT ||
+        val floating = resampler != null || speed != PlaybackParameters.DEFAULT ||
             input.encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_FLOAT ||
             (effectsEnabled && input.encoding != encoding)
         if (floating && input.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
-        if (resample) stages.add(PcmResampler(input.sampleRate, outputRate))
+        resampler?.let { stages.add(it) }
         if (effectsEnabled) {
             // Sonic 只在变速时参与，不向它提交原生的 24/32 位整数。
             if (speed == PlaybackParameters.DEFAULT) stages.add(chain.audioProcessors.first())
@@ -116,6 +112,8 @@ internal class PcmPipeline(
     }
 
     override fun reset() { pipeline?.reset() }
+
+    override fun close() { resampler?.reset() }
 }
 
 internal object NativeDsp {
@@ -123,6 +121,7 @@ internal object NativeDsp {
 
     external fun pack(input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer, capacity: Int, width: Int): Int
     external fun create(rate: Int, channels: Int, speed: Float, pitch: Float, outputRate: Int, floats: Boolean): Long
+    external fun createResampler(step: Int, phases: Int, channels: Int, symmetric: Boolean): Long
     external fun queue(handle: Long, input: ByteBuffer?, offset: Int, size: Int): Long
     external fun read(handle: Long, output: ByteBuffer, size: Int): Int
     external fun flush(handle: Long)
@@ -217,11 +216,14 @@ internal class DsdToPcmPipeline(
     }
 
     override fun reset() {
-        close()
+        converter.close()
         pcm.reset()
     }
 
-    override fun close() = converter.close()
+    override fun close() {
+        converter.close()
+        pcm.close()
+    }
 
     private companion object {
         const val DSD_CHUNK_BYTES = 16_384
@@ -238,94 +240,48 @@ private class PcmResampler(inputRate: Int, private val outputRate: Int) : BaseAu
     private val step = inputRate / divisor
     private val phases = outputRate / divisor
     private val symmetric = canDecimatePcm(inputRate, outputRate)
-    private val radius = if (symmetric) 48 * step else ceil(8.0 * step / phases).toInt().coerceIn(8, 64)
-    private val cutoff = 0.94 * minOf(1.0, phases.toDouble() / step)
-    private val taps = if (symmetric) radius else 2 * radius
-    // 44.1 → 48 kHz 只需 160 组。限制系数表在 512 KiB 内，互质大分母按需复用一组工作区。
-    private val cached = phases <= 65_536 / taps
-    private val kernels = Array(if (cached) phases else 1) { phase ->
-        DoubleArray(taps).also { if (cached) fillKernel(it, phase) }
-    }
-    private var samples = FloatArray(0)
-    private var retained = 0
-    // 相对当前缓冲区的窗起点，单位为 1/phases 个输入帧。移走整帧不会改变小数相位。
-    private var next = 0L
-
-    private fun fillKernel(weights: DoubleArray, phase: Int) {
-        val shift = phase.toDouble() / phases
-        for (i in weights.indices) {
-            val d = if (symmetric) i.toDouble() else i - radius + 1 - shift
-            val angle = PI * d / radius
-            val sinc = if (d == 0.0) cutoff else sin(PI * d * cutoff) / (PI * d)
-            weights[i] = if (d == radius.toDouble()) 0.0 else sinc * (0.42 + 0.5 * cos(angle) + 0.08 * cos(2 * angle))
-        }
-        val gain = if (symmetric) 2 * weights.sum() - weights.first() else weights.sum()
-        for (i in weights.indices) weights[i] /= gain
-    }
+    private var handle = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat) =
         AudioProcessor.AudioFormat(outputRate, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        next = 0
-        retained = radius
-        samples = FloatArray(2 * radius * inputAudioFormat.channelCount)
+        if (handle != 0L) NativeDsp.flush(handle)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (inputBuffer.hasRemaining()) convert(inputBuffer)
+        if (!inputBuffer.hasRemaining()) return
+        if (handle == 0L) {
+            handle = NativeDsp.createResampler(step, phases, inputAudioFormat.channelCount, symmetric)
+            check(handle != 0L)
+        }
+        convert(inputBuffer)
+        inputBuffer.position(inputBuffer.limit())
     }
 
     override fun onQueueEndOfStream() {
-        // 下游短写期间上游会重复发送结束信号，不能再次填零或覆盖待取尾包。
-        if (retained > 0) convert(null)
-        retained = 0
+        // 下游短写会重复触发结束信号。尾包交给 Media3 后立即释放，保留未读的输出。
+        if (handle == 0L) return
+        try {
+            convert(null)
+        } finally {
+            release()
+        }
     }
 
     private fun convert(input: ByteBuffer?) {
-        val channels = inputAudioFormat.channelCount
-        val start = retained * channels
-        val frames = input?.remaining()?.div(inputAudioFormat.bytesPerFrame) ?: radius
-        val size = (retained + frames) * channels
-        if (size > samples.size) samples = samples.copyOf(size + radius * channels)
-        if (input == null) samples.fill(0f, start, size)
-        else {
-            input.asFloatBuffer().get(samples, start, frames * channels)
-            input.position(input.limit())
-        }
-        retained += frames
-        // 右侧样本已齐且时长足够才输出。曲末补零只补齐滤波窗口，不计入音频时长。
-        val window = (retained - 2L * radius) * phases - next
-        val duration = if (input == null) window else window + radius * phases
-        val count = minOf((window + step - 1) / step, (duration + step / 2) / step).toInt()
-        if (count <= 0) return
-        val output = replaceOutputBuffer(count * outputAudioFormat.bytesPerFrame)
-        repeat(count) {
-            val offset = (next / phases).toInt() * channels
-            val phase = (next % phases).toInt()
-            val weights = if (cached) kernels[phase] else kernels[0].also { fillKernel(it, phase) }
-            for (channel in 0 until channels) {
-                val first = offset + channel
-                var sum = 0.0
-                if (symmetric) {
-                    val center = first + radius * channels
-                    sum = weights[0] * samples[center]
-                    for (i in 1 until radius) {
-                        val delta = i * channels
-                        sum += weights[i] * (samples[center - delta] + samples[center + delta])
-                    }
-                } else {
-                    for (i in weights.indices) sum += weights[i] * samples[first + (i + 1) * channels]
-                }
-                output.putFloat(sum.toFloat().coerceIn(-1f, 1f))
-            }
-            next += step
-        }
-        output.flip()
-        if (input == null) return
-        val consumed = minOf(next / phases, retained.toLong()).toInt()
-        samples.copyInto(samples, 0, consumed * channels, size)
-        retained -= consumed
-        next -= consumed.toLong() * phases
+        val bytes = Math.toIntExact(NativeDsp.queue(handle, input, input?.position() ?: 0, input?.remaining() ?: 0))
+        check(bytes >= 0)
+        if (bytes == 0) return
+        val output = replaceOutputBuffer(bytes)
+        check(NativeDsp.read(handle, output, bytes) == bytes)
+        output.limit(bytes)
+    }
+
+    override fun onReset() = release()
+
+    private fun release() {
+        if (handle != 0L) NativeDsp.release(handle)
+        handle = 0L
     }
 }

@@ -20,35 +20,41 @@ JNIEXPORT jint JNICALL JNI_DSP(pack)(JNIEnv *env, jobject self, jobject input, j
     return (jint)pack_pcm(src, size, dst, capacity, width);
 }
 
-typedef struct Tempo Tempo;
-extern Tempo *tempo_create(int, int, float, float, int, uint8_t);
-extern int64_t tempo_queue(Tempo *, const uint8_t *, size_t);
-extern size_t tempo_read(Tempo *, uint8_t *, size_t);
-extern void tempo_flush(Tempo *);
-extern void tempo_release(Tempo *);
+typedef struct Processor Processor;
+extern Processor *tempo_create(int, int, float, float, int, uint8_t);
+extern Processor *resampler_create(int, int, int, uint8_t);
+extern int64_t dsp_queue(Processor *, const uint8_t *, size_t);
+extern size_t dsp_read(Processor *, uint8_t *, size_t);
+extern void dsp_flush(Processor *);
+extern void dsp_release(Processor *);
 
 JNIEXPORT jlong JNICALL JNI_DSP(create)(JNIEnv *env, jobject self, jint rate, jint channels,
                                        jfloat speed, jfloat pitch, jint outputRate, jboolean floats) {
     return (jlong)tempo_create(rate, channels, speed, pitch, outputRate, floats);
 }
 
+JNIEXPORT jlong JNICALL JNI_DSP(createResampler)(JNIEnv *env, jobject self, jint step, jint phases,
+                                                jint channels, jboolean symmetric) {
+    return (jlong)resampler_create(step, phases, channels, symmetric);
+}
+
 JNIEXPORT jlong JNICALL JNI_DSP(queue)(JNIEnv *env, jobject self, jlong handle, jobject input,
                                       jint offset, jint size) {
     const uint8_t *src = input ? region(env, input, offset, size) : NULL;
     if (!handle || (input && !src)) return -1;
-    return tempo_queue((Tempo *)handle, src, size);
+    return dsp_queue((Processor *)handle, src, size);
 }
 
 JNIEXPORT jint JNICALL JNI_DSP(read)(JNIEnv *env, jobject self, jlong handle, jobject output, jint size) {
     uint8_t *dst = region(env, output, 0, size);
     if (!handle || !dst) return -1;
-    return (jint)tempo_read((Tempo *)handle, dst, size);
+    return (jint)dsp_read((Processor *)handle, dst, size);
 }
 
 JNIEXPORT void JNICALL JNI_DSP(flush)(JNIEnv *env, jobject self, jlong handle) {
-    tempo_flush((Tempo *)handle);
+    dsp_flush((Processor *)handle);
 }
 
 JNIEXPORT void JNICALL JNI_DSP(release)(JNIEnv *env, jobject self, jlong handle) {
-    tempo_release((Tempo *)handle);
+    dsp_release((Processor *)handle);
 }

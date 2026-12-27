@@ -37,11 +37,10 @@ class RustProbe : Instrumentation() {
             require(only in listOf("", "kt", "rs"))
             if (only != "kt") System.loadLibrary("probe")
             for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
-                val input = signal(rate)
-                for (op in listOf(2, 3)) compare(op, rate, input)
+                compare(2, rate, signal(rate))
             }
             compare(5, 0, library())
-            report.appendLine("OK rows=9 mode=$only pssKiB=${Debug.getPss()}")
+            report.appendLine("OK rows=5 mode=$only pssKiB=${Debug.getPss()}")
         }.exceptionOrNull()
         if (status != null) report.appendLine(status.stackTraceToString())
         finish(if (status == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -126,7 +125,7 @@ class RustProbe : Instrumentation() {
     }
 
     private fun compare(op: Int, rate: Int, input: ByteBuffer) {
-        val capacity = if (op == 3) 48_000 * 8 else input.capacity()
+        val capacity = input.capacity()
         val key = "$op/$rate"
         val native = if (only == "kt") null else direct(capacity)
         val kotlin = if (only == "rs") null else reference(op, rate, input)
@@ -153,7 +152,7 @@ class RustProbe : Instrumentation() {
         check(actual.remaining() == ref.remaining()) { "$key bytes Kotlin=${ref.remaining()} Rust=${actual.remaining()}" }
         val bytes = ref.remaining()
         var error = 0f
-        if (op in 2..3) {
+        if (op == 2) {
             while (actual.hasRemaining()) error = maxOf(error, abs(actual.float - ref.float))
             check(error <= 1e-6f) { "$key maxAbs=$error" }
         } else {
@@ -185,18 +184,6 @@ class RustProbe : Instrumentation() {
 
     private fun reference(op: Int, rate: Int, input: ByteBuffer): () -> ByteBuffer {
         if (op == 5) return { index(input) }
-        if (op == 3) {
-            val format = Format.Builder().setSampleRate(rate).setChannelCount(2).setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
-            val output = direct(48_000 * 8)
-            val sink: (ByteBuffer) -> Boolean = { output.put(it); true }
-            return {
-                val pipe = PcmPipeline(format, null, C.ENCODING_PCM_FLOAT, true, false, PlaybackParameters.DEFAULT,
-                    PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), 48_000)
-                output.clear()
-                check(pipe.write(input, sink) && pipe.drain(true, sink))
-                output.apply { flip() }
-            }
-        }
         val processor = PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
         processor.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))
         return {
