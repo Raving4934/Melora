@@ -7,6 +7,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -218,10 +219,15 @@ abstract class BuildMeloraUsbAudio @Inject constructor(private val execOperation
 abstract class BuildMeloraDsp : Exec() {
     @get:OutputDirectory
     abstract val libraries: DirectoryProperty
+
+    @get:Optional @get:OutputDirectory
+    abstract val notices: DirectoryProperty
 }
 
 val dspSource = layout.projectDirectory.dir("src/main/rust")
 val rustVersion = providers.exec { commandLine("rustc", "--version") }.standardOutput.asText
+val rustLibraryNotice = providers.exec { commandLine("rustc", "--print", "sysroot") }
+    .standardOutput.asText.map { File(it.trim(), "share/doc/rust/COPYRIGHT-library.html") }
 val hostDsp = tasks.register<BuildMeloraDsp>("buildHostMeloraDsp") {
     libraries.set(layout.buildDirectory.dir("hostDsp"))
     inputs.dir(dspSource)
@@ -246,11 +252,16 @@ androidComponents.onVariants { variant ->
         libraries.set(layout.buildDirectory.dir("generated/meloraDsp/$variantName/$variantAbi"))
         inputs.dir(dspSource)
         inputs.file(androidNdkInfo)
+        inputs.file(rustLibraryNotice)
         inputs.property("rustc", rustVersion)
+        val notice = rustLibraryNotice.get()
+        val assets = notices
+        doLast { notice.copyTo(assets.file("licenses/COPYRIGHT-library.html").get().asFile, overwrite = true) }
         commandLine("bash", dspSource.file("build.sh").asFile, libraries.get().asFile.resolve(variantAbi),
             temporaryDir, variantAbi, androidNdkInfo.get().asFile.parentFile, variant.minSdk.apiLevel)
     }
     variant.sources.jniLibs?.addGeneratedSourceDirectory(dsp, BuildMeloraDsp::libraries)
+    variant.sources.assets?.addGeneratedSourceDirectory(dsp, BuildMeloraDsp::notices)
     val buildAudio = tasks.register<BuildMeloraAudio>("build${variantName.replaceFirstChar(Char::uppercaseChar)}MeloraAudio") {
         abi.set(variantAbi)
         minApi.set(variant.minSdk.apiLevel)

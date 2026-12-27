@@ -292,6 +292,26 @@
       ]
     },
     {
+      "id": "rust-standard-library",
+      "name": "Rust 标准库",
+      "scope": "android-runtime",
+      "showInAbout": true,
+      "licenseIds": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "description": "Android 音频处理库 libmelora_dsp.so 静态链接了 Rust 标准库。",
+      "sourcePaths": [
+        "android/app/src/main/rust/build.sh"
+      ],
+      "source": "构建所用 Rust 工具链的 COPYRIGHT-library.html",
+      "sourceUrl": "https://www.rust-lang.org/",
+      "notices": [
+        "The Rust Project Developers (https://thanks.rust-lang.org).",
+        "Rust 标准库采用 Apache 2.0 或 MIT 许可。各文件和依赖的具体声明见 APK 内的 assets/licenses/COPYRIGHT-library.html。"
+      ]
+    },
+    {
       "id": "music-sdk",
       "name": "musicSdk（vendored source）",
       "scope": "android-runtime",
