@@ -4,8 +4,12 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import com.leyu.melora.playback.UserLibrary.RECOVERY_ID
 import com.leyu.melora.playback.UserLibrary.Snapshot
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.UUID
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -45,18 +49,19 @@ internal object LibraryDatabase {
 
     private fun SQLiteDatabase.createSchema() {
         execSQL("CREATE TABLE main.meta(id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, cleared INTEGER, recovery TEXT)")
-        execSQL("CREATE TABLE main.items(id INTEGER PRIMARY KEY, section TEXT NOT NULL, pos INTEGER NOT NULL, data BLOB NOT NULL)")
+        execSQL("CREATE TABLE main.items(id INTEGER PRIMARY KEY, section TEXT NOT NULL, pos INTEGER NOT NULL, span INTEGER NOT NULL, data BLOB NOT NULL)")
         execSQL("CREATE INDEX main.items_order ON items(section,pos)")
-        execSQL("PRAGMA main.user_version=1")
+        execSQL("PRAGMA main.user_version=2")
     }
 
-    private fun SQLiteDatabase.requireSchema() {
-        val version = rawQuery("PRAGMA main.user_version", null).use { it.moveToFirst(); it.getInt(0) }
-        check(version <= 1) { "请使用新版应用读取用户库" }
+    private fun SQLiteDatabase.requireSchema(): Int {
+        val version = this.version
+        check(version <= 2) { "请使用新版应用读取用户库" }
         val tables = rawQuery(
             "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name IN ('meta','items')", null,
         ).use { it.moveToFirst(); it.getInt(0) }
-        if (version != 1 || tables != 2) throw SQLiteDatabaseCorruptException("用户库结构损坏")
+        if (version < 1 || tables != 2) throw SQLiteDatabaseCorruptException("用户库结构损坏")
+        return version
     }
 
     /** 两个槽轮换，始终只写上一版。刚启动时没有可信的旧槽快照，先从已验证的当前库复制基线。 */
@@ -64,30 +69,34 @@ internal object LibraryDatabase {
         val target = other(file)
         if (!file.isFile) {
             if (!target.exists()) create(target, current ?: UserLibrary.decode(JSONObject()), recovery)
-            create(file, next, recovery, (generation(target) ?: 0L) + 1)
+            create(file, next, recovery, (header(target)?.generation ?: 0L) + 1)
             return file
         }
-        val version = checkNotNull(generation(file)) { "用户库未就绪" }
-        if (prior == null && current != null) {
-            create(target, next, recovery, version + 1, file, current)
+        val active = checkNotNull(header(file)) { "用户库未就绪" }
+        val version = active.generation + 1
+        // 旧库升级只在非活动槽新建，避免继承旧文件的空闲页和自动回收设置。
+        if (active.schema == 1) {
+            create(target, next, recovery, version)
             return target
         }
-        try {
-            if (!target.isFile) throw SQLiteDatabaseCorruptException("缺少上个版本")
-            open(target).use { db ->
-                db.disableWriteAheadLogging()
-                db.configure()
-                db.requireSchema()
-                db.transaction {
-                    val before = if (current != null && db.generation() == version - 1) prior else null
-                    db.store(before, next, recovery, version + 1)
+        if (prior != null || current == null) {
+            try {
+                if (target.isFile) open(target).use { db ->
+                    if (db.requireSchema() == 1) return@use
+                    db.disableWriteAheadLogging()
+                    db.configure()
+                    db.transaction {
+                        val before = if (current != null && db.generation() == active.generation - 1) prior else null
+                        db.store(before, next, recovery, version)
+                    }
+                    return target
                 }
+            } catch (failure: SQLiteDatabaseCorruptException) {
+                if (header(target) != null) throw failure
+                quarantine(target)
             }
-        } catch (failure: SQLiteDatabaseCorruptException) {
-            if (generation(target) != null) throw failure
-            quarantine(target)
-            create(target, next, recovery, version + 1)
         }
+        create(target, next, recovery, version, current?.let { file }, current)
         return target
     }
 
@@ -112,54 +121,100 @@ internal object LibraryDatabase {
         execSQL("INSERT OR REPLACE INTO meta VALUES(1,?,?,?)", arrayOf<Any?>(version, next.historyClearedAt, recovery))
     }
 
-    /** 保留有序子序列。置顶、移除、追加无需重写其余行；重排时仅替换受影响的后缀。 */
+    private const val BLOCK_SIZE = 128
+    private const val MERGE_COUNT = 8
+
+    /** 单条变动沿用原始字节。批量写入按有序块存储，整库重开只需跨一次游标读取一块。 */
+    private fun <T> List<T>.pack(encode: (T) -> Any): ByteArray {
+        if (size == 1) return encode(first()).toString().toByteArray()
+        val output = ByteArrayOutputStream()
+        GZIPOutputStream(output).use { it.write(JSONArray(map(encode)).toString().toByteArray()) }
+        return output.toByteArray()
+    }
+
+    private fun JSONArray.unpack(bytes: ByteArray, span: Int, search: Boolean, buffer: ByteArrayOutputStream) {
+        if (span == 1) {
+            val text = String(bytes, Charsets.UTF_8)
+            put(if (search) text else JSONObject(text))
+            return
+        }
+        val entries = try {
+            buffer.reset()
+            GZIPInputStream(bytes.inputStream(), 8192).use { it.copyTo(buffer) }
+            JSONArray(buffer.toString("UTF-8"))
+        } catch (_: IOException) {
+            throw SQLiteDatabaseCorruptException("用户库数据块损坏")
+        }
+        if (span !in 2..BLOCK_SIZE || entries.length() != span) throw SQLiteDatabaseCorruptException("用户库数量不符")
+        repeat(span) { put(entries.get(it)) }
+    }
+
+    private class Block(val pos: Long, val span: Int)
+
+    /** 只复用和上次提交一致的块索引。索引损坏时在当前事务内重建这一组。 */
+    private fun SQLiteDatabase.blocks(section: String, expected: Int): List<Block> {
+        if (expected == 0) return emptyList()
+        val args = arrayOf(section)
+        val blocks = rawQuery("SELECT pos,span FROM items WHERE section=? ORDER BY pos", args).use { cursor ->
+            List(cursor.count) {
+                check(cursor.moveToNext())
+                Block(cursor.getLong(0), cursor.getInt(1))
+            }
+        }
+        if (blocks.sumOf { it.span } == expected && blocks.indices.all {
+                blocks[it].span in 1..BLOCK_SIZE && (it == 0 || blocks[it].pos > blocks[it - 1].pos)
+            }) return blocks
+        execSQL("DELETE FROM items WHERE section=?", args)
+        return emptyList()
+    }
+
+    /** 保留有序子序列，首尾插入不移动旧块。连续单首增删积累的小块就地合并。 */
     private fun <T> SQLiteDatabase.rows(section: String, before: List<T>?, after: List<T>, encode: (T) -> Any) {
         if (before === after) return
         val old = before.orEmpty()
-        // 两次提交之间可能既取消旧置顶，又加入一批新歌。找到第一个仍可复用的槽位。
-        val head = if (old.isEmpty() || after.isEmpty()) 0 else {
+        if (after.isEmpty()) {
+            if (old.isNotEmpty()) execSQL("DELETE FROM items WHERE section=?", arrayOf(section))
+            return
+        }
+        val blocks = blocks(section, old.size)
+        val head = if (blocks.isEmpty()) 0 else {
             val first = after.indexOf(old.first())
             if (first >= 0) first else after.indexOfFirst(old.toHashSet()::contains).coerceAtLeast(0)
         }
-        var kept = head
-        var removed: MutableList<Int>? = null
-        for ((i, value) in old.withIndex()) {
-            if (kept < after.size && value == after[kept]) kept++
-            else {
-                if (removed == null) removed = ArrayList()
-                removed.add(i)
-            }
-        }
-        val args = arrayOf(section)
-        if (removed != null) {
-            if (removed.size == old.size) execSQL("DELETE FROM items WHERE section=?", args)
-            else {
-                val ids = rawQuery("SELECT id FROM items WHERE section=? ORDER BY pos", args).use { cursor ->
-                    removed.map { check(cursor.moveToPosition(it)); cursor.getLong(0) }
-                }
-                compileStatement("DELETE FROM items WHERE id=?").use { delete ->
-                    for (id in ids) { delete.bindLong(1, id); delete.execute() }
-                }
-            }
-        }
-        if (head == 0 && kept == after.size) return
-        compileStatement("INSERT INTO items(section,pos,data) VALUES(?,?,?)").use { insert ->
+        compileStatement("INSERT INTO items(section,pos,span,data) VALUES(?,?,?,?)").use { insert ->
             insert.bindString(1, section)
             fun append(start: Int, end: Int, pos: Long) {
-                for (i in start until end) {
+                for (i in start until end step BLOCK_SIZE) {
+                    val part = after.subList(i, minOf(i + BLOCK_SIZE, end))
                     insert.bindLong(2, pos + (i - start))
-                    insert.bindBlob(3, encode(after[i]).toString().toByteArray())
+                    insert.bindLong(3, part.size.toLong())
+                    insert.bindBlob(4, part.pack(encode))
                     insert.execute()
                 }
             }
-            if (head > 0) {
-                val first = rawQuery("SELECT min(pos) FROM items WHERE section=?", args).use { it.moveToFirst(); it.getLong(0) }
-                append(0, head, first - head)
+            var seen = 0
+            var kept = head
+            var i = 0
+            while (i < blocks.size) {
+                val first = blocks[i++]
+                var span = first.span
+                val group = i - 1 until i - 1 + MERGE_COUNT
+                if (group.last < blocks.size && group.all { blocks[it].span <= BLOCK_SIZE / MERGE_COUNT }) {
+                    repeat(MERGE_COUNT - 1) { span += blocks[i++].span }
+                }
+                val start = kept
+                repeat(span) {
+                    if (kept < after.size && old[seen] == after[kept]) kept++
+                    seen++
+                }
+                if (span != first.span || kept - start != span) {
+                    execSQL("DELETE FROM items WHERE section=? AND pos BETWEEN ? AND ?",
+                        arrayOf<Any>(section, first.pos, blocks[i - 1].pos))
+                    append(start, kept, first.pos)
+                }
             }
-            if (kept < after.size) {
-                val last = rawQuery("SELECT max(pos) FROM items WHERE section=?", args).use { it.moveToFirst(); it.getLong(0) }
-                append(kept, after.size, last + 1)
-            }
+            append(0, head, (blocks.firstOrNull()?.pos ?: 0L) - head)
+            append(kept, after.size, (blocks.lastOrNull()?.pos ?: 0L) + 1)
         }
     }
 
@@ -182,7 +237,7 @@ internal object LibraryDatabase {
     }
 
     fun read(file: File): JSONObject = open(file).use { db ->
-        db.requireSchema()
+        val span = if (db.requireSchema() == 1) "1" else "span"
         val root = JSONObject()
         db.rawQuery("SELECT cleared,recovery FROM meta WHERE id=1", null).use {
             if (!it.moveToFirst()) throw SQLiteDatabaseCorruptException("缺少用户库快照")
@@ -190,16 +245,15 @@ internal object LibraryDatabase {
             if (!it.isNull(1)) root.put(RECOVERY_ID, it.getString(1))
         }
         val collections = linkedMapOf<String, JSONArray>()
+        val buffer = ByteArrayOutputStream()
         db.rawQuery(
-            "SELECT section,id,length(data),CASE WHEN length(data)<=$WINDOW_CHUNK THEN data END FROM items ORDER BY section,pos",
+            "SELECT section,id,length(data),CASE WHEN length(data)<=$WINDOW_CHUNK THEN data END,$span FROM items ORDER BY section,pos",
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val key = cursor.getString(0)
                 val bytes = if (cursor.isNull(3)) db.largeItem(cursor.getLong(1), cursor.getInt(2)) else cursor.getBlob(3)
-                val text = String(bytes, Charsets.UTF_8)
-                val array = collections.getOrPut(key) { JSONArray() }
-                if (key == "searchHistory") array.put(text) else array.put(JSONObject(text))
+                collections.getOrPut(key) { JSONArray() }.unpack(bytes, cursor.getInt(4), key == "searchHistory", buffer)
             }
         }
         val playlists = collections["playlists"]
@@ -224,6 +278,7 @@ internal object LibraryDatabase {
             open(temp, create = true).use { db ->
                 db.disableWriteAheadLogging()
                 db.configure()
+                if (source == null) db.execSQL("PRAGMA auto_vacuum=FULL")
                 db.transaction {
                     if (source == null) db.createSchema()
                     db.store(previous, snapshot, recovery, generation)
@@ -238,8 +293,13 @@ internal object LibraryDatabase {
     private fun SQLiteDatabase.generation(): Long? = rawQuery("SELECT generation FROM meta WHERE id=1", null)
         .use { if (it.moveToFirst()) it.getLong(0) else null }
 
-    private fun generation(file: File): Long? = readable(file) {
-        open(file).use { db -> db.requireSchema(); db.generation() }
+    private class Header(val schema: Int, val generation: Long)
+
+    private fun header(file: File): Header? = readable(file) {
+        open(file).use { db ->
+            val schema = db.requireSchema()
+            db.generation()?.let { Header(schema, it) }
+        }
     }
 
     private inline fun <T> readable(file: File, block: () -> T): T? {
@@ -314,8 +374,8 @@ internal object LibraryDatabase {
         val first = File(slot.parentFile, NAME)
         val second = other(first)
         val migrating = !first.exists() && (old[0].isFile || old[1].isFile)
-        val a = generation(first)
-        val b = if (migrating) null else generation(second)
+        val a = header(first)?.generation
+        val b = if (migrating) null else header(second)?.generation
         // 仅剩一份时以它为回退点，并记录恢复标识，避免离线期间向远端传播误删。
         val file = if (!migrating && a != null && (b == null || b > a)) second else first
         val backup = other(file)

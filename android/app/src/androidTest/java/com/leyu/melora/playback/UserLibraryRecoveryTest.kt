@@ -173,6 +173,103 @@ class UserLibraryRecoveryTest {
         }
     }
 
+    @Test fun upgradingSingleRowDatabaseKeepsItsRollbackPointAndOrder() = withLibraryDatabase { file ->
+        val current = physicalLibraryFile(file)
+        val songs = List(1300) { JSONObject().put("source", "kg").put("songmid", "old-$it").put("tag", "旧🎵$it") }
+        SQLiteDatabase.openDatabase(current.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DROP TABLE items")
+            db.execSQL("CREATE TABLE items(id INTEGER PRIMARY KEY,section TEXT NOT NULL,pos INTEGER NOT NULL,data BLOB NOT NULL)")
+            db.execSQL("CREATE INDEX items_order ON items(section,pos)")
+            db.execSQL("PRAGMA user_version=1")
+            db.execSQL("PRAGMA auto_vacuum=NONE")
+            db.execSQL("VACUUM")
+            db.beginTransaction()
+            try {
+                songs.forEachIndexed { i, song ->
+                    db.execSQL("INSERT INTO items(section,pos,data) VALUES('favorites',?,?)",
+                        arrayOf<Any>(i - 130, song.toString().toByteArray()))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+        val other = LibraryDatabase.other(current)
+        current.copyTo(other, overwrite = true)
+        val size = current.length()
+        UserLibrary.reloadAfterRestore()
+        val original = UserLibrary.exportSnapshot()
+        assertEquals(songs.map { it.toString() }, UserLibrary.favorites.value.map { it.raw.toString() })
+        UserLibrary.addSearchKeyword("upgrade")
+        assertEquals(JSONArray(songs).toString(), readLibraryFixture(libraryBackup(file)).getJSONArray("favorites").toString())
+        UserLibrary.addSearchKeyword("both")
+        UserLibrary.reloadAfterRestore()
+        for (dbFile in listOf(current, other)) {
+            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                assertEquals(2, db.version)
+                db.rawQuery("PRAGMA auto_vacuum", null).use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
+            }
+            assertTrue(dbFile.length() < size)
+        }
+        assertEquals(listOf("both", "upgrade"), UserLibrary.searchHistory.value)
+        assertEquals(JSONObject(original).getJSONArray("favorites").toString(), JSONArray(UserLibrary.favorites.value.map { it.raw }).toString())
+    }
+
+    @Test fun individualAddsCompactSmallBlocksWithoutChangingTheOrder() = withLibraryDatabase { file ->
+        val songs = (1..160).map { OnlineSong(JSONObject().put("source", "kw").put("songmid", "one-$it")) }
+        val list = UserLibrary.createPlaylist("逐首")
+        for (song in songs) {
+            UserLibrary.toggleFavorite(song)
+            UserLibrary.addToPlaylist(list.id, listOf(song))
+        }
+        UserLibrary.reloadAfterRestore()
+        assertEquals(songs.map { it.uid }, UserLibrary.playlists.value.single().songs.map { it.uid })
+        assertEquals(songs.asReversed().map { it.uid }, UserLibrary.favorites.value.map { it.uid })
+        SQLiteDatabase.openDatabase(physicalLibraryFile(file).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT count(*) FROM items", null).use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.getInt(0) < songs.size / 2)
+            }
+        }
+    }
+
+    @Test fun invalidBackupBlockSizeIsRebuiltOnTheNextEdit() = withLibraryDatabase { file ->
+        val songs = (1..180).map { OnlineSong(JSONObject().put("source", "kw").put("songmid", "one-$it")) }
+        UserLibrary.setFavorites(songs, true)
+        UserLibrary.addSearchKeyword("rotate")
+        val older = physicalLibraryFile(libraryBackup(file))
+        SQLiteDatabase.openDatabase(older.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("UPDATE items SET span=999 WHERE section='favorites'")
+        }
+        UserLibrary.setFavorites(songs.takeLast(10), false)
+        UserLibrary.reloadAfterRestore()
+        assertEquals(songs.dropLast(10).asReversed().map { it.uid }, UserLibrary.favorites.value.map { it.uid })
+        assertEquals(songs.size, readLibraryFixture(libraryBackup(file)).getJSONArray("favorites").length())
+    }
+
+    @Test fun partialBatchDeletesKeepOrderAndUntouchedBlocksAcrossRotations() = withLibraryDatabase { file ->
+        val tracks = List(1030) { OnlineSong(JSONObject().put("source", "kg").put("songmid", "track-$it")) }
+        UserLibrary.setFavorites(tracks, true)
+        UserLibrary.addSearchKeyword("settle")
+        val removed = setOf(0, 1, 126, 127, 128, 259, 518, 770, 1029)
+        UserLibrary.setFavorites(removed.map { tracks[it] }, false)
+        UserLibrary.addSearchKeyword("repeat")
+        val kept = tracks.filterIndexed { i, _ -> i !in removed }.asReversed().map { it.uid }
+        UserLibrary.reloadAfterRestore()
+        assertEquals(kept, UserLibrary.favorites.value.map { it.uid })
+        assertEquals(kept, UserLibrary.decode(readLibraryFixture(libraryBackup(file))).favorites.map { it.uid })
+    }
+
+    @Test fun corruptPackedBlockFallsBackToTheLastCommittedList() = withLibraryDatabase { file ->
+        val songs = (0..299).map { OnlineSong(JSONObject().put("source", "kg").put("songmid", "track-$it")) }
+        UserLibrary.setFavorites(songs, true)
+        UserLibrary.addSearchKeyword("latest")
+        SQLiteDatabase.openDatabase(physicalLibraryFile(file).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("UPDATE items SET data=zeroblob(32) WHERE section='favorites' AND span>1")
+        }
+        UserLibrary.reloadAfterRestore()
+        assertTrue(UserLibrary.searchHistory.value.isEmpty())
+        assertEquals(songs.asReversed().map { it.uid }, UserLibrary.favorites.value.map { it.uid })
+    }
+
     @Test fun replacingTheHeadAcrossTwoCommitsDoesNotRewriteTheUnchangedTail() = withLibraryDatabase { file ->
         fun song(id: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id))
         val tail = List(500) { song("saved-$it") }
@@ -183,8 +280,13 @@ class UserLibraryRecoveryTest {
         UserLibrary.setFavorites(first, false)
         val target = physicalLibraryFile(libraryBackup(file))
         SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            // 首块含待移除的旧置顶项，后续块必须原样复用。
+            val head = db.rawQuery("SELECT min(pos) FROM items WHERE section='favorites'", null).use {
+                assertTrue(it.moveToFirst())
+                it.getLong(0)
+            }
             db.execSQL("CREATE TRIGGER keep_tail BEFORE DELETE ON items WHEN OLD.section='favorites' AND " +
-                "CAST(OLD.data AS TEXT) LIKE '%saved-%' BEGIN SELECT RAISE(ABORT,'tail rewritten'); END")
+                "OLD.pos > $head BEGIN SELECT RAISE(ABORT,'tail rewritten'); END")
         }
         assertEquals(100, UserLibrary.setFavorites(batch, true))
         UserLibrary.reloadAfterRestore()
