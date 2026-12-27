@@ -61,6 +61,51 @@ class SimulatedLyricsTest {
             .lines.single().displayWords.last().endMs < 810)
     }
 
+    @Test fun explicitEndKeepsTheFullHeldNoteWithinPlaybackBoundaries() {
+        val note = LyricLine(1_000, "啊", endMs = 5_000)
+        val raw = song(note)
+        val shown = raw.withSimulatedWords(6_000)
+        assertEquals(LyricWord("啊", 1_000, 4_820), shown.lines.single().displayWords.single())
+        assertEquals(note.endMs, shown.lines.single().endMs)
+        assertSame(shown, shown.withSimulatedWords(6_000))
+        assertTrue(shown.withSimulatedWords(1_099).lines.single().displayWords.isEmpty())
+        assertEquals(2_520L, raw.withSimulatedWords(2_600).lines.single().displayWords.single().endMs)
+        assertEquals(3_076L, song(note, LyricLine(3_185, "下一句")).withSimulatedWords(6_000)
+            .lines.first().displayWords.single().endMs)
+        val extreme = song(note.copy(endMs = Long.MAX_VALUE)).withSimulatedWords(0)
+        assertTrue(extreme.lines.single().displayWords.single().endMs > 1_000L)
+    }
+
+    @Test fun actualNeighborPaceDoesNotDependOnProviderWordGrouping() {
+        val text = "我们终于到了"
+        val real = LyricLine(0, text, endMs = 1_500, words = listOf(LyricWord(text, 100, 1_500)))
+        val split = real.copy(words = listOf(
+            LyricWord("我们终于", 100, 1_040),
+            LyricWord("到了", 1_040, 1_500),
+        ))
+        val target = LyricLine(2_500, "我们的歌轻轻唱")
+        val later = LyricLine(8_000, "山坡上的纸灯笼")
+        val shown = song(real, target, later).withSimulatedWords(14_000)
+        val estimated = shown.lines[1].displayWords
+        assertSame(real, shown.lines.first())
+        assertEquals(estimated, song(split, target, later).withSimulatedWords(14_000).lines[1].displayWords)
+        val withoutReal = song(real.copy(words = emptyList(), endMs = null), target, later).withSimulatedWords(14_000)
+        assertTrue(estimated.last().endMs + 1_000 < withoutReal.lines[1].displayWords.last().endMs)
+    }
+
+    @Test fun plainLyricsApproachTheInterludeWindowContinuously() {
+        val line = LyricLine(0, "屋檐下的纸灯笼投出一条弯弯小路")
+        fun finish(next: Long) = song(line, LyricLine(next, "下一句")).withSimulatedWords(0)
+            .lines.first().displayWords.last().endMs
+
+        assertTrue(finish(7_000) > PLAIN_LRC_INTERLUDE_LEAD_MS)
+        val atThreshold = finish(PLAIN_LRC_INTERLUDE_MIN_SPAN_MS)
+        assertEquals(atThreshold + 1, finish(PLAIN_LRC_INTERLUDE_MIN_SPAN_MS - 1))
+        assertEquals(atThreshold, finish(PLAIN_LRC_INTERLUDE_MIN_SPAN_MS + 1))
+        assertEquals(atThreshold, finish(30_000))
+        assertTrue(atThreshold < PLAIN_LRC_INTERLUDE_LEAD_MS)
+    }
+
     @Test fun skipsCreditsBackgroundTranslationAndAmbiguousDuplicateLines() {
         val rows = listOf("标题 - 歌手", "作词：张三", "编曲 : 歌手", "Lyrics by A", "纯音乐，请欣赏",
             "出品人：张三", "出品厂牌：乐屿", "【未经许可不得翻唱】", "…🎵", "重叠\n同句", "a".repeat(513))

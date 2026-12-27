@@ -72,34 +72,54 @@ internal fun PlayerLyric.withSimulatedWords(durationMs: Long): PlayerLyric {
         next = minOf(next, line.startMs)
     }
     val parts = lines.mapIndexed { i, line ->
-        if (line.words.isEmpty() && spans[i] >= 160L && isTimedText(i)) beats(line.text) else emptyList()
+        if (spans[i] >= 160L && isTimedText(i)) beats(line.text) else emptyList()
     }
-    val units = parts.map { row -> row.sumOf { it.weight + it.pause } }
+    val units = DoubleArray(lines.size) { i -> parts[i].sumOf { it.weight + it.pause } }
+    // 按文本权重而非平台的分词数统计语速，真实逐字只计演唱时段。
+    val rates = DoubleArray(lines.size) { i ->
+        val line = lines[i]
+        val span = if (line.words.isEmpty()) spans[i] else {
+            val start = maxOf(line.startMs, line.words.first().startMs)
+            val end = minOf(line.startMs + spans[i], line.words.maxOf { it.endMs })
+            end.coerceAtLeast(start) - start
+        }
+        if (units[i] > 0 && span in 500 until PLAIN_LRC_INTERLUDE_MIN_SPAN_MS) span / units[i] else 0.0
+    }
     var changed = false
     val result = lines.mapIndexed { i, line ->
         val row = parts[i]
-        if (row.isEmpty() || spans[i] < row.size * 45L) return@mapIndexed line
-        // 邻近句的典型速度只限制过长的时间窗，短句不拖到间奏或尾奏结束。
-        val nearby = (maxOf(0, i - 3)..minOf(lines.lastIndex, i + 3)).mapNotNull { j ->
-            if (j != i && units[j] > 0 && spans[j] in 500 until PLAIN_LRC_INTERLUDE_MIN_SPAN_MS)
-                spans[j] / units[j] else null
-        }.sorted()
-        val pace = nearby.getOrNull(nearby.size / 2)?.coerceIn(160.0, 650.0) ?: 380.0
-        val window = if (line.endMs == null && spans[i] >= PLAIN_LRC_INTERLUDE_MIN_SPAN_MS)
-            PLAIN_LRC_INTERLUDE_LEAD_MS else spans[i]
-        val cap = (pace * units[i] * 1.45).roundToLong().coerceAtLeast(1_200L)
-        val span = minOf(window - minOf(180L, window / 20), cap)
-        val scale = span / units[i]
-        var cursor = 0.0
-        val words = row.map { beat ->
-            val start = line.startMs + (cursor * scale).roundToLong()
-            cursor += beat.weight
-            val end = line.startMs + (cursor * scale).roundToLong()
-            cursor += beat.pause
-            LyricWord(beat.text, start, end)
+        val words = if (line.words.isNotEmpty() || row.isEmpty() || spans[i] < row.size * 45L) emptyList()
+            else row.timedWords(line.startMs, singingSpan(i, spans[i], units[i], rates), units[i])
+        if (words == line.simulatedWords) line else {
+            changed = true
+            line.copy(simulatedWords = words)
         }
-        changed = true
-        line.copy(simulatedWords = words)
     }
     return if (changed) copy(lines = result) else this
+}
+
+private fun PlayerLyric.singingSpan(index: Int, span: Long, units: Double, rates: DoubleArray): Long {
+    // 有明确句尾时使用已受下一句与歌曲时长约束的窗口，拖音不按平均语速截短。
+    fun available(window: Long) = window - minOf(180L, window / 20)
+    if (lines[index].endMs != null) return available(span)
+    val nearby = (maxOf(0, index - 3)..minOf(lines.lastIndex, index + 3)).filter { it != index && rates[it] > 0 }
+    val sample = nearby.filter { lines[it].words.isNotEmpty() }.ifEmpty { nearby }.map { rates[it] }.sorted()
+    val pace = sample.getOrNull(sample.size / 2)?.coerceIn(160.0, 650.0) ?: 380.0
+    val cap = (pace * units * 1.45).roundToLong().coerceAtLeast(1_200L)
+    // 靠近长间奏阈值时连续收紧，避免 9999ms 和 10000ms 的句子高亮时间突变。
+    val untilInterlude = (PLAIN_LRC_INTERLUDE_MIN_SPAN_MS - span).coerceAtLeast(0L)
+    return minOf(available(minOf(span, PLAIN_LRC_INTERLUDE_LEAD_MS + untilInterlude)), cap)
+}
+
+private fun List<Beat>.timedWords(startMs: Long, span: Long, units: Double): List<LyricWord> {
+    val scale = span / units
+    var cursor = 0.0
+    fun time() = startMs + (cursor * scale).roundToLong().coerceAtMost(span)
+    return map { beat ->
+        val start = time()
+        cursor += beat.weight
+        val end = time()
+        cursor += beat.pause
+        LyricWord(beat.text, start, end)
+    }
 }
