@@ -65,16 +65,24 @@ class RustProbe : Instrumentation() {
         val size = if (op == 3) 48_000 * 8 else if (op == 5) input.capacity() else rate * 8
         val capacity = maxOf(size, input.capacity())
         val key = "$op/$rate"
+        val native = if (only == "kt") null else direct(capacity)
+        val kotlin = if (only == "rs") null else reference(op, rate, input)
         fun run(rust: Boolean): ByteBuffer {
             input.rewind()
-            if (!rust) return reference(op, rate, input)
-            val output = direct(capacity)
+            if (!rust) return checkNotNull(kotlin).invoke()
+            val output = checkNotNull(native).apply { clear() }
             val n = process(op, rate, input, output)
             check(n in 1..capacity) { "$key invalid size $n" }
             return output.apply { limit(n) }
         }
         if (only.isNotEmpty()) {
-            repeat(4) { check(run(only == "rs").hasRemaining()) }
+            repeat(3) { check(run(only == "rs").hasRemaining()) }
+            // 固定输入和可复用工作区仍被下一次调用持有，避免把已失效批次当成常驻内存。
+            Runtime.getRuntime().gc()
+            System.runFinalization()
+            Thread.sleep(80)
+            report.appendLine("active $key ${Debug.getPss()}")
+            check(run(only == "rs").hasRemaining())
             return
         }
         val ref = run(false)
@@ -91,6 +99,7 @@ class RustProbe : Instrumentation() {
         val times = Array(2) { LongArray(10) }
         val wall = Array(2) { LongArray(10) }
         repeat(13) { round ->
+            var first: ByteBuffer? = null
             for (order in 0..1) {
                 val side = order xor (round and 1)
                 val start = System.nanoTime()
@@ -99,6 +108,9 @@ class RustProbe : Instrumentation() {
                 val cost = Debug.threadCpuTimeNanos() - cpu
                 val elapsed = System.nanoTime() - start
                 check(result.remaining() == bytes && cost > 0)
+                if (order == 0) first = result else {
+                    check(first == result) { "$key repeated batch mismatch" }
+                }
                 if (round >= 3) {
                     times[side][round-3] = cost / 1000
                     wall[side][round-3] = elapsed / 1000
@@ -108,16 +120,19 @@ class RustProbe : Instrumentation() {
         report.appendLine("$key bytes=$bytes error=$error cpu_us=${times[0].joinToString(",")}/${times[1].joinToString(",")} wall_us=${wall[0].joinToString(",")}/${wall[1].joinToString(",")}")
     }
 
-    private fun reference(op: Int, rate: Int, input: ByteBuffer): ByteBuffer {
-        if (op == 5) return index(input)
+    private fun reference(op: Int, rate: Int, input: ByteBuffer): () -> ByteBuffer {
+        if (op == 5) return { index(input) }
         if (op == 3) {
             val format = Format.Builder().setSampleRate(rate).setChannelCount(2).setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
-            val pipe = PcmPipeline(format, null, C.ENCODING_PCM_FLOAT, true, false, PlaybackParameters.DEFAULT,
-                PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), 48_000)
             val output = direct(48_000 * 8)
             val sink: (ByteBuffer) -> Boolean = { output.put(it); true }
-            check(pipe.write(input, sink) && pipe.drain(true, sink))
-            return output.apply { flip() }
+            return {
+                val pipe = PcmPipeline(format, null, C.ENCODING_PCM_FLOAT, true, false, PlaybackParameters.DEFAULT,
+                    PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), 48_000)
+                output.clear()
+                check(pipe.write(input, sink) && pipe.drain(true, sink))
+                output.apply { flip() }
+            }
         }
         val processor: AudioProcessor = when (op) {
             2 -> PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
@@ -128,10 +143,12 @@ class RustProbe : Instrumentation() {
             else -> error("unknown operation")
         }
         processor.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))
-        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
-        processor.queueInput(input)
-        processor.queueEndOfStream()
-        return processor.output
+        return {
+            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+            processor.queueInput(input)
+            processor.queueEndOfStream()
+            processor.output
+        }
     }
 
     private fun library(): ByteBuffer {
