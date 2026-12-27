@@ -285,10 +285,10 @@ object LocalMediaStore {
         byUri[uri] ?: byId[idForUri(uri)]?.takeIf { it.id.startsWith("ms_") }
     }
 
-    private fun versionedCandidates(title: String, album: String, excludedUris: Set<String>): List<IndexedSong> {
+    private fun versionedCandidates(title: String, album: String, excludedUris: Set<String>): List<LocalSong> {
         val candidates = index.byTitle[LocalSong.titleKeyOf(title)] ?: return emptyList()
         val version = SourceResolver.versionTags(title, album)
-        return candidates.filter { (song, _) ->
+        return candidates.filter { song ->
             song.uri !in excludedUris && SourceResolver.versionTags(song.title, song.album) == version
         }
     }
@@ -296,9 +296,7 @@ object LocalMediaStore {
     fun match(title: String, artist: String, album: String = ""): LocalSong? {
         val artistKey = LocalSong.artistKeyOf(artist)
         return versionedCandidates(title, album, emptySet()).asSequence()
-            .filter { it.artistKey == artistKey }
-            .map(IndexedSong::song)
-            .maxWithOrNull(localPreferenceComparator)
+            .filter { it.artistKey == artistKey }.maxWithOrNull(localPreferenceComparator)
     }
 
     /**
@@ -317,15 +315,13 @@ object LocalMediaStore {
         val durationMs = song.intervalSeconds.takeIf { it > 0 }?.times(1_000L)
         val artistKey = LocalSong.artistKeyOf(song.singer)
         val exactArtist = candidates.filter { artistKey.isNotBlank() && it.artistKey == artistKey }
-            .map(IndexedSong::song)
         bestCandidate(exactArtist, durationMs)?.let { return it }
         if (durationMs == null) return null
         return bestCandidate(
             candidates.filter {
-                (it.artistKey.isBlank() || artistKey.isBlank()) &&
-                    SourceResolver.compatibleKnownAlbums(song.albumName, it.song.album)
-            }
-                .map(IndexedSong::song),
+                (artistKey.isBlank() || it.artistKey.isBlank()) &&
+                    SourceResolver.compatibleKnownAlbums(song.albumName, it.album)
+            },
             durationMs,
             allowUnknownDuration = false,
         )
@@ -382,13 +378,12 @@ object LocalMediaStore {
         for (song in list) idIndex[song.id] = preserveLocalEnrichment(song, idIndex[song.id])
         val unique = if (idIndex.size == list.size) list else idIndex.values.toList()
         val uriIndex = HashMap<String, LocalSong>()
-        val titleIndex = HashMap<String, MutableList<IndexedSong>>()
+        val titleIndex = HashMap<String, MutableList<LocalSong>>()
         unique.forEach { song ->
             // 在线曲目打开文件时才做匹配，此时不能再指定分轨边界。
             if (song.cue != null) return@forEach
             uriIndex[song.uri] = song
-            titleIndex.getOrPut(LocalSong.titleKeyOf(song.title)) { ArrayList(1) }
-                .add(IndexedSong(song, LocalSong.artistKeyOf(song.artist)))
+            titleIndex.getOrPut(song.titleKey) { ArrayList(1) }.add(song)
         }
         return PreparedIndex(unique, idIndex, uriIndex, titleIndex)
     }
@@ -518,10 +513,8 @@ object LocalMediaStore {
         val songs: List<LocalSong>,
         val byId: Map<String, LocalSong>,
         val byUri: Map<String, LocalSong>,
-        val byTitle: Map<String, List<IndexedSong>>,
+        val byTitle: Map<String, List<LocalSong>>,
     )
-
-    internal data class IndexedSong(val song: LocalSong, val artistKey: String)
 
     private enum class AudioKind { Compressed, Lossless, Dsd }
 

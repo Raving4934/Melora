@@ -191,11 +191,14 @@ class LocalMediaTest {
 
     @Test
     fun updateReplacesOneSongAndRebuildsMatchKey() = runBlocking {
-        LocalMediaStore.replaceAll(listOf(localSong(id = "ms_1", title = "夜曲", artist = "")))
+        val original = localSong(artist = "")
+        LocalMediaStore.replaceAll(listOf(original))
         assertNull(LocalMediaStore.match("夜曲", "周杰伦"))
-        LocalMediaStore.updateMetadata(requireNotNull(LocalMediaStore.find("ms_1")), localSong(id = "ms_1", title = "夜曲", artist = "周杰伦"))
-        assertNotNull(LocalMediaStore.match("夜曲", "周杰伦"))
-        assertEquals("周杰伦", LocalMediaStore.find("ms_1")?.artist)
+        val renamed = original.copy(title = "晴天", artist = "周 杰 伦")
+        LocalMediaStore.updateMetadata(original, renamed)
+        assertNull(LocalMediaStore.match("夜曲", ""))
+        assertEquals(renamed, LocalMediaStore.match("晴天", "周杰伦"))
+        assertEquals(renamed, LocalMediaStore.find(original.id))
     }
 
     @Test
@@ -268,6 +271,8 @@ class LocalMediaTest {
         val song = localSong()
         LocalMediaStore.replaceAll(listOf(song))
         val snapshot = LocalMediaStore.songs.value
+        assertEquals(song, LocalMediaStore.match(song.title, song.artist))
+        assertEquals(song, LocalSong.fromJson(song.toJson()))
         LocalMediaStore.replaceAll(listOf(song.copy()))
         LocalMediaStore.updateMetadata(song, song.copy())
         org.junit.Assert.assertSame(snapshot, LocalMediaStore.songs.value)

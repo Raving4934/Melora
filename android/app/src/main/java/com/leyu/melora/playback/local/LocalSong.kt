@@ -64,6 +64,12 @@ data class LocalSong(
     internal val fillProfile: Int = 0,
     internal val libraryLyrics: String? = null,
 ) {
+    // 同一曲目可跨多次建索引复用。复制修改标签时重新计算，匹配到同名候选才需要歌手键。
+    @Volatile private var normalizedTitle: String? = null
+    @Volatile private var normalizedArtist: String? = null
+    internal val titleKey get() = normalizedTitle ?: titleKeyOf(title).also { normalizedTitle = it }
+    internal val artistKey get() = normalizedArtist ?: artistKeyOf(artist).also { normalizedArtist = it }
+
     internal fun localUid(): String = "${SOURCE}_$id"
 
     /** 异步结果只属于读取时的那一版文件；描述信息和播放测得规格不参与版本判断。 */
