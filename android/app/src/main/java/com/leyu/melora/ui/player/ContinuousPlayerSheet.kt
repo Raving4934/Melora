@@ -830,7 +830,7 @@ internal fun ContinuousPlayerSheet(
                                         clockColor = miniColors.onSurfaceVariant,
                                         clockSize = 11.sp,
                                         enabled = showMini,
-                                        inlineClocks = true,
+                                        layout = PlayerSeekLayout.Mini,
                                     )
                                 }
 

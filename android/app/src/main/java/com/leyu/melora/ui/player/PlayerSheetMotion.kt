@@ -161,6 +161,10 @@ internal fun playerUsesExpandedLayout(widthDp: Float, heightDp: Float): Boolean 
 internal fun playerUsesCompactLandscape(widthDp: Float, heightDp: Float): Boolean =
     !playerUsesExpandedLayout(widthDp, heightDp) && widthDp > heightDp && heightDp < 480f
 
+/** 近方形小横屏把进度与控制移到两栏下方。按整窗判断，系统栏临时出现不切换布局。 */
+internal fun playerUsesSharedTransport(widthDp: Float, heightDp: Float): Boolean =
+    playerUsesCompactLandscape(widthDp, heightDp) && widthDp in 300f..<600f && widthDp <= heightDp * 1.55f
+
 /** 展开大屏与紧凑横屏均使用双栏结构；中等宽度竖屏/方屏分屏仍保留单栏纵向布局。 */
 internal fun playerUsesTwoPanes(widthDp: Float, heightDp: Float): Boolean =
     playerUsesExpandedLayout(widthDp, heightDp) || playerUsesCompactLandscape(widthDp, heightDp)
@@ -177,6 +181,12 @@ private val PlayerPaneHorizontalInset = 22.dp
 /** 按方形封面预留空间，切换样式只缩放框内的图。 */
 internal fun playerCoverSlot(width: Dp, height: Dp, reserved: Dp): Dp =
     minOf(if (width >= 600.dp) 480.dp else width, (height - reserved).coerceAtLeast(0.dp))
+
+/** 正常竖屏保留五行预览。短窗优先留出 80dp 封面，更矮时封面和歌词按 6:4 分配。 */
+internal fun portraitMiniLyricsHeight(paneHeight: Dp, preferred: Dp): Dp {
+    val available = (paneHeight - 16.dp).coerceAtLeast(0.dp)
+    return minOf(preferred, available - minOf(80.dp, available * 0.6f))
+}
 
 /** 海报页先给两行曲目信息留位。短窗口仍需容纳五个按钮，足够宽时再让文字和进度条对齐封面。 */
 internal data class PlayerPosterLayout(val side: Dp, val column: Dp, val gap: Dp, val reservedHeight: Dp)

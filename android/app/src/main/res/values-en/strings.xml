@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Melora</string>
     <string name="bottom_sheet_drag_handle">Bottom sheet drag handle</string>
+    <string name="player_timer_and_speed">Timer and playback speed</string>
     <string name="share_song_link">Share song link</string>
     <string name="share_song_file">Share audio file</string>
     <string name="share_audio_unavailable">Cannot read the audio file. Check the file and folder permissions.</string>

@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import com.leyu.melora.R
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.CoverRefresh
 import com.leyu.melora.playback.sdk.supportsCoverRefresh
@@ -710,6 +712,7 @@ fun SongMoreSheet(
     onOpenBookAlbum: ((OnlinePlaylist) -> Unit)? = null,
     onRemoveRecentProgram: (() -> Unit)? = null,
     onResumeBook: (() -> Unit)? = null,
+    onTimerSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -759,6 +762,11 @@ fun SongMoreSheet(
         share = remember(song, matchedLocal) { song.shareTarget(matchedLocal) },
         onDismiss = onDismiss,
     ) { closeSheet ->
+        if (onTimerSettings != null) {
+            SheetAction(DuotoneIcons.Timer, stringResource(R.string.player_timer_and_speed), showArrow = true) {
+                closeSheet { onDismiss(); onTimerSettings() }
+            }
+        }
         if (isBook) {
             SheetAction(DuotoneIcons.Playback, if (onResumeBook != null) "继续收听" else "播放本集") {
                 closeSheet {

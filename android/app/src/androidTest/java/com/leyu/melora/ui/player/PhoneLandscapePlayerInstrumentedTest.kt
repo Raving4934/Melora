@@ -56,6 +56,7 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,6 +73,8 @@ class PhoneLandscapePlayerInstrumentedTest {
     private val tracks = listOf("夜航", "没有一朵花生来就是花", "日出前", "归途").mapIndexed { index, title ->
         UiTrack("phone-landscape-$index", title, "林屿", "一封海边的信")
     }
+    private val sharedActionLabels =
+        listOf("循环模式", "音效设置", "上一首", "暂停", "下一首", "播放队列", "更多操作")
     private var state by mutableStateOf(
         PlayerUiState(
             ready = true, current = tracks.first(), queue = tracks,
@@ -191,7 +194,9 @@ class PhoneLandscapePlayerInstrumentedTest {
     private fun tab(page: Int) = compose.onNodeWithTag("player-compact-tab-$page")
 
     private fun playerControl(label: String) =
-        compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("player-compact-controls")))
+        compose.onNode(hasContentDescription(label) and hasAnyAncestor(
+            hasTestTag("player-compact-controls") or hasTestTag("player-compact-shared-transport"),
+        ))
 
     private fun deviceButton() = playerControl(compose.activity.getString(R.string.audio_signal_device))
 
@@ -329,14 +334,18 @@ class PhoneLandscapePlayerInstrumentedTest {
     }
 
     @Test
-    fun narrowLandscapeKeepsLyricsSettingsReachableBelowTheLyrics() {
+    fun narrowLandscapeKeepsLyricsSettingsAtTheTopWithoutMovingLyrics() {
         showPlayer(viewport = DpSize(380.dp, 280.dp), simulateHiddenBars = true)
         val settings = compose.onNodeWithContentDescription("展开歌词设置").assertIsDisplayed()
         val lyrics = compose.onNodeWithTag("player-full-lyrics")
-        val (button, viewport) = compose.boundsInSameFrame(settings, lyrics)
-        assertTrue("空间不足时仍可从歌词下方打开设置", button.top >= viewport.bottom)
+        val (button, info, viewport) = compose.boundsInSameFrame(settings, tab(0), lyrics)
+        assertTrue("设置按钮应位于阅读栏标题行的右边", button.left >= info.right && button.bottom <= viewport.top)
+        assertEquals(info.center.y, button.center.y, 1f)
         settings.performClick()
-        compose.onNodeWithContentDescription("歌词来源与写入").assertIsDisplayed()
+        val source = compose.onNodeWithContentDescription("歌词来源与写入")
+        if (!source.isDisplayed()) source.performScrollTo()
+        source.assertIsDisplayed().assertHasClickAction()
+        assertEquals(viewport, compose.boundsInSameFrame(lyrics).single())
     }
 
     @Test
@@ -408,24 +417,96 @@ class PhoneLandscapePlayerInstrumentedTest {
     }
 
     @Test
-    fun narrowLandscapeKeepsTheTitleAndAllSecondaryControlsReachable() {
-        showPlayer(viewport = DpSize(440.dp, 320.dp), carMode = true)
-        val title = playerTitle(tracks.first().title)
-        compose.awaitStable(title)
-        val (titleBounds, artworkBounds) = compose.boundsInSameFrame(title, compose.onNodeWithTag("player-artwork"))
-        assertTrue("窄栏歌名应和封面纵向分布", titleBounds.bottom <= artworkBounds.top)
-        val actions = listOf("循环模式", "定时与播放设置", "音效设置", "播放队列", "更多操作")
-        actions.forEach { label ->
-            val action = playerControl(label)
-            action.performScrollTo()
-            compose.awaitStable(action)
-            action.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
-            assertTrue("$label 应能整颗按钮滚入可视区域", action.fetchSemanticsNode().boundsInRoot.width >= 39f)
+    fun nearSquareLandscapeSharesTheTransportBelowBothPanes() {
+        showPlayer(viewport = DpSize(400.dp, 300.dp), simulateHiddenBars = true)
+        val shared = compose.onNodeWithTag("player-compact-shared-transport").assertIsDisplayed()
+        val cover = compose.onNodeWithTag("player-artwork")
+        val heading = compose.onNodeWithTag("player-heading")
+        val reading = compose.onNodeWithTag("player-compact-content")
+        val seek = compose.onNodeWithTag("player-seek-slider").assertIsDisplayed()
+        val device = deviceButton().assertIsEnabled().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        compose.awaitStable(cover)
+        val frame = compose.boundsInSameFrame(
+            cover, heading, reading, seek, shared, device,
+        )
+        val (artwork, metadata, pane, slider, bar) = frame
+        val output = frame.last()
+        val density = device.fetchSemanticsNode().layoutInfo.density
+        assertTrue("封面应至少保留 96dp", artwork.width >= with(density) { 96.dp.roundToPx() })
+        assertTrue("左侧封面与标题上下排列，和阅读区分栏", artwork.bottom <= metadata.top && metadata.right <= pane.left)
+        assertTrue("进度条应在两栏下方并横跨两栏", maxOf(metadata.bottom, pane.bottom) <= slider.top &&
+            slider.left < pane.left && slider.right > pane.left)
+        assertTrue("整排播放键应位于进度条下方", slider.bottom <= bar.top)
+        val minimumHit = with(density) { 48.dp.roundToPx() }
+        assertTrue("播放设备图标的触控区应至少为 48dp", output.width >= minimumHit && output.height >= minimumHit)
+        compose.onNodeWithText(compose.activity.getString(R.string.audio_signal_device), useUnmergedTree = true)
+            .assertDoesNotExist()
+
+        val controls = sharedActionLabels.map { label ->
+            compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("player-compact-shared-transport")))
+                .assertIsDisplayed().assertHasClickAction()
         }
-        val queue = playerControl("播放队列").performScrollTo()
+        val actions = compose.boundsInSameFrame(*controls.toTypedArray())
+        actions.zipWithNext().forEach { (left, right) ->
+            assertTrue("相邻播放键不能重叠", left.right <= right.left)
+            assertEquals(left.center.y, right.center.y, 1f)
+        }
+        assertEquals("主播放键应居中", bar.center.x, actions[3].center.x, 1f)
+        capture("near-square")
+
+        val before = leftControlBounds()
+        playerControl("播放队列").performTouchInput { click() }
+        val queue = compose.onNodeWithTag("playback-queue-list")
         compose.awaitStable(queue)
-        queue.performTouchInput { click() }
-        compose.awaitStable("playback-queue-list")
+        val (list, rightPane) = compose.boundsInSameFrame(queue, reading)
+        assertTrue("队列应限制在右栏，不盖住底部控制", list.left >= rightPane.left && list.bottom <= bar.top)
+        assertEquals(before, leftControlBounds())
+        seek.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(90_000f)) }
+        compose.runOnIdle { assertEquals(listOf(90_000L), seeks) }
+        playerControl("收起播放队列").performClick()
+        compose.awaitStable("player-full-lyrics")
+        tab(2).assertIsSelected()
+
+        // 外部直链没有歌曲菜单项，依然可通过更多操作进入定时与倍速。
+        playerControl("更多操作").performClick()
+        assertTimerSettingsReachable()
+    }
+
+    @Test
+    fun narrowLandscapeKeepsAllControlsAndTimerMenuReachableWithLargeText() {
+        val track = tracks.first()
+        val song = JSONObject().put("source", "wy").put("songmid", "compact-fixture")
+            .put("name", track.title).put("singer", track.artist).put("albumName", track.album)
+        state = state.copy(current = track.copy(raw = song))
+        showPlayer(viewport = DpSize(440.dp, 320.dp), simulateHiddenBars = true, fontScale = 1.8f)
+        val title = playerTitle(track.title)
+        compose.awaitStable(title)
+        val actions = sharedActionLabels.map(::playerControl) + deviceButton()
+        actions.forEach { action ->
+            if (!action.isDisplayed()) action.performScrollTo()
+            val bounds = compose.awaitStable(action)
+            action.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            val size = action.fetchSemanticsNode().size
+            assertEquals("按钮应能完整显示", size.height.toFloat(), bounds.height, 1f)
+            assertEquals("按钮应能完整显示", size.width.toFloat(), bounds.width, 1f)
+        }
+
+        val more = playerControl("更多操作")
+        if (!more.isDisplayed()) more.performScrollTo()
+        more.performClick()
+        val timer = compose.onNodeWithText(compose.activity.getString(R.string.player_timer_and_speed))
+        timer.performScrollTo()
+        compose.awaitStable(timer)
+        timer.assertHasClickAction().performClick()
+        assertTimerSettingsReachable()
+    }
+
+    private fun assertTimerSettingsReachable() {
+        compose.awaitStable(compose.onNodeWithText("睡眠与播放设置"))
+        for (label in listOf("播放倍速", "睡眠定时")) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        }
     }
 
     @Test
@@ -567,7 +648,8 @@ class PhoneLandscapePlayerInstrumentedTest {
 
     @Test
     fun narrowSplitKeepsFiveActionsOnOneLine() {
-        showPlayer(viewport = DpSize(500.dp, 360.dp), simulateHiddenBars = true)
+        showPlayer(viewport = DpSize(500.dp, 320.dp), simulateHiddenBars = true)
+        compose.onNodeWithTag("player-compact-shared-transport").assertDoesNotExist()
         assertBottomRowVisible()
     }
 
@@ -580,15 +662,30 @@ class PhoneLandscapePlayerInstrumentedTest {
     }
 
     @Test
-    fun stackedLandscapeKeepsControlsStillWhenTheTitleWraps() {
+    fun nearSquareLandscapeKeepsControlsStillWithALongTitle() {
         showPlayer(viewport = DpSize(460.dp, 380.dp), simulateHiddenBars = true)
         val slider = compose.onNodeWithTag("player-seek-slider")
         val pause = playerControl("暂停")
         val next = playerControl("下一首")
         val cover = compose.onNodeWithTag("player-artwork")
         val before = compose.boundsInSameFrame(cover, slider, pause, next)
-        selectLongTitle()
+        val radio = "Jealousy (Dance Radio)"
+        compose.runOnIdle {
+            state = state.copy(current = tracks[2].copy(title = radio, artist = "French Kiss"), currentIndex = 2)
+        }
+        val shortTitle = playerTitle("Jealousy")
+        compose.awaitStable(shortTitle)
+        shortTitle.assert(hasContentDescription(radio))
+        val subtitle = playerTitle("French Kiss · Dance Radio")
+        assertFalse("歌手和版本应在常规字号下完整可见", subtitle.titleLayout().isLineEllipsized(0))
+        assertEquals(before, compose.boundsInSameFrame(cover, slider, pause, next))
+        val longTitle = "Jealousy (Extended Club Radio Version)"
+        compose.runOnIdle { state = state.copy(current = tracks[1].copy(title = longTitle), currentIndex = 1) }
+        val title = playerTitle(longTitle)
+        compose.awaitStable(title)
+        assertEquals(longTitle, title.titleLayout().layoutInput.text.text)
         assertEquals("切换长短歌名时封面、进度条和播放键应留在原位", before, compose.boundsInSameFrame(cover, slider, pause, next))
+        capture("near-square-long-title")
     }
 
     @Test
@@ -601,6 +698,17 @@ class PhoneLandscapePlayerInstrumentedTest {
     fun shortPortraitKeepsArtworkBetweenHeadingAndTransport() {
         showPlayer(landscape = false, viewport = DpSize(360.dp, 540.dp))
         assertPortraitArtworkOrder()
+    }
+
+    @Test
+    fun letterboxedPortraitKeepsArtworkAndMiniLyricsReachable() {
+        showPlayer(landscape = false, viewport = DpSize(338.dp, 450.dp))
+        assertPortraitArtworkOrder()
+        val lyrics = compose.onNodeWithTag("player-mini-lyrics").assertIsDisplayed()
+        val (cover, preview, transport) = compose.boundsInSameFrame(
+            compose.onNodeWithTag("player-artwork"), lyrics, compose.onNodeWithTag("player-transport"),
+        )
+        assertTrue(cover.bottom <= preview.top && preview.bottom <= transport.top)
     }
 
     private fun assertPortraitArtworkOrder() {

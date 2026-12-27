@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Melora</string>
     <string name="bottom_sheet_drag_handle">底部面板拖动手柄</string>
+    <string name="player_timer_and_speed">定时与倍速</string>
     <string name="share_song_link">分享歌曲链接</string>
     <string name="share_song_file">分享音频文件</string>
     <string name="share_audio_unavailable">无法读取音频，请检查文件和目录权限</string>

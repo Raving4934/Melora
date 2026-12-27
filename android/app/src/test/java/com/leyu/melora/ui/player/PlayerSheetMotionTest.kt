@@ -30,6 +30,14 @@ import org.junit.Test
 
 class PlayerSheetMotionTest {
     @Test
+    fun portraitPreviewLeavesRoomForTheArtworkInLetterboxedWindows() {
+        assertEquals(132.dp, portraitMiniLyricsHeight(360.dp, 132.dp))
+        assertEquals(104.dp, portraitMiniLyricsHeight(200.dp, 132.dp))
+        assertEquals(40f, portraitMiniLyricsHeight(116.dp, 132.dp).value, 0.01f)
+        assertEquals(0.dp, portraitMiniLyricsHeight(12.dp, 132.dp))
+    }
+
+    @Test
     fun squarePosterSharesTheCoverWidthUntilControlsNeedMoreRoom() {
         val density = Density(2.625f)
         for (height in 280..420) {
@@ -331,6 +339,20 @@ class PlayerSheetMotionTest {
         assertFalse(playerUsesCompactLandscape(840f, 480f))
         assertFalse(playerUsesCompactLandscape(1280f, 800f))
         assertFalse(playerUsesCompactLandscape(635f, 732f))
+    }
+
+    @Test
+    fun sharedTransportOnlyAppliesToShortNearSquareLandscapeWindows() {
+        assertTrue(playerUsesSharedTransport(300f, 220f))
+        assertTrue(playerUsesSharedTransport(400f, 300f))
+        assertTrue(playerUsesSharedTransport(460f, 380f))
+        assertTrue(playerUsesSharedTransport(465f, 300f))
+        assertFalse(playerUsesSharedTransport(466f, 300f))
+        assertFalse(playerUsesSharedTransport(400f, 400f))
+        assertFalse(playerUsesSharedTransport(300f, 400f))
+        assertFalse(playerUsesSharedTransport(600f, 440f))
+        assertFalse(playerUsesSharedTransport(540f, 480f))
+        assertFalse(playerUsesSharedTransport(780f, 360f))
     }
 
     @Test

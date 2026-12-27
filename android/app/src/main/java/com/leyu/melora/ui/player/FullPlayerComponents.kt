@@ -63,6 +63,8 @@ import com.leyu.melora.playback.sdk.CatalogMetadata
 import coil3.compose.AsyncImage
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.remember
@@ -383,15 +385,22 @@ private fun InfoValue(text: String) = Text(text, color = FullPlayerTextPrimary, 
 internal val CompactLandscapeTitleSize = 20.sp
 
 @Composable
-internal fun CompactPlaybackDevice(onClick: () -> Unit) {
+internal fun CompactPlaybackDevice(onClick: () -> Unit, iconOnly: Boolean = false) {
     val label = stringResource(R.string.audio_signal_device)
     val tint = FullPlayerTextMuted
     val interactions = remember { MutableInteractionSource() }
+    val button = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+        .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
+        .contentPressFeedback(interactions)
+        .semantics { contentDescription = label }
+    if (iconOnly) {
+        Box(button.padding(top = 3.dp, end = 4.dp), contentAlignment = Alignment.TopEnd) {
+            Icon(MeloraIcons.PlaybackDevice, null, Modifier.size(18.dp), tint = tint)
+        }
+        return
+    }
     Row(
-        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
-            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
-            .contentPressFeedback(interactions)
-            .semantics { contentDescription = label },
+        modifier = button,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -408,22 +417,37 @@ internal fun CompactPlaybackDevice(onClick: () -> Unit) {
 internal fun CompactLandscapeControls(
     scrollState: ScrollState,
     heading: @Composable () -> Unit,
-    transport: @Composable () -> Unit,
+    transport: (@Composable () -> Unit)?,
     artwork: @Composable () -> Unit,
 ) {
     Layout(
         content = {
             heading()
             artwork()
-            transport()
+            transport?.invoke()
         },
         modifier = Modifier.widthIn(max = 376.dp).fillMaxSize().verticalScroll(scrollState),
-    ) { (titleSlot, coverSlot, transportSlot), constraints ->
+    ) { slots, constraints ->
+        val (titleSlot, coverSlot) = slots
         // fillMaxSize 在滚动层外保留视口高度。先测实际控制栏，包含换行的次级按钮和系统字体缩放。
         val width = constraints.maxWidth
         val viewport = constraints.minHeight
         val loose = constraints.copy(minHeight = 0, minWidth = 0)
-        val controls = transportSlot.measure(loose)
+        // 进度与控制位于两栏下方时，左栏只留封面和固定高度的曲目信息。
+        if (transport == null) {
+            val title = titleSlot.measure(loose)
+            val gap = 6.dp.roundToPx()
+            val available = viewport - title.height - gap
+            val side = minOf(width, CompactLandscapeArtworkMaxSide.roundToPx(), available.coerceAtLeast(56.dp.roundToPx()))
+            val cover = coverSlot.measure(Constraints.fixed(side, side))
+            val height = maxOf(viewport, side + gap + title.height)
+            val top = (height - side - title.height - gap) / 2
+            return@Layout layout(width, height) {
+                cover.placeRelative((width - side) / 2, top)
+                title.placeRelative(0, top + side + gap)
+            }
+        }
+        val controls = slots[2].measure(loose)
         val room = viewport - controls.height
         val gap = 8.dp.roundToPx()
         val minimumSide = 48.dp.roundToPx()
@@ -453,67 +477,6 @@ internal fun CompactLandscapeControls(
     }
 }
 
-@Composable
-internal fun FullPlayerPrimaryControls(
-    playing: Boolean,
-    onPrevious: () -> Unit,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-    compact: Boolean = false,
-) {
-    val skipBurstGate = remember { PlayerSkipBurstGate() }
-    val skipSize = if (compact) 28.dp else 38.dp
-    val toggleButtonSize = if (compact) 52.dp else 68.dp
-    val toggleIconSize = if (compact) 40.dp else 54.dp
-    val skipTint = FullPlayerTextPrimary.copy(alpha = if (compact) 0.84f else 1f)
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
-    ) {
-        IconButton(
-            onClick = {
-                if (skipBurstGate.tryAcquire(SystemClock.uptimeMillis())) {
-                    onPrevious()
-                }
-            },
-        ) {
-            Icon(
-                Icons.Rounded.SkipPrevious,
-                contentDescription = "上一首",
-                tint = skipTint,
-                modifier = Modifier.size(skipSize),
-            )
-        }
-        IconButton(
-            onClick = onToggle,
-            modifier = Modifier.size(toggleButtonSize),
-        ) {
-            Icon(
-                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playing) "暂停" else "播放",
-                tint = FullPlayerTextPrimary,
-                modifier = Modifier.size(toggleIconSize),
-            )
-        }
-        IconButton(
-            onClick = {
-                if (skipBurstGate.tryAcquire(SystemClock.uptimeMillis())) {
-                    onNext()
-                }
-            },
-        ) {
-            Icon(
-                Icons.Rounded.SkipNext,
-                contentDescription = "下一首",
-                tint = skipTint,
-                modifier = Modifier.size(skipSize),
-            )
-        }
-    }
-}
-
 internal val PlayMode.controlIcon
     get() = when (this) {
         PlayMode.List -> MeloraIcons.Repeat
@@ -525,7 +488,11 @@ internal val PlayerSecondaryControlsBottomPadding = 4.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FullPlayerSecondaryControls(
+internal fun FullPlayerControls(
+    playing: Boolean,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
     mode: PlayMode,
     effectActive: Boolean,
     onCycleMode: () -> Unit,
@@ -533,58 +500,79 @@ internal fun FullPlayerSecondaryControls(
     onOpenEffects: () -> Unit,
     onOpenQueue: () -> Unit,
     onShowMore: () -> Unit,
-    modifier: Modifier = Modifier,
-    queueOpen: Boolean = false,
-    compact: Boolean = false,
+    queueOpen: Boolean,
+    compact: Boolean,
+    shared: Boolean,
+    gap: Dp,
 ) {
+    val skipBurstGate = remember { PlayerSkipBurstGate() }
+    val skipSize = if (shared) 25.dp else if (compact) 28.dp else 38.dp
+    val toggleIconSize = if (shared) 34.dp else if (compact) 40.dp else 54.dp
+    val skipTint = FullPlayerTextPrimary.copy(alpha = if (compact) 0.84f else 1f)
     val iconSize = if (compact) 19.dp else 22.dp
-    val buttonModifier = if (compact) Modifier.size(40.dp) else Modifier
     val mutedTint = FullPlayerTextMuted.copy(alpha = if (compact) 0.72f else 1f)
 
-    FlowRow(
-        modifier = modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        IconButton(onClick = onCycleMode, modifier = buttonModifier) {
-            Icon(
-                imageVector = mode.controlIcon,
-                contentDescription = "循环模式",
-                tint = mutedTint,
-                modifier = Modifier.size(iconSize),
-            )
+    @Composable
+    fun Primary(button: Modifier, toggle: Modifier) {
+        IconButton(onClick = { if (skipBurstGate.tryAcquire(SystemClock.uptimeMillis())) onPrevious() }, modifier = button) {
+            Icon(Icons.Rounded.SkipPrevious, "上一首", tint = skipTint, modifier = Modifier.size(skipSize))
         }
-        IconButton(onClick = onShowTimer, modifier = buttonModifier) {
-            Icon(
-                MeloraIcons.Timer,
-                contentDescription = "定时与播放设置",
-                tint = mutedTint,
-                modifier = Modifier.size(iconSize),
-            )
+        IconButton(onClick = onToggle, modifier = toggle) {
+            Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停" else "播放",
+                tint = FullPlayerTextPrimary, modifier = Modifier.size(toggleIconSize))
         }
-        IconButton(onClick = onOpenEffects, modifier = buttonModifier) {
-            Icon(
-                imageVector = MeloraIcons.Effects,
-                contentDescription = if (effectActive) "音效已开启" else "音效设置",
-                tint = if (effectActive) FullPlayerTextPrimary else mutedTint,
-                modifier = Modifier.size(iconSize),
-            )
+        IconButton(onClick = { if (skipBurstGate.tryAcquire(SystemClock.uptimeMillis())) onNext() }, modifier = button) {
+            Icon(Icons.Rounded.SkipNext, "下一首", tint = skipTint, modifier = Modifier.size(skipSize))
         }
-        IconButton(onClick = onOpenQueue, modifier = buttonModifier) {
-            Icon(
-                MeloraIcons.Queue,
-                contentDescription = if (queueOpen) "收起播放队列" else "播放队列",
-                tint = if (queueOpen) FullPlayerTextPrimary else mutedTint,
-                modifier = Modifier.size(iconSize),
-            )
+    }
+
+    @Composable
+    fun PlaybackOptions(button: Modifier) {
+        IconButton(onClick = onCycleMode, modifier = button) {
+            Icon(mode.controlIcon, "循环模式", tint = mutedTint, modifier = Modifier.size(iconSize))
         }
-        IconButton(onClick = onShowMore, modifier = buttonModifier) {
-            Icon(
-                MeloraIcons.More,
-                contentDescription = "更多操作",
-                tint = mutedTint,
-                modifier = Modifier.size(iconSize),
-            )
+        if (!shared) {
+            IconButton(onClick = onShowTimer, modifier = button) {
+                Icon(MeloraIcons.Timer, "定时与播放设置", tint = mutedTint, modifier = Modifier.size(iconSize))
+            }
+        }
+        IconButton(onClick = onOpenEffects, modifier = button) {
+            Icon(MeloraIcons.Effects, if (effectActive) "音效已开启" else "音效设置",
+                tint = if (effectActive) FullPlayerTextPrimary else mutedTint, modifier = Modifier.size(iconSize))
+        }
+    }
+
+    @Composable
+    fun QueueAndMore(button: Modifier) {
+        IconButton(onClick = onOpenQueue, modifier = button) {
+            Icon(MeloraIcons.Queue, if (queueOpen) "收起播放队列" else "播放队列",
+                tint = if (queueOpen) FullPlayerTextPrimary else mutedTint, modifier = Modifier.size(iconSize))
+        }
+        IconButton(onClick = onShowMore, modifier = button) {
+            Icon(MeloraIcons.More, "更多操作", tint = mutedTint, modifier = Modifier.size(iconSize))
+        }
+    }
+
+    if (shared) {
+        Row(Modifier.fillMaxWidth().testTag("player-compact-shared-transport"), verticalAlignment = Alignment.CenterVertically) {
+            val slot = Modifier.weight(1f).height(48.dp)
+            PlaybackOptions(slot)
+            Primary(slot, slot)
+            QueueAndMore(slot)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+            Primary(Modifier, Modifier.size(if (compact) 52.dp else 68.dp))
+        }
+        Spacer(Modifier.height(gap))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = PlayerSecondaryControlsBottomPadding),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val button = if (compact) Modifier.size(40.dp) else Modifier
+            PlaybackOptions(button)
+            QueueAndMore(button)
         }
     }
 }

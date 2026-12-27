@@ -422,7 +422,7 @@ class PlayerTransportGestureInstrumentedTest {
             PlayerSeekBar(
                 trackUid = "long", position = position, durationMs = 7_200_000L, onSeek = {},
                 activeColor = Color.White, inactiveColor = Color.Gray, clockColor = Color.White,
-                clockSize = 12.sp, inlineClocks = true,
+                clockSize = 12.sp, layout = PlayerSeekLayout.Mini,
             )
         }
         val slider = compose.onNodeWithTag("player-mini-seek-slider")
