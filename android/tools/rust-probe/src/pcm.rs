@@ -1,25 +1,35 @@
 // 和 FloatToWidePcmProcessor 一致，宽整数在半格处远离 0，16 位沿用 roundToInt 规则。
 pub fn pack(input: &[f32], output: &mut [u8], bits: usize) -> usize {
-    let width = bits / 8;
-    if !matches!(bits, 16 | 24 | 32) || input.len() > output.len() / width {
+    match bits {
+        16 => encode::<2>(input, output),
+        24 => encode::<3>(input, output),
+        32 => encode::<4>(input, output),
+        _ => 0,
+    }
+}
+
+// 位宽只在批次入口选择一次，让各个样本使用固定写入步长。
+fn encode<const WIDTH: usize>(input: &[f32], output: &mut [u8]) -> usize {
+    let (frames, _) = output.as_chunks_mut::<WIDTH>();
+    if input.len() > frames.len() {
         return 0;
     }
-    let scale = (1u32 << (bits - 1)) as f64;
-    for (&sample, dst) in input.iter().zip(output.chunks_exact_mut(width)) {
+    let scale = (1u32 << (8 * WIDTH - 1)) as f64;
+    for (&sample, dst) in input.iter().zip(frames) {
         let scaled = if sample.is_finite() {
             sample as f64 * scale
         } else {
             0.0
         };
-        let rounded = if bits == 16 {
+        let rounded = if WIDTH == 2 {
             (scaled + 0.5).floor()
         } else {
             scaled.round()
         };
         let value = rounded.clamp(-scale, scale - 1.0) as i32;
-        dst.copy_from_slice(&value.to_le_bytes()[..width]);
+        dst.copy_from_slice(&value.to_le_bytes()[..WIDTH]);
     }
-    input.len() * width
+    input.len() * WIDTH
 }
 
 #[test]
