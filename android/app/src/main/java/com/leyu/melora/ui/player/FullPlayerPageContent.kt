@@ -228,11 +228,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -519,16 +522,37 @@ internal fun FullPlayerPageContent(
                 .graphicsLayer { alpha = if (stageLyricsMode) 1f - stagePageFraction else 1f }
                 .testTag("immersive-title-watermark"),
         )
-        val compactControlsWeight = 0.44f
         val compactPaneGap = 20.dp
         val compactReadingInset = 18.dp
-        val compactToolsInHeader = compactLandscapeNormal && with(LocalDensity.current) {
+        val compactTopInset = compactLandscapeTopInsetDp(playerTopInset.value, maxHeight.value).dp
+        val compactHeading = if (compactLandscapeNormal) rememberHeadingLayout(compact = true) else null
+        // 时间是单行小字。保留常规行高，大字号按时间文字自身缩放，避免继承正文的额外留白。
+        val compactClockHeight = if (compactLandscapeNormal) with(LocalDensity.current) {
+            maxOf(24.dp, 15.sp.toDp())
+        } else 0.dp
+        // 先给双行标题、设备按钮、控制区和间隔留位。矮窗和大字号优先让出外边距。
+        val extraHeight = if (compactHeading != null) {
+            val minimumHeight = compactHeading.height + 48.dp + 8.dp + 116.dp + compactClockHeight
+            (maxHeight - compactTopInset - normalPadding.calculateBottomPadding() - minimumHeight).coerceAtLeast(0.dp)
+        } else 0.dp
+        // 剩余高度最多用一半做外边距，给实际字形和控件之间的间距留出余量。
+        val compactPadding = (extraHeight / 2).coerceAtMost(20.dp)
+        val transportGap = if (compactLandscapeNormal) {
+            ((extraHeight - compactPadding) / 6).coerceIn(2.dp, 8.dp)
+        } else 4.dp
+        val compactWidth = if (compactLandscapeNormal) with(LocalDensity.current) {
             val direction = LocalLayoutDirection.current
             val systemPadding = (playerInsets.getLeft(this, direction) + playerInsets.getRight(this, direction)).toDp()
-            val readingWidth = (maxWidth - systemPadding - compactPaneGap) * (1f - compactControlsWeight)
+            maxWidth - systemPadding - compactPaneGap
+        } else 0.dp
+        // 窄窗尽量让五个 40dp 按钮保持一行，阅读栏仍留出一半以上的宽度。
+        val compactControlsWeight = if (compactWidth > 0.dp) (228.dp / compactWidth).coerceIn(0.44f, 0.48f) else 0.44f
+        val compactReadingWidth = compactWidth * (1f - compactControlsWeight)
+        val compactEndInset = (compactReadingWidth - 320.dp).coerceIn(0.dp, compactPaneGap)
+        val compactToolsInHeader = compactLandscapeNormal && with(LocalDensity.current) {
             val tabWidth = maxOf(CompactReadingTabMinWidth, CompactReadingTabSize.toDp() * 2)
             // 给两个标签、歌词设置按钮和至少一个展开工具留位。
-            readingWidth >= compactReadingInset * 2 + tabWidth * 2 + CompactReadingTabGap +
+            compactReadingWidth - compactEndInset >= compactReadingInset * 2 + tabWidth * 2 + CompactReadingTabGap +
                 CompactReadingBarHeight + 40.dp
         }
         val pagePadding = when {
@@ -539,35 +563,39 @@ internal fun FullPlayerPageContent(
         }
         val controlsPadding = playerPaneContentPadding(twoPanes, controls = true)
         val heading: @Composable (Modifier) -> Unit = { headingModifier ->
-            Row(
-                modifier = headingModifier
-                    .fillMaxWidth()
-                    .padding(top = if (compactLandscape) 0.dp else 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val topTitleAlpha = if (posterMode) awayFromCover else 1f
+            val title: @Composable (Modifier) -> Unit = { titleModifier ->
                 PlayerHeading(
                     track = track,
-                    layout = rememberHeadingLayout(compact = compactLandscapeNormal),
+                    layout = compactHeading ?: rememberHeadingLayout(),
                     animate = motionEnabled && !eInk,
                     compact = compactLandscapeNormal,
-                    modifier = Modifier.weight(1f)
-                        .graphicsLayer { alpha = topTitleAlpha }
-                        .then(if (posterMode && awayFromCover < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
+                    modifier = titleModifier,
                 )
-                IconButton(
-                    onClick = { showSystemOutputSwitcher(context) },
-                    modifier = if (compactLandscapeNormal) Modifier else Modifier.offset(x = 13.dp),
+            }
+            val openDevice = { showSystemOutputSwitcher(context) }
+            if (compactLandscapeNormal) {
+                Column(headingModifier.fillMaxWidth()) {
+                    title(Modifier.fillMaxWidth())
+                    CompactPlaybackDevice(onClick = openDevice)
+                }
+            } else {
+                Row(
+                    modifier = headingModifier.fillMaxWidth().padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        MeloraIcons.PlaybackDevice,
-                        contentDescription = "播放设备",
-                        tint = FullPlayerTextMuted.copy(alpha = if (compactLandscapeNormal) 0.68f else 1f),
-                        modifier = Modifier.size(if (compactLandscapeNormal) 20.dp else 22.dp),
+                    val topTitleAlpha = if (posterMode) awayFromCover else 1f
+                    title(
+                        Modifier.weight(1f).graphicsLayer { alpha = topTitleAlpha }
+                            .then(if (posterMode && awayFromCover < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
                     )
+                    IconButton(onClick = openDevice, modifier = Modifier.offset(x = 13.dp)) {
+                        Icon(
+                            MeloraIcons.PlaybackDevice, contentDescription = "播放设备",
+                            modifier = Modifier.size(22.dp), tint = FullPlayerTextMuted.copy(alpha = 1f),
+                        )
+                    }
                 }
             }
-
         }
         var headingHeightPx by remember { mutableIntStateOf(0) }
         var transportHeightPx by remember { mutableIntStateOf(0) }
@@ -829,10 +857,11 @@ internal fun FullPlayerPageContent(
                 inactiveColor = FullPlayerProgressInactive,
                 clockColor = FullPlayerTextMuted.copy(alpha = if (compactLandscapeNormal) 0.78f else 1f),
                 clockSize = if (compactLandscapeNormal) 11.sp else 12.sp,
+                clockLineHeight = if (compactLandscapeNormal) with(LocalDensity.current) { compactClockHeight.toSp() }
+                    else LocalTextStyle.current.lineHeight,
             )
 
-            // 紧凑控制区：进度条与播放控制紧密贴合
-            Spacer(Modifier.height(if (compactLandscapeNormal) 2.dp else 4.dp))
+            Spacer(Modifier.height(transportGap))
 
             // 主播放控制：上一首 / 纯白大号播放键（无底圆） / 下一首
             FullPlayerPrimaryControls(
@@ -843,7 +872,7 @@ internal fun FullPlayerPageContent(
                 compact = compactLandscapeNormal,
             )
 
-            Spacer(Modifier.height(if (compactLandscapeNormal) 2.dp else 4.dp))
+            Spacer(Modifier.height(transportGap))
 
             // 底部 5 个次要控制钮（循环模式、定时设置、音效、队列、更多操作）
             FullPlayerSecondaryControls(
@@ -975,7 +1004,8 @@ internal fun FullPlayerPageContent(
                 }
             }
         } else if (compactLandscapeNormal) {
-            val compactTopInset = compactLandscapeTopInsetDp(playerTopInset.value, maxHeight.value).dp
+            val topPadding = compactPadding * 0.6f
+            val bottomPadding = compactPadding - topPadding
             Row(
                 Modifier.fillMaxSize().padding(top = compactTopInset)
                     .testTag("player-phone-landscape").windowInsetsPadding(playerInsets),
@@ -984,7 +1014,7 @@ internal fun FullPlayerPageContent(
                 Box(
                     Modifier.weight(compactControlsWeight).fillMaxHeight().clipToBounds()
                         .testTag("player-compact-controls")
-                        .padding(start = 20.dp, end = 4.dp, top = 12.dp, bottom = 8.dp)
+                        .padding(start = 20.dp, end = 4.dp, top = topPadding, bottom = bottomPadding)
                         .onGloballyPositioned { viewport ->
                             anchors.normalViewport = anchors.root?.localBoundingBoxOf(viewport)
                         },
@@ -1004,10 +1034,11 @@ internal fun FullPlayerPageContent(
                 ) {
                     Column(
                         Modifier.fillMaxSize()
-                            .padding(top = 12.dp, bottom = 8.dp + PlayerSecondaryControlsBottomPadding),
+                            .padding(top = topPadding, bottom = bottomPadding + PlayerSecondaryControlsBottomPadding),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = compactReadingInset)
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(start = compactReadingInset, end = compactReadingInset + compactEndInset)
                                 .heightIn(min = CompactReadingBarHeight),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2032,7 +2063,10 @@ private fun rememberHeadingLayout(poster: Boolean = false, compact: Boolean = fa
     return remember(base, density, measurer, poster, compact) {
         val title = when {
             poster -> base.copy(fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-            compact -> base.copy(fontSize = CompactLandscapeTitleSize, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+            compact -> base.copy(
+                fontSize = CompactLandscapeTitleSize, lineHeight = 25.sp,
+                fontWeight = FontWeight.Bold, lineBreak = LineBreak.Heading,
+            )
             else -> base.copy(fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
         }
         val subtitle = if (poster) base.copy(fontSize = 13.5.sp, lineHeight = 19.sp)
@@ -2089,19 +2123,39 @@ private fun PlayerHeading(
                 }
             }
         }
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-        ) {
+        @Composable
+        fun Title(text: AnnotatedString) {
             Text(
-                text = title,
+                text = text,
                 style = layout.title,
                 color = FullPlayerTextPrimary,
                 textAlign = align,
                 maxLines = layout.titleLines,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+        ) {
+            val version = title.spanStyles.singleOrNull()
+            if (version == null) {
+                Title(title)
+            } else BoxWithConstraints {
+                // 仅在单行放不下、主标题和版本各能放下一行时分段。保持原始文字与无障碍名称。
+                val measurer = rememberTextMeasurer(cacheSize = 2)
+                val width = constraints.maxWidth
+                val fitted = remember(title, layout.title, width, measurer) {
+                    if (measurer.measure(title, layout.title).size.width <= width) return@remember title
+                    val separated = buildAnnotatedString {
+                        append(title)
+                        addStyle(ParagraphStyle(), version.start, title.length)
+                    }
+                    if (measurer.measure(separated, layout.title).size.width <= width) separated else title
+                }
+                Title(fitted)
+            }
             Text(
                 text = listOfNotNull(item?.artist, item?.album?.takeIf { it.isNotBlank() }).joinToString(" · "),
                 style = layout.subtitle,
@@ -2532,7 +2586,7 @@ private fun LyricsSettingsTools(
                     expanded = !expanded
                 }
                 .semantics { contentDescription = if (expanded) "收起歌词设置" else "展开歌词设置" },
-            contentAlignment = if (trailing) Alignment.CenterEnd else Alignment.CenterStart,
+            contentAlignment = if (trailing) Alignment.Center else Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier

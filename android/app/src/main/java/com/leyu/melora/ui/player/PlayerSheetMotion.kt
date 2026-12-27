@@ -231,11 +231,13 @@ internal fun compactLandscapeTopInsetDp(systemTopInsetDp: Float, windowHeightDp:
     return maxOf(systemTopInsetDp, minimum)
 }
 
-internal val CompactLandscapeHeadingGap = 14.dp
+internal val CompactLandscapeHeadingGap = 16.dp
 
-/** 为设备按钮及至少六个当前字号的汉字保留宽度；较窄的左栏将标题放到封面上方。 */
-internal fun compactLandscapeInlineCoverLimit(paneWidth: Dp, titleSize: Dp): Dp? =
-    (paneWidth - 48.dp - CompactLandscapeHeadingGap - titleSize * 6).takeIf { it >= 112.dp }
+/** 设备入口与标题共用一列。保留至少半栏、五个完整汉字和字距，窄窗放不下小封面时再上下排列。 */
+internal fun compactLandscapeInlineCoverLimit(paneWidth: Dp, titleSize: Dp): Dp? {
+    val available = paneWidth - CompactLandscapeHeadingGap
+    return minOf(available / 2, available - titleSize * 5.5f).takeIf { it >= 72.dp }
+}
 
 /**
  * 为手动上一首/下一首提供一个共享的、懒惰恢复的短时点击预算。

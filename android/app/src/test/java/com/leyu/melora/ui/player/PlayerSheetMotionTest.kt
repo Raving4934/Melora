@@ -343,10 +343,11 @@ class PlayerSheetMotionTest {
 
     @Test
     fun compactLandscapeInlineCoverReservesReadableTitleAtCurrentFontSize() {
-        assertEquals(138.dp, compactLandscapeInlineCoverLimit(320.dp, 20.dp))
-        assertEquals(112.dp, compactLandscapeInlineCoverLimit(294.dp, 20.dp))
-        assertEquals(null, compactLandscapeInlineCoverLimit(277.dp, 20.dp))
-        assertEquals(null, compactLandscapeInlineCoverLimit(320.dp, 30.dp))
+        assertEquals(152.dp, compactLandscapeInlineCoverLimit(320.dp, 20.dp))
+        assertEquals(72.dp, compactLandscapeInlineCoverLimit(198.dp, 20.dp))
+        assertEquals(null, compactLandscapeInlineCoverLimit(197.dp, 20.dp))
+        assertEquals(139.dp, compactLandscapeInlineCoverLimit(320.dp, 30.dp))
+        assertEquals(null, compactLandscapeInlineCoverLimit(252.dp, 30.dp))
     }
 
     @Test

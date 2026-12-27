@@ -14,6 +14,7 @@ import com.leyu.melora.ui.common.BadgePill
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -379,6 +381,27 @@ private fun InfoValue(text: String) = Text(text, color = FullPlayerTextPrimary, 
 internal val CompactLandscapeTitleSize = 20.sp
 
 @Composable
+internal fun CompactPlaybackDevice(onClick: () -> Unit) {
+    val label = stringResource(R.string.audio_signal_device)
+    val tint = FullPlayerTextMuted
+    Row(
+        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(MeloraIcons.PlaybackDevice, null, Modifier.size(18.dp), tint = tint)
+        Text(
+            label, color = tint, fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
+}
+
+@Composable
 internal fun CompactLandscapeControls(
     scrollState: ScrollState,
     heading: @Composable () -> Unit,
@@ -416,9 +439,8 @@ internal fun CompactLandscapeControls(
         val groupHeight = if (inline) maxOf(title.height, side) else title.height + gap + side
         val height = maxOf(viewport, groupHeight + gap + controls.height)
         val controlsY = height - controls.height
-        val centeredY = (controlsY - gap - groupHeight) / 2
-        // 并排封面靠近阅读栏标签，窄栏的纵向标题和封面继续留在播放控制上方。
-        val groupY = if (inline) minOf(centeredY, 12.dp.roundToPx()) else centeredY
+        // 封面与标题共享进度条上方的空间，接近方屏的窗口也均分上下留白。
+        val groupY = (controlsY - gap - groupHeight) / 2
         layout(width, height) {
             title.placeRelative(titleOffset, if (inline) groupY + (groupHeight - title.height) / 2 else groupY)
             if (inline) cover.placeRelative(0, groupY + (groupHeight - side) / 2)

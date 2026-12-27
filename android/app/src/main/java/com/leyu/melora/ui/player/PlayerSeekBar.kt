@@ -56,6 +56,7 @@ internal fun PlayerSeekBar(
     clockSize: TextUnit,
     enabled: Boolean = true,
     inlineClocks: Boolean = false,
+    clockLineHeight: TextUnit = LocalTextStyle.current.lineHeight,
 ) = key(trackUid) {
     // 固定 0..1，媒体从未知时长切到实测时长时保留同一 Slider 和手势。
     val slider = remember { SliderState() }
@@ -71,7 +72,7 @@ internal fun PlayerSeekBar(
     } else 0f
     SideEffect { slider.value = fraction }
 
-    val clockStyle = LocalTextStyle.current.copy(fontSize = clockSize, fontFeatureSettings = "tnum")
+    val clockStyle = LocalTextStyle.current.copy(fontSize = clockSize, lineHeight = clockLineHeight, fontFeatureSettings = "tnum")
     val clock: @Composable (String) -> Unit = { text ->
         Text(text, style = clockStyle, color = clockColor, maxLines = 1)
     }

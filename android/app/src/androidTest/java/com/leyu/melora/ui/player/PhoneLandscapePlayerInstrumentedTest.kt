@@ -19,11 +19,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,6 +37,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraSettings
@@ -112,6 +117,7 @@ class PhoneLandscapePlayerInstrumentedTest {
         viewport: DpSize? = null,
         carMode: Boolean = false,
         simulateHiddenBars: Boolean = false,
+        fontScale: Float? = null,
     ) {
         val shortSide = hostShortSideDp()
         if (viewport == null) {
@@ -141,7 +147,11 @@ class PhoneLandscapePlayerInstrumentedTest {
                 uiMode = (uiMode and Configuration.UI_MODE_TYPE_MASK.inv()) or Configuration.UI_MODE_TYPE_CAR
             } else configuration
             val player: @Composable () -> Unit = {
-                CompositionLocalProvider(LocalConfiguration provides uiConfiguration) {
+                val density = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalConfiguration provides uiConfiguration,
+                    LocalDensity provides (fontScale?.let { Density(density.density, it) } ?: density),
+                ) {
                     MeloraTheme {
                         SongListStateProvider {
                             back = rememberPlayerSheetBackState()
@@ -180,8 +190,16 @@ class PhoneLandscapePlayerInstrumentedTest {
     private fun playerControl(label: String) =
         compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("player-compact-controls")))
 
+    private fun deviceButton() = playerControl(compose.activity.getString(R.string.audio_signal_device))
+
     private fun playerTitle(title: String) =
         compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("player-heading")), useUnmergedTree = true)
+
+    private fun SemanticsNodeInteraction.titleLayout(): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+        return layouts.single()
+    }
 
     private fun selectLongTitle() = playerTitle(tracks[1].title).also { title ->
         compose.runOnIdle { state = state.copy(current = tracks[1], currentIndex = 1) }
@@ -194,6 +212,7 @@ class PhoneLandscapePlayerInstrumentedTest {
         compose.onNodeWithTag("player-seek-slider"),
         playerControl("暂停"),
         playerControl("下一首"),
+        deviceButton(),
     )
 
     private fun selectTab(page: Int) {
@@ -283,7 +302,8 @@ class PhoneLandscapePlayerInstrumentedTest {
             val artwork = bounds.last()
             assertTrue("封面顶部应落在标签栏高度内", artwork.top in lyricsTab.top..lyricsTab.bottom)
             assertTrue("歌词设置应位于右栏顶栏末端", button.left >= info.right && button.bottom <= viewport.top)
-            assertEquals(viewport.right, button.right, 1f)
+            val inset = with(settings.fetchSemanticsNode().layoutInfo.density) { 20.dp.roundToPx() }
+            assertEquals("只内收歌词工具，正文保留原宽度", viewport.right - inset, button.right, 1f)
             assertEquals("歌词视口与底部操作按钮同高", bottomAction.bottom, viewport.bottom, 1f)
 
             val before = leftControlBounds() + compose.boundsInSameFrame(lyrics, tab(2), tab(0))
@@ -406,14 +426,42 @@ class PhoneLandscapePlayerInstrumentedTest {
     }
 
     @Test
+    fun playbackDeviceSitsBelowMetadataWithoutTakingTitleWidth() {
+        showPlayer(viewport = DpSize(820.dp, 390.dp), simulateHiddenBars = true)
+        val device = deviceButton().assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val (cover, title, subtitle, button, slider) = compose.boundsInSameFrame(
+            compose.onNodeWithTag("player-artwork"), playerTitle(tracks.first().title),
+            playerTitle("林屿 · 一封海边的信"), device, compose.onNodeWithTag("player-seek-slider"),
+        )
+        val minimumHit = with(device.fetchSemanticsNode().layoutInfo.density) { 48.dp.roundToPx() }
+        assertTrue(cover.right < title.left && title.bottom <= subtitle.top)
+        assertEquals(title.left, button.left, 1f)
+        assertTrue(subtitle.bottom <= button.top && button.bottom <= slider.top)
+        assertTrue(button.width >= minimumHit && button.height >= minimumHit)
+        val before = leftControlBounds()
+        selectLongTitle()
+        assertEquals(before, leftControlBounds())
+    }
+
+    @Test
+    fun largeTextKeepsTheDeviceAndTransportReachableInAShortWindow() {
+        showPlayer(viewport = DpSize(560.dp, 300.dp), simulateHiddenBars = true, fontScale = 1.8f)
+        for (action in listOf(deviceButton(), playerControl("暂停"), playerControl("更多操作"))) {
+            action.performScrollTo()
+            val bounds = compose.awaitStable(action)
+            action.assertIsEnabled().assertHasClickAction()
+            assertEquals(action.fetchSemanticsNode().size.height.toFloat(), bounds.height, 1f)
+        }
+    }
+
+    @Test
     fun compactLandscapeShowsTheWholeLongTitle() {
         showPlayer(viewport = DpSize(720.dp, 360.dp), simulateHiddenBars = true)
-        val layouts = mutableListOf<TextLayoutResult>()
-        selectLongTitle().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
-        val text = layouts.single()
-        assertEquals("这一视口应能单行显示完整歌名，实测宽度 ${text.size.width}", 1, text.lineCount)
-        assertFalse("歌名结尾应完整可见", text.isLineEllipsized(0))
-        assertEquals(tracks[1].title.length, text.getLineEnd(0, visibleEnd = true))
+        val text = selectLongTitle().titleLayout()
+        assertEquals("并排封面旁的长歌名应显示两行", 2, text.lineCount)
+        assertFalse("歌名结尾应完整可见", text.isLineEllipsized(1))
+        assertEquals(tracks[1].title.length, text.getLineEnd(1, visibleEnd = true))
         assertTrue("普通歌名保留原有样式", text.layoutInput.text.spanStyles.isEmpty())
 
         val before = leftControlBounds()
@@ -421,26 +469,51 @@ class PhoneLandscapePlayerInstrumentedTest {
         compose.runOnIdle { state = state.copy(current = tracks[2].copy(title = title), currentIndex = 2) }
         val suffixedTitle = playerTitle(title)
         compose.awaitStable(suffixedTitle)
-        val versionLayout = mutableListOf<TextLayoutResult>()
-        suffixedTitle.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(versionLayout)) }
-        val span = versionLayout.single().layoutInput.text.spanStyles.single()
+        val version = suffixedTitle.titleLayout()
+        assertEquals("版本名应整体换行", title.indexOf('('), version.getLineStart(1))
+        assertFalse(version.isLineEllipsized(1))
+        val span = version.layoutInput.text.spanStyles.single()
         assertEquals(title.indexOf('('), span.start)
         assertEquals(title.length, span.end)
         assertEquals(16.sp, span.item.fontSize)
+
+        val short = "夏 (Live)"
+        compose.runOnIdle { state = state.copy(current = tracks[0].copy(title = short), currentIndex = 0) }
+        val shortTitle = playerTitle(short)
+        compose.awaitStable(shortTitle)
+        assertEquals("能放下一行时无需拆分版本名", 1, shortTitle.titleLayout().lineCount)
         assertEquals(before, leftControlBounds())
     }
 
     @Test
     fun shortWideLandscapeShowsTheWholeBottomRowWithoutScrolling() {
         showPlayer(viewport = DpSize(760.dp, 280.dp), simulateHiddenBars = true)
+        assertBottomRowVisible()
+    }
+
+    @Test
+    fun largerClockKeepsTheBottomRowFullyVisible() {
+        showPlayer(viewport = DpSize(680.dp, 340.dp), simulateHiddenBars = true, fontScale = 1.8f)
+        assertBottomRowVisible()
+    }
+
+    @Test
+    fun narrowSplitKeepsFiveActionsOnOneLine() {
+        showPlayer(viewport = DpSize(500.dp, 360.dp), simulateHiddenBars = true)
+        assertBottomRowVisible()
+    }
+
+    private fun assertBottomRowVisible() {
         val more = playerControl("更多操作")
         val visibleBounds = compose.awaitStable(more)
         assertEquals("更多操作按钮应完整可见", more.fetchSemanticsNode().size.height.toFloat(), visibleBounds.height, 1f)
+        val (first, last) = compose.boundsInSameFrame(playerControl("循环模式"), more)
+        assertEquals(first.center.y, last.center.y, 1f)
     }
 
     @Test
     fun stackedLandscapeKeepsControlsStillWhenTheTitleWraps() {
-        showPlayer(viewport = DpSize(560.dp, 430.dp), simulateHiddenBars = true)
+        showPlayer(viewport = DpSize(460.dp, 380.dp), simulateHiddenBars = true)
         val slider = compose.onNodeWithTag("player-seek-slider")
         val pause = playerControl("暂停")
         val next = playerControl("下一首")
