@@ -21,10 +21,11 @@ internal const val MAX_PLAYBACK_SPEED = 2f
 private const val SPEED_TICKS = 10f
 internal const val PLAYBACK_SPEED_STEP = 1f / SPEED_TICKS
 
-internal fun normalizePlaybackSpeed(speed: Float): Float {
-    if (!speed.isFinite()) return 1f
-    return (speed.coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED) * SPEED_TICKS).roundToInt() / SPEED_TICKS
-}
+internal fun boundedPlaybackSpeed(speed: Float): Float =
+    if (speed.isFinite()) speed.coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED) else 1f
+
+internal fun normalizePlaybackSpeed(speed: Float): Float =
+    (boundedPlaybackSpeed(speed) * SPEED_TICKS).roundToInt() / SPEED_TICKS
 
 internal fun pitchCorrectedPlaybackParameters(speed: Float) = PlaybackParameters(normalizePlaybackSpeed(speed), 1f)
 

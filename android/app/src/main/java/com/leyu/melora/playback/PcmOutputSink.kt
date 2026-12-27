@@ -392,7 +392,8 @@ internal class PcmOutputSink(
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
-        parameters = playbackParameters
+        // 外部会话的原始请求可能先于服务回调抵达播放线程。合法的分数倍速按原值计时。
+        parameters = PlaybackParameters(boundedPlaybackSpeed(playbackParameters.speed))
         retireInvalidUsb()
     }
 

@@ -547,6 +547,27 @@ class PcmPipelineTest {
         assertArrayEquals(bytes, restored.array())
     }
 
+    @Test fun sinkBoundsSessionSpeedBeforeTheFirstWriteWithoutRoundingValidTempo() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val sink = playback.sink
+            for ((request, speed) in listOf(
+                PlaybackParameters(0.01f) to 0.5f,
+                PlaybackParameters(5f) to 2f,
+                PlaybackParameters(1.25f, 0.01f) to 1.25f,
+                PlaybackParameters(0.75f) to 0.75f,
+                PlaybackParameters(1.25f) to 1.25f,
+            )) {
+                sink.setPlaybackParameters(request)
+                assertEquals(PlaybackParameters(speed), sink.playbackParameters)
+                playback.write(data(9_600), 0)
+                playback.finish()
+                assertEquals((9_600 / speed).toInt(), playback.bytes.size())
+                playback.bytes.reset()
+                sink.flush()
+            }
+        }
+    }
+
     @Test fun failedTrackReleaseDetachesOldOutputAndStillClosesProvider() {
         val playback = RecordingSink(AudioEffects.hall)
         val sink = playback.sink
