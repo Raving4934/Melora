@@ -65,8 +65,11 @@ internal class PlaybackRenderersFactory(
         ) {
             override fun onDisabled() {
                 // 停用和跳转都会触发 flush，停用时需要一并释放设备路由。
-                (audioSink as PcmOutputSink).releaseStream()
-                super.onDisabled()
+                try {
+                    (audioSink as PcmOutputSink).releaseStream()
+                } finally {
+                    super.onDisabled()
+                }
             }
 
             override fun onStreamChanged(formats: Array<Format>, startPositionUs: Long, offsetUs: Long,

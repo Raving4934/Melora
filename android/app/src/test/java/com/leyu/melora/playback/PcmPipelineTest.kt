@@ -547,12 +547,46 @@ class PcmPipelineTest {
         assertArrayEquals(bytes, restored.array())
     }
 
+    @Test fun failedTrackReleaseDetachesOldOutputAndStillClosesProvider() {
+        val playback = RecordingSink(AudioEffects.hall)
+        val sink = playback.sink
+        sink.setPlaybackParameters(PlaybackParameters(1.5f))
+        playback.write(data(9_600), 0)
+        playback.failRelease = true
+        assertThrows(IllegalStateException::class.java) { sink.release() }
+        assertEquals(AudioSink.CURRENT_POSITION_NOT_SET, sink.getCurrentPositionUs(false))
+        assertTrue(playback.providerReleased)
+        sink.reset()
+        assertEquals(1, playback.releases)
+    }
+
+    @Test fun failedResetCanReopenWithoutReplayingTheOldTempoTail() {
+        RecordingSink(AudioEffects.hall).use { playback ->
+            val sink = playback.sink
+            sink.setPlaybackParameters(PlaybackParameters(1.5f))
+            playback.write(data(9_600).putShort(9_598, 24_000), 0)
+            playback.failRelease = true
+            assertThrows(IllegalStateException::class.java) { sink.reset() }
+            playback.failRelease = false
+            playback.bytes.reset()
+            sink.configure(playback.config)
+            playback.write(data(9_600), 0)
+            playback.finish()
+            assertEquals(1, playback.releases)
+            assertEquals(6_400, playback.bytes.size())
+            assertTrue(playback.bytes.toByteArray().all { it == 0.toByte() })
+        }
+    }
+
     private class RecordingSink(preset: AudioEffects.Preset) : AutoCloseable {
         private val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
             .setSampleRate(48_000).setChannelCount(1).setPcmEncoding(C.ENCODING_PCM_16BIT).build()
         val config = AudioSink.AudioSinkConfig.Builder(format).build()
         val bytes = ByteArrayOutputStream()
         var nextOutput: AudioOutput? = null
+        var failRelease = false
+        var releases = 0
+        var providerReleased = false
         var playedUs = Long.MAX_VALUE
         private val outputs = object : AudioOutputProvider {
             override fun getFormatSupport(config: AudioOutputProvider.FormatConfig) =
@@ -560,7 +594,7 @@ class PcmPipelineTest {
                     .setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY).build()
             override fun addListener(listener: AudioOutputProvider.Listener) = Unit
             override fun removeListener(listener: AudioOutputProvider.Listener) = Unit
-            override fun release() = Unit
+            override fun release() { providerReleased = true }
 
             override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig) =
                 AudioOutputProvider.OutputConfig.Builder()
@@ -590,7 +624,10 @@ class PcmPipelineTest {
                 override fun pause() = Unit
                 override fun stop() = Unit
                 override fun flush() = Unit
-                override fun release() = Unit
+                override fun release() {
+                    releases++
+                    check(!failRelease) { "track release failed" }
+                }
                 override fun setVolume(volume: Float) = Unit
                 override fun addListener(listener: AudioOutput.Listener) = Unit
                 override fun removeListener(listener: AudioOutput.Listener) = Unit

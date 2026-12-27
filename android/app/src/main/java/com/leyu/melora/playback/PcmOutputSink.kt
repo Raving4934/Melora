@@ -128,7 +128,6 @@ internal class PcmOutputSink(
                 evaluateDsdDecision(current.format, parameters, UsbExclusiveAudio.state.value) === route.dsdDecision)
         ) return
         if (bridge.dsdMode.isDirect) current.usb.takePendingDsd()?.let { current.timeline.prependDsd(it, pendingDsd) }
-        releaseStream()
         resetPipeline()
     }
 
@@ -169,8 +168,8 @@ internal class PcmOutputSink(
         if (!writing) route.updateProcessing()
         if (current.output.isStalled) {
             if (current.usb != null) return false
-            releaseStream()
-            flush()
+            pendingDsd.clear()
+            resetPipeline()
             return true
         }
         return !writing
@@ -402,43 +401,51 @@ internal class PcmOutputSink(
 
     fun releaseStream() {
         val current = stream ?: return
-        if (route.waitsForWiredRelease()) releasing = current
-        current.detachCoverPulse()
-        current.output.release()
         stream = null
+        current.detachCoverPulse()
+        if (route.waitsForWiredRelease()) releasing = current
+        try {
+            current.output.release()
+        } catch (failure: RuntimeException) {
+            // 同步释放失败不会保证收到 onReleased，不能让下一条音轨一直等。
+            releasing = null
+            throw failure
+        }
     }
 
     override fun flush() {
         pendingDsd.clear()
-        resetPipeline()
+        resetPipeline(reuseOutput = !playing)
     }
 
-    private fun resetPipeline() {
+    private fun resetPipeline(reuseOutput: Boolean = false) {
         processors.onDiscontinuity()
         pipeline?.reset()
         pipeline = null
         probe.reset()
-        // 定位时渲染器已暂停。清空旧帧，下一包仍按实际格式和路由决定是否换轨。
-        val current = stream
-        if (!playing && current?.canFlush == true) current.flush()
-        else releaseStream()
         writing = false
         draining = false
         newTrack = true
+        // 先归还 DSP，再操作可能抛错的硬件。只有暂停定位允许复用旧轨。
+        val current = stream
+        if (reuseOutput && current?.canFlush == true) current.flush() else releaseStream()
     }
 
     override fun reset() {
-        releaseStream()
-        flush()
         playing = false
         config = null
         offsetUs = C.TIME_UNSET
         failedDsd = null
+        pendingDsd.clear()
+        resetPipeline()
     }
 
     override fun release() {
-        reset()
-        outputs.release()
+        try {
+            reset()
+        } finally {
+            outputs.release()
+        }
     }
 
     override fun getAudioCapabilities() = audioCapabilities()
