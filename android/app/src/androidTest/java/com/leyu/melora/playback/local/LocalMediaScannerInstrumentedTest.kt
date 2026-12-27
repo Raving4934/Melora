@@ -90,7 +90,7 @@ class LocalMediaScannerInstrumentedTest {
                     }
                 }
                 saveField(UserLibrary, "file").set(UserLibrary, File(context.filesDir, "user-library.json"))
-                for (name in listOf("appContext", "byUri", "byId", "byTitle")) {
+                for (name in listOf("appContext", "index", "durableBeforeEnrichment")) {
                     saveField(LocalMediaStore, name)
                 }
                 UserLibrary.replaceFromBackup("{}")
