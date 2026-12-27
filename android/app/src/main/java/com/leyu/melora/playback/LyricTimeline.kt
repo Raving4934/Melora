@@ -46,7 +46,7 @@ internal fun PlayerUiState.samplePosition(
 /** 换句和底栏滚动只跟随主唱。和声、同时间戳的译文不能提前截断当前句。 */
 internal fun nextLeadStart(lines: List<LyricLine>, index: Int): Long? {
     for (i in index + 1..lines.lastIndex) {
-        if (!lines[i].isBackground && lines[i].startMs > lines[index].startMs) return lines[i].startMs
+        if (!lines[i].isBackground && lines[i].text.isNotBlank() && lines[i].startMs > lines[index].startMs) return lines[i].startMs
     }
     return null
 }

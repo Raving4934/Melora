@@ -64,12 +64,16 @@ internal fun PlayerLyric.withSimulatedWords(durationMs: Long): PlayerLyric {
     if (lines.none { it.words.isEmpty() } || lines.sumOf { it.text.length.toLong() } > 65_536L) return this
     val spans = LongArray(lines.size)
     var next = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+    var groupStart = Long.MAX_VALUE
     for (i in lines.indices.reversed()) {
         val line = lines[i]
         if (line.isBackground || line.text.isBlank() || line.startMs < 0L) continue
+        if (line.startMs < groupStart) {
+            next = minOf(next, groupStart)
+            groupStart = line.startMs
+        }
         val boundary = minOf(line.endMs ?: Long.MAX_VALUE, next)
         if (boundary > line.startMs) spans[i] = boundary - line.startMs
-        next = minOf(next, line.startMs)
     }
     val parts = lines.mapIndexed { i, line ->
         if (spans[i] >= 160L && isTimedText(i)) beats(line.text) else emptyList()

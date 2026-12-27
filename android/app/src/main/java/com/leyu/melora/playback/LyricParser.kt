@@ -48,12 +48,8 @@ object LyricParser {
         if (ordinary.isEmpty()) return timed
         val byLine = timed.groupBy { it.startMs to it.text }
         val shift by lazy(LazyThreadSafetyMode.NONE) { commonShift(ordinary, timed) }
-        var nextLead = Long.MAX_VALUE
         val result = ordinary.toMutableList()
-        for (i in ordinary.indices.reversed()) {
-            val line = ordinary[i]
-            val limit = minOf(line.endMs ?: Long.MAX_VALUE, nextLead)
-            if (!line.isBackground && line.text.isNotBlank()) nextLead = line.startMs
+        for ((i, line) in ordinary.withIndex()) {
             if (line.words.isNotEmpty() || line.text.isBlank()) continue
             val exact = byLine[line.startMs to line.text]
             val matches = exact ?: if (shift != 0L) byLine[line.startMs - shift to line.text] else null
@@ -64,8 +60,11 @@ object LyricParser {
                 it.copy(startMs = it.startMs + offset, endMs = it.endMs + offset)
             }
             val end = match.endMs?.plus(offset)
-            if (offset != 0L && (end != null && end > limit ||
-                    words.any { it.startMs < line.startMs || it.endMs < it.startMs || it.endMs > limit })) continue
+            // 合唱可同起或重叠。有明确句尾时以原轨为准，只有平移且缺句尾才推断上界。
+            val limit = line.endMs ?: if (offset != 0L) nextLeadStart(ordinary, i) else null
+            if (limit != null && words.any { it.endMs > limit }) continue
+            if (offset != 0L && (end != null && end !in line.startMs..(limit ?: Long.MAX_VALUE) ||
+                    words.any { it.startMs < line.startMs || it.endMs < it.startMs })) continue
             result[i] = line.copy(words = words, endMs = line.endMs ?: end)
         }
         return result

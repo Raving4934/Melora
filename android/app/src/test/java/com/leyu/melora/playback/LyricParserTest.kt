@@ -241,6 +241,22 @@ class LyricParserTest {
         assertEquals(plain[0], LyricParser.enrich(plain, listOf(tooLong) + shifted.drop(1))[0])
     }
 
+    @Test fun duetSharesTheNextLeadBoundaryAndKeepsExplicitOverlaps() {
+        val lead = LyricLine(1000, "甲")
+        val raw = listOf(lead, lead.copy(text = "乙"), LyricLine(1700, "", translation = "译文"),
+            LyricLine(2200, "丙", endMs = 3800), LyricLine(3400, "丁"))
+        val shifted = raw.filter { it.text.isNotEmpty() }.map {
+            val t = it.startMs + 100
+            LyricLine(t, it.text, words = listOf(LyricWord(it.text, t, t + if (it.text == "丙") 1400 else 1100)))
+        }
+        assertEquals(4, LyricParser.enrich(raw, shifted).count { it.words.isNotEmpty() })
+        val simulated = PlayerLyric("a", "", "", raw, "本地").withSimulatedWords(5000)
+        assertEquals(4, simulated.lines.count { it.displayWords.isNotEmpty() })
+        val short = listOf(lead.copy(endMs = 1800))
+        val long = lead.copy(words = listOf(LyricWord(lead.text, 1000, 2200)))
+        assertEquals(short, LyricParser.enrich(short, listOf(long)))
+    }
+
     @Test fun partialWordTrackOnlyEnrichesValidMatchingRows() {
         val lines = LyricParser.parse("[00:01.000]你好\n[00:03.000]晚安",
             wordByWord = "[00:01.000]<0,500>你<500,500>好\n[00:03.000]<0,-1>晚<500,500>安")
