@@ -282,7 +282,8 @@ import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.common.CollectionHeroArtwork
 import com.leyu.melora.ui.common.CollectionTwoPane
 import com.leyu.melora.ui.common.CollectionShowcaseActions
-import com.leyu.melora.ui.common.SkeletonSongList
+import com.leyu.melora.ui.common.rememberSkeletonVisible
+import com.leyu.melora.ui.common.trackSkeleton
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.UnderlinedTabLabel
 import com.leyu.melora.ui.common.sourceAliasDisplay
@@ -1566,10 +1567,12 @@ internal fun SongsCollectionPage(
         }
     }
 
+    val skeleton = rememberSkeletonVisible(collection, loading)
+    val initialLoading = loading || skeleton
     val footerKey = "collection-load-more"
     LoadMoreOnScroll(
         listState = listState,
-        enabled = hasMore && songs.isNotEmpty() && !loadMoreFailed,
+        enabled = !initialLoading && hasMore && songs.isNotEmpty() && !loadMoreFailed,
         loading = loadingMore,
         contentCount = songs.size,
         footerKey = footerKey,
@@ -1652,7 +1655,7 @@ internal fun SongsCollectionPage(
                             if (titleActions) {
                                 LandscapeDetailActions(
                                     canPlay = songs.isNotEmpty(), favorite = isFavorite, onFavorite = onFavorite,
-                                    onSelect = selection::start, onPlay = playAll, loading = loading,
+                                    onSelect = selection::start, onPlay = playAll, loading = initialLoading,
                                 )
                             }
                         }
@@ -1690,7 +1693,7 @@ internal fun SongsCollectionPage(
             val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
             fun LazyListScope.collectionTrackItems() {
                 when {
-                    loading -> item(key = "loading") { SkeletonSongList(modifier = bodyHazeModifier, rows = 7, rowSpacing = 2.dp) }
+                    initialLoading -> if (skeleton) trackSkeleton(listState, bodyHazeModifier, rowSpacing = 2.dp)
                     error != null -> item(key = "error") {
                         ErrorState(error!!, onRetry = { load(request.page) }, modifier = Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier))
                     }
@@ -1727,7 +1730,7 @@ internal fun SongsCollectionPage(
                         }
                     }
                 }
-                if (!loading && error == null && hasMore) {
+                if (!initialLoading && error == null && hasMore) {
                     item(key = footerKey) {
                         Box(Modifier.fillMaxWidth().then(bodyHazeModifier), contentAlignment = Alignment.Center) {
                             TextButton(enabled = !loadingMore, onClick = { nextPage?.let(::load) }) {
@@ -1791,7 +1794,7 @@ internal fun SongsCollectionPage(
                             favorite = isFavorite,
                             favoriteEnabled = onFavorite != null,
                             selectionActive = selection.active,
-                            loading = loading,
+                            loading = initialLoading,
                             onPlay = playAll,
                             onFavorite = onFavorite,
                             onSelect = selection::start,
@@ -1800,12 +1803,13 @@ internal fun SongsCollectionPage(
                 ) {
                     LazyColumn(
                         state = listState,
+                        userScrollEnabled = !initialLoading,
                         overscrollEffect = edgeEffect,
                         modifier = Modifier.weight(1f).fillMaxHeight().testTag("collection-tracklist-pane"),
                         contentPadding = chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (!loading && error == null && songs.isNotEmpty()) {
+                        if (!initialLoading && error == null && songs.isNotEmpty()) {
                             item(key = "tracklistHeader") {
                                 Row(
                                     Modifier.fillMaxWidth().then(bodyHazeModifier).padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1860,6 +1864,7 @@ internal fun SongsCollectionPage(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     LazyColumn(
                         state = listState,
+                        userScrollEnabled = !initialLoading,
                         overscrollEffect = edgeEffect,
                         modifier = Modifier.then(stageModifier).fillMaxHeight(),
                         contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),

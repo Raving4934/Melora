@@ -895,17 +895,20 @@ internal fun PlaylistDetailPage(
                     }
                 },
             ) else null
-            val loadError = error
+            val waiting = loading && songs.isEmpty()
+            val skeleton = rememberSkeletonVisible(detailCacheKey, waiting && error == null)
+            // 恢复目录时 requestScrollToItem 必须与真实章节在同一次布局生效。
+            val initialLoading = waiting || (skeleton && (restoredAnchor == null || songs.isEmpty()))
+            val loadError = error.takeUnless { skeleton }
             val bookUnavailable = loadError?.bookUnavailable == true
             val canPlayPlaylist = if (bookUnavailable) {
                 playButton.intent == CollectionPlayIntent.Toggle && queuePlaying
             } else {
                 songs.isNotEmpty() || playButton.intent != CollectionPlayIntent.PlayAll
             }
-            val showHeader = !selection.active && (expanded || loadError == null && (loading || songs.isNotEmpty()))
+            val showHeader = !selection.active && (expanded || loadError == null && (initialLoading || songs.isNotEmpty()))
             val onFavorite: () -> Unit = { submitLibraryWrite { UserLibrary.toggleFavoritePlaylist(detailPlaylist) } }
             val readyToSelect = displaySongs.isNotEmpty() && loadError == null
-            val initialLoading = loading && songs.isEmpty()
 
             ChromeScaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -927,7 +930,7 @@ internal fun PlaylistDetailPage(
                                 ) {
                                     ChromeTitle(playlist.name)
                                 }
-                                if (titleActions && loadError == null && (loading || songs.isNotEmpty())) {
+                                if (titleActions && loadError == null && (initialLoading || songs.isNotEmpty())) {
                                     if (bookControls != null && !separateChapterBar) {
                                         Row(
                                             Modifier.width(chapterToolsWidth).testTag("book-chapter-toolbar"),
@@ -1066,7 +1069,7 @@ internal fun PlaylistDetailPage(
                     if (bookControls != null && loadError == null) {
                         BookChapterActions(
                             bookControls, bookControls.label, CollectionActionSpacing.Regular,
-                            placeholder = loading && songs.isEmpty(), alignEnd = true,
+                            placeholder = initialLoading, alignEnd = true,
                         )
                         LocatePlayingButton(
                             onClick = ::locateCurrentBookChapter,
@@ -1142,7 +1145,7 @@ internal fun PlaylistDetailPage(
                     }
                 }
 
-                if (loadError == null && songs.isNotEmpty()) {
+                if (!initialLoading && loadError == null && songs.isNotEmpty()) {
                     LoadMoreOnScroll(
                         listState,
                         enabled = hasMore && pendingBookUid == null,
@@ -1157,7 +1160,7 @@ internal fun PlaylistDetailPage(
                     enabled = pullEnabled,
                     refreshing = if (isBook) refreshingBook else refreshingSongs,
                     canPull = !(if (isBook) bookPageLoading else loading || loadingMore || refreshingSongs) &&
-                        !selection.active && loadError == null && songs.isNotEmpty(),
+                        !initialLoading && !selection.active && loadError == null && songs.isNotEmpty(),
                     onRefresh = {
                         if (isBook) requestBookPage(activePage, preserveScroll = true, refresh = true)
                         else if (!refreshingSongs && !loadingMore) songRequest = PlaylistSongRequest(refresh = true)
@@ -1170,6 +1173,7 @@ internal fun PlaylistDetailPage(
                             hasMore = hasMore || loadingMore,
                         ),
                         state = listState,
+                        userScrollEnabled = !initialLoading || loadError != null,
                         modifier = stageModifier.fillMaxHeight().align(Alignment.TopCenter)
                             .then(if (cardRows) Modifier.padding(top = chromeTopInset + 10.dp, bottom = 12.dp)
                                 .collectionPanel() else Modifier)
@@ -1194,7 +1198,7 @@ internal fun PlaylistDetailPage(
                                         coverKind = playlist.coverKind,
                                     ) {
                                         CollectionBannerActions(
-                                            enabled = canPlayPlaylist && !(loading && songs.isEmpty()),
+                                            enabled = canPlayPlaylist && !initialLoading,
                                             playLabel = playButton.label,
                                             pause = playButton.pause,
                                             onPlay = onPlayButton,
@@ -1256,14 +1260,11 @@ internal fun PlaylistDetailPage(
                                     modifier = bodyHazeModifier,
                                 )
                             }
-                            loading && songs.isEmpty() -> item(key = "detailSkeleton") {
-                                SkeletonSongList(
-                                    modifier = bodyHazeModifier,
-                                    rows = 7,
-                                    rowSpacing = if (expanded) 0.dp else 2.dp,
-                                    chapters = isBook,
-                                )
-                            }
+                            initialLoading -> if (skeleton) trackSkeleton(
+                                state = listState, modifier = bodyHazeModifier,
+                                rowSpacing = if (expanded) 0.dp else 2.dp,
+                                chapters = isBook, numbered = expanded, columns = columns,
+                            )
                             songs.isEmpty() -> item(key = "detailEmpty") {
                                 EmptyState(
                                     emptyHint,

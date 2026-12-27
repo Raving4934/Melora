@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,11 +42,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -52,19 +63,20 @@ import androidx.compose.ui.unit.sp
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.delay
 
-internal const val COVER_SKELETON_DELAY_MS = 180L
+private const val SKELETON_DELAY_MS = 180L
 
 internal suspend fun finishSkeleton(since: Long) {
     delay((300L - (SystemClock.uptimeMillis() - since)).coerceAtLeast(0L))
 }
 
-/** 封面命中缓存时直接出图；仅慢请求显示占位。 */
+/** 缓存或快速请求直接显示内容，慢请求的骨架一旦出现，至少保留 300ms。 */
 @Composable
-internal fun rememberCoverSkeleton(url: String?, loading: Boolean): Boolean {
-    var since by remember(url) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(url, loading) {
+internal fun rememberSkeletonVisible(key: Any?, loading: Boolean): Boolean {
+    var since by remember(key) { mutableStateOf<Long?>(null) }
+    if (!loading && since == null) return false
+    LaunchedEffect(key, loading) {
         if (loading && since == null) {
-            delay(COVER_SKELETON_DELAY_MS)
+            delay(SKELETON_DELAY_MS)
             since = SystemClock.uptimeMillis()
         } else if (!loading) {
             since?.let { finishSkeleton(it) }
@@ -179,112 +191,161 @@ fun SkeletonCrossfade(
     }
 }
 
-/**
- * 歌曲列表骨架：与 OnlineSongRow 同构。
- * 封面 42dp、文字两行、右侧更多按钮的触控位都保留，避免加载完布局跳动。
- */
+private const val TrackSkeletonKey = "track-skeleton"
+
+/** 按实际行高铺到可视区末端。最后一行照常测量再裁切，短窗口不压缩封面和文字。 */
 @Composable
-fun SkeletonSongList(
+internal fun SkeletonRows(
     modifier: Modifier = Modifier,
-    rows: Int = 6,
-    showMore: Boolean = true,
-    rowSpacing: Dp = 0.dp,
-    showDividers: Boolean = false,
-    chapters: Boolean = false,
+    spacing: Dp = 0.dp,
+    listState: LazyListState? = null,
+    row: @Composable (Int) -> Unit,
 ) = WithSkeletonPulse {
-    val showCovers by LocalSongListState.current.showCovers
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clearAndSetSemantics {},
-        verticalArrangement = Arrangement.spacedBy(rowSpacing),
-    ) {
-        repeat(rows) { index ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 10.5.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (showCovers) {
-                    ShimmerBox(Modifier.size(42.dp), cornerRadius = 10.dp)
-                    Spacer(Modifier.width(12.dp))
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                ) {
-                    ShimmerTextLine(
-                        placeholder = "歌曲标题占位",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        shimmerFraction = 0.52f,
-                        shimmerHeight = 14.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ShimmerTextLine(
-                        placeholder = "歌手名称占位",
-                        fontSize = 12.sp,
-                        shimmerFraction = 0.30f,
-                        shimmerHeight = 11.dp,
-                        cornerRadius = 5.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp),
-                    )
-                }
-                if (showMore) {
-                    val more: @Composable () -> Unit = {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                            ShimmerBox(Modifier.size(5.dp, 20.dp), cornerRadius = 2.5.dp)
-                        }
-                    }
-                    if (chapters && !isWideSongListWindow()) more() else SongActionSlot(more, moreOnly = chapters) { durationWidth ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (durationWidth > 0.dp) {
-                                Box(Modifier.width(durationWidth), contentAlignment = Alignment.Center) {
-                                    ShimmerBox(Modifier.size(34.dp, 10.dp), cornerRadius = 5.dp)
-                                }
-                            }
-                            repeat(if (chapters) 1 else 3) { action ->
-                                Box(Modifier.size(SongActionWidth, 42.dp), contentAlignment = Alignment.Center) {
-                                    if (chapters || action == 2) more() else ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
-                                }
-                            }
-                        }
-                    }
+    val edge = if (MeloraAppearance.isEInk) Modifier.clipToBounds() else Modifier
+        .graphicsLayer(clip = true, compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithCache {
+            // 详情页的头部和工具栏是独立列表项。只在绘制时扣掉它们的实测占位，不参与重排。
+            val start = listState?.layoutInfo?.visibleItemsInfo?.firstOrNull { it.key == TrackSkeletonKey }?.offset ?: 0
+            val bottom = (size.height - start).coerceIn(0f, size.height)
+            val mask = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), bottom * 0.85f, bottom)
+            onDrawWithContent {
+                if (bottom > 0f) {
+                    drawContent()
+                    drawRect(mask, blendMode = BlendMode.DstIn)
                 }
             }
-            if (showDividers && index < rows - 1) {
-                HorizontalDivider(
-                    color = DividerSoft,
-                    thickness = 0.6.dp,
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                )
+        }
+    SubcomposeLayout(modifier.fillMaxWidth().clearAndSetSemantics {}.then(edge)) { constraints ->
+        val height = if (constraints.hasBoundedHeight) constraints.maxHeight else constraints.minHeight
+        val gap = spacing.roundToPx()
+        val rowConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val rows = buildList {
+            var top = 0
+            while (top < height) {
+                val index = size
+                val item = subcompose(index) { row(index) }.single().measure(rowConstraints)
+                if (item.height == 0) break
+                add(item)
+                top += item.height + gap
+            }
+        }
+        layout(constraints.maxWidth, height) {
+            var top = 0
+            for (item in rows) {
+                item.placeRelative(0, top)
+                top += item.height + gap
             }
         }
     }
 }
 
-/** 网格骨架：自适应列数，镜像 PlaylistGridCard / AudiobookGridCard。 */
-@Composable
-fun SkeletonGrid(
+/** 详情页首载时保留原头部和工具条，仅曲目区域使用骨架。 */
+internal fun LazyListScope.trackSkeleton(
+    state: LazyListState,
     modifier: Modifier = Modifier,
-    columns: Int = 2,
-    cards: Int = columns * 2,
-    spacing: Dp = 12.dp,
-) = WithSkeletonPulse {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(spacing),
+    rowSpacing: Dp = 0.dp,
+    chapters: Boolean = false,
+    numbered: Boolean = false,
+    columns: Int = 1,
+) {
+    item(key = TrackSkeletonKey) {
+        SkeletonSongList(
+            modifier = Modifier.fillParentMaxHeight().testTag(TrackSkeletonKey).then(modifier),
+            rowSpacing = rowSpacing, chapters = chapters, numbered = numbered, columns = columns, listState = state,
+        )
+    }
+}
+
+@Composable
+internal fun SkeletonSongList(
+    modifier: Modifier = Modifier,
+    rowSpacing: Dp = 0.dp,
+    chapters: Boolean = false,
+    numbered: Boolean = false,
+    columns: Int = 1,
+    listState: LazyListState? = null,
+) = SkeletonRows(modifier, rowSpacing, listState) { row ->
+    Row(Modifier.fillMaxWidth()) {
+        repeat(columns) { column ->
+            SkeletonSongRow(row * columns + column, Modifier.weight(1f), chapters, numbered)
+        }
+    }
+}
+
+// 固定序列让相邻标题错落，重组和刷新时不会随机跳变。
+private val TitleWidths = floatArrayOf(0.56f, 0.72f, 0.47f, 0.64f, 0.51f, 0.68f)
+
+@Composable
+internal fun SkeletonSongRow(
+    index: Int,
+    modifier: Modifier = Modifier,
+    chapters: Boolean = false,
+    numbered: Boolean = false,
+) {
+    val showCovers by LocalSongListState.current.showCovers
+    val chapter = chapters && numbered
+    Row(
+        modifier = modifier.fillMaxWidth()
+            .padding(start = 16.dp, end = 10.5.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        val rows = (cards + columns - 1) / columns
-        repeat(rows) {
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                repeat(columns) { SkeletonGridCard(Modifier.weight(1f)) }
+        if (numbered) {
+            Box(Modifier.width(if (chapter) 44.dp else 36.dp).padding(end = 8.dp), contentAlignment = Alignment.Center) {
+                ShimmerBox(Modifier.size(16.dp, 10.dp))
             }
         }
+        if (showCovers && !chapter) {
+            ShimmerBox(Modifier.size(if (numbered) 48.dp else 42.dp), cornerRadius = 10.dp)
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f).padding(end = if (chapter) 10.dp else 12.dp)) {
+            ShimmerTextLine(
+                placeholder = "歌曲标题占位",
+                fontSize = if (chapter) 14.sp else 15.sp,
+                fontWeight = FontWeight.Medium,
+                shimmerFraction = TitleWidths[index % TitleWidths.size],
+                shimmerHeight = 14.dp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!chapter) ShimmerTextLine(
+                placeholder = "歌手名称占位",
+                fontSize = 12.sp,
+                shimmerFraction = 0.30f,
+                shimmerHeight = 11.dp,
+                cornerRadius = 5.dp,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp).heightIn(min = QualityBadgeHeight),
+            )
+        }
+        val more: @Composable () -> Unit = {
+            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                ShimmerBox(Modifier.size(5.dp, 20.dp), cornerRadius = 2.5.dp)
+            }
+        }
+        if (chapters && !isWideSongListWindow()) more() else SongActionSlot(more, moreOnly = chapters) { durationWidth ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (durationWidth > 0.dp) {
+                    Box(Modifier.width(durationWidth), contentAlignment = Alignment.Center) {
+                        ShimmerBox(Modifier.size(34.dp, 10.dp), cornerRadius = 5.dp)
+                    }
+                }
+                repeat(if (chapters) 1 else 3) { action ->
+                    Box(Modifier.size(SongActionWidth, 42.dp), contentAlignment = Alignment.Center) {
+                        if (chapters || action == 2) more() else ShimmerBox(Modifier.size(16.dp), cornerRadius = 8.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SkeletonGrid(
+    modifier: Modifier = Modifier,
+    columns: Int = 2,
+    spacing: Dp = 12.dp,
+) = SkeletonRows(modifier, spacing) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        repeat(columns) { SkeletonGridCard(Modifier.weight(1f)) }
     }
 }
 

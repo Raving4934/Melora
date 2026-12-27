@@ -380,6 +380,9 @@ class BookCatalogNavigationTest {
             show { delayed.await() }
             val toolbar = compose.onNodeWithTag("book-chapter-toolbar")
             val picker = compose.onNodeWithTag("book-chapter-picker-trigger")
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("track-skeleton", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
             compose.awaitStable(toolbar)
             picker.assertIsNotEnabled()
             val loadingRow = toolbar.fetchSemanticsNode().boundsInRoot

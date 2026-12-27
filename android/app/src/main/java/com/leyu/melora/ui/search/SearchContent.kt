@@ -60,6 +60,7 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.ShimmerTextLine
 import com.leyu.melora.ui.common.SkeletonGrid
 import com.leyu.melora.ui.common.SkeletonSongList
+import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.TextMain
@@ -84,12 +85,17 @@ internal fun SearchResultsContent(
     onPlaySong: (OnlineSong) -> Unit,
 ) {
     val viewport = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current)
+    val waiting = results.isEmpty && !results.hasMore && error == null && loading
+    val skeleton = rememberSkeletonVisible(Triple(submitted, category, selectedPlatform.id), waiting)
+    if (skeleton || waiting) {
+        if (skeleton) BoxWithConstraints(viewport) {
+            SearchResultsSkeleton(category, maxWidth, Modifier.fillMaxSize())
+        }
+        return
+    }
     if (results.isEmpty && (!results.hasMore || error != null)) {
         when {
             error != null -> ErrorState(error, modifier = viewport, onRetry = onLoadPage)
-            loading -> BoxWithConstraints(viewport) {
-                SearchResultsSkeleton(category, maxWidth, Modifier.fillMaxSize())
-            }
             else -> {
                 val emptyMessage = when (category) {
                     SearchCategory.Song -> "没有找到「$submitted」相关内容"
@@ -204,7 +210,7 @@ private fun SearchResultsSkeleton(
     if (category == SearchCategory.Song) {
         Column(modifier = modifier.fillMaxWidth()) {
             SearchResultHeaderSkeleton(verticalPadding = 6.dp)
-            SkeletonSongList()
+            SkeletonSongList(Modifier.weight(1f))
         }
     } else {
         val columns = responsiveGridColumns(availableWidth, horizontalSpacing = 10.dp)
@@ -213,7 +219,7 @@ private fun SearchResultsSkeleton(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SearchResultHeaderSkeleton(verticalPadding = 4.dp)
-            SkeletonGrid(columns = columns, cards = columns * 2, spacing = 10.dp)
+            SkeletonGrid(Modifier.weight(1f), columns = columns, spacing = 10.dp)
         }
     }
 }

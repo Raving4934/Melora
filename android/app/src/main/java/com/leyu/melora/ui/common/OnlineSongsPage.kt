@@ -161,6 +161,7 @@ fun OnlineSongsPage(
                 onPlay = playAll.takeIf { snapshot.isNotEmpty() },
                 state = listState,
                 wide = expanded,
+                loading = loading && snapshot.isEmpty(),
                 count = snapshot.size.takeIf { it > 0 }?.let { "$it 首" }.orEmpty(),
                 onBack = onBack,
                 onScrollToTop = scrollToTop,
@@ -181,7 +182,6 @@ fun OnlineSongsPage(
                 },
             ) {
                 when {
-                    loading -> item(key = "loading") { SkeletonSongList() }
                     error != null -> item(key = "error") {
                         ErrorState(checkNotNull(error), onRetry = { retryKey++ })
                     }

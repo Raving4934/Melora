@@ -58,6 +58,7 @@ import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.SkeletonGrid
+import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.FastScrollToTopEffect
@@ -251,8 +252,10 @@ fun PlaylistsScreen(
                         .padding(top = 8.dp),
                 ) {
                     val columns = responsiveGridColumns(maxWidth, horizontalSpacing = CatalogGridSpacing)
+                    val skeleton = rememberSkeletonVisible(pageKey, loading)
+                    if (loading && !skeleton) return@BoxWithConstraints
                     SkeletonCrossfade(
-                        visible = loading,
+                        visible = skeleton,
                         modifier = Modifier.fillMaxSize(),
                         skeleton = {
                             SkeletonGrid(

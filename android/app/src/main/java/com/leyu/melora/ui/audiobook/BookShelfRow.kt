@@ -32,7 +32,8 @@ internal fun BookShelfRow(
     onOpen: (OnlinePlaylist) -> Unit,
     shelfTitle: String? = null,
 ) {
-    val skeleton = rememberCoverSkeleton(shelfTitle, books == null)
+    // 独立栏目页由整页统一计时，首页按各栏目分别计时。
+    val skeleton = if (shelfTitle == null) books == null else rememberSkeletonVisible(shelfTitle, books == null)
     CatalogShelfRow(
         entries = if (skeleton) null else books,
         columns = columns,
@@ -73,7 +74,7 @@ private fun ShelfCover(book: OnlinePlaylist, modifier: Modifier) {
     val url = book.img?.takeIf(::isLoadableArtworkUri)
     var loading by remember(url) { mutableStateOf(url != null) }
     var missing by remember(url) { mutableStateOf(url == null) }
-    val skeleton = rememberCoverSkeleton(url, loading)
+    val skeleton = rememberSkeletonVisible(url, loading)
     Box(
         modifier.testTag("book-cover-${book.id}").clip(BookCoverShape)
             .background(MeloraAppearance.card)

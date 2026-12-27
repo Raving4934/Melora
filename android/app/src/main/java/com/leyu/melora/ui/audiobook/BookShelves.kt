@@ -163,6 +163,8 @@ internal fun BookShelfPage(
     val scrollToTop = rememberFastScrollToTop(list)
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
     val books = KwBookAvailability.visible(shelves.books[title].orEmpty(), exclusions)
+    val waiting = shelves.books.isEmpty() && !shelves.failed
+    val skeleton = rememberSkeletonVisible(title, waiting)
     ShelfScaffold(shelves, pullEnabled, list, hasContent = books.isNotEmpty(), header = {
         Row(
             Modifier.fillMaxWidth().background(chromeHeaderColor()).height(chromeTitleHeight()).padding(start = 4.dp, end = 16.dp),
@@ -177,6 +179,11 @@ internal fun BookShelfPage(
     }) { width, refresh ->
         val columns = responsiveGridColumns(width, horizontalSpacing = CatalogGridSpacing)
         when {
+            skeleton -> item("loading") {
+                SkeletonRows(Modifier.fillParentMaxHeight(), spacing = CatalogGridSpacing) {
+                    BookShelfRow(null, columns, onOpen)
+                }
+            }
             books.isNotEmpty() -> items(books.chunked(columns), key = { it.first().id }) { row ->
                 BookShelfRow(row, columns, onOpen)
             }
@@ -184,7 +191,6 @@ internal fun BookShelfPage(
             shelves.failed || shelves.books.isNotEmpty() -> item("error") {
                 ErrorState("该栏目暂时不可用", onRetry = refresh, retrying = shelves.refreshing)
             }
-            else -> items(2) { BookShelfRow(null, columns, onOpen) }
         }
     }
 }

@@ -46,7 +46,6 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import android.os.SystemClock
 import org.json.JSONObject
 
 private val DefaultRanks = listOf(
@@ -239,11 +238,8 @@ internal fun BookCatalogContent(
 
     suspend fun load(number: Int) {
         val token = OnlineCache.capturePageSnapshot(cacheKey)
-        val skeletonSince = if (loadState in setOf(BookLoad.Initial, BookLoad.Refresh) && snapshot.items.isEmpty() && error == null) SystemClock.uptimeMillis() else null
         try {
             val result = runCatchingCancellable { loadPage(number) }
-            // 首次空白页骨架至少完整显示300ms；缓存刷新不延迟、不清空已有卡片。
-            skeletonSince?.let { finishSkeleton(it) }
             currentCoroutineContext().ensureActive()
             if (token != null && !OnlineCache.isPageSnapshotCurrent(token, cacheKey)) return
             result.onSuccess {
@@ -454,8 +450,10 @@ private fun BookGrid(
         val contentWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
         val columns = responsiveGridColumns(contentWidth, horizontalSpacing = CatalogGridSpacing)
         val footerKey = "more:${playlists.size}"
+        val waiting = loading && playlists.isEmpty() && error == null
+        val skeleton = rememberSkeletonVisible(state, waiting)
         // 缓存首屏可同步刷新，完成代次保证相同条目仍能重新补页。
-        if (playlists.isNotEmpty() && !loading) key(firstPageGeneration) {
+        if (playlists.isNotEmpty() && !loading && !skeleton) key(firstPageGeneration) {
             LoadMoreOnScroll(
                 state, hasMore, loadingMore, contentCount = playlists.size,
                 footerKey = footerKey, fillViewport = true, retryShortPageOnDrag = !pullEnabled, onLoadMore = onLoadMore,
@@ -471,9 +469,14 @@ private fun BookGrid(
             contentPadding = chromeContentPadding(padding),
             verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
         ) {
+            if (waiting || skeleton) {
+                if (skeleton) item("loading") {
+                    SkeletonGrid(Modifier.fillParentMaxHeight(), columns, CatalogGridSpacing)
+                }
+                return@LazyColumn
+            }
             when {
                 error != null && playlists.isEmpty() -> item("error") { Box(Modifier.fillMaxWidth().height(360.dp)) { ErrorState(error, modifier = Modifier.fillMaxSize(), onRetry = onRetry, retrying = loading) } }
-                loading && playlists.isEmpty() -> item("loading") { SkeletonGrid(columns = columns, spacing = CatalogGridSpacing) }
                 playlists.isEmpty() -> item("empty") { Box(Modifier.fillMaxWidth().height(360.dp)) { EmptyState(if (hasMore) "当前页暂无匹配作品，点击下方继续加载" else emptyMessage, Modifier.fillMaxSize()) } }
                 else -> playlistGridItems(playlists, columns, spacing = CatalogGridSpacing, onOpen = onOpen)
             }

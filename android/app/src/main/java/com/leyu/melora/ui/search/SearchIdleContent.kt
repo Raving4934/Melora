@@ -66,7 +66,7 @@ import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.SkeletonCrossfade
-import com.leyu.melora.ui.common.SkeletonSongList
+import com.leyu.melora.ui.common.SkeletonSongRow
 import com.leyu.melora.ui.common.TextMain
 import com.leyu.melora.ui.common.TextSub
 import com.leyu.melora.ui.common.horizontalEdgeFade
@@ -279,7 +279,16 @@ private fun RecommendedSongList(
     SearchSectionSurface(panel) {
         SkeletonCrossfade(
             visible = songs.isEmpty() && loading,
-            skeleton = { SkeletonSongList(rowSpacing = spacing, showDividers = !panel) },
+            skeleton = {
+                Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                    repeat(6) { index ->
+                        if (index > 0 && !panel) {
+                            HorizontalDivider(color = DividerSoft, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                        }
+                        SkeletonSongRow(index)
+                    }
+                }
+            },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
                 songs.forEachIndexed { index, song ->

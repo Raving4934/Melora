@@ -14,8 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -72,8 +72,6 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
             name = "垂类榜单$index" + "很长的榜单标题".repeat(8),
             bangid = "$fixturePrefix-$index",
         )
-    private var skeletonHeightPx = 0
-
     @After fun cleanup() {
         compose.runOnIdle { visible.value = false }
         compose.waitForIdle()
@@ -161,12 +159,16 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
                 val firstGenre = genreCard(3).layoutBoundsInRootPx()
                 assertEquals("测量对象必须是完整方卡，不能是标题或被视口裁切后的可见区域",
                     firstGenre.width, firstGenre.height, 1f)
-                // 各宽度下标题都在固定顶栏，列表和骨架均从首张榜单开始。
-                val loadedHeightPx = firstGenre.bottom - header.top
                 compose.runOnIdle { skeleton.value = true }
                 compose.waitForIdle()
-                assertEquals("${width}dp / fontScale=$scale 的骨架不能引起换行或高度跳变，header=$header，card=$firstGenre",
-                    loadedHeightPx, skeletonHeightPx.toFloat(), 1.5f)
+                val skeletonBounds = compose.onNodeWithTag("leaderboard-skeleton", useUnmergedTree = true)
+                    .layoutBoundsInRootPx()
+                val skeletonCard = compose.onNodeWithTag("leaderboard-genre-skeleton-0", useUnmergedTree = true)
+                    .layoutBoundsInRootPx()
+                assertEquals("${width}dp / fontScale=$scale 的首张垂类卡顶部应保持一致",
+                    firstGenre.top - header.top, skeletonCard.top - skeletonBounds.top, 1.5f)
+                assertEquals(firstGenre.width, skeletonCard.width, 1f)
+                assertEquals(firstGenre.height, skeletonCard.height, 1f)
             }
         }
     }
@@ -293,7 +295,7 @@ class LeaderboardResponsiveLayoutInstrumentedTest {
                                     SkeletonLeaderboard(
                                         featuredLayout = leaderboardFeaturedLayout(maxWidth.value, LocalDensity.current.fontScale),
                                         genreColumns = leaderboardGenreColumnCount(maxWidth.value),
-                                        modifier = Modifier.onSizeChanged { skeletonHeightPx = it.height },
+                                        modifier = Modifier.fillMaxSize().testTag("leaderboard-skeleton"),
                                     )
                                 }
                             }

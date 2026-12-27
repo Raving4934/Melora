@@ -146,12 +146,12 @@ import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.PlaybackBars
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.pageInput
-import com.leyu.melora.ui.common.rememberCoverSkeleton
+import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.CoverSkeleton
 import com.leyu.melora.ui.common.finishSkeleton
 import com.leyu.melora.ui.common.ShimmerBox
 import com.leyu.melora.ui.common.ShimmerTextLine
-import com.leyu.melora.ui.common.SkeletonSongList
+import com.leyu.melora.ui.common.SkeletonRows
 import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.SongMoreSheet
 import com.leyu.melora.ui.common.TextMain
@@ -526,7 +526,7 @@ fun LeaderboardScreen(
             val genreColumns = leaderboardGenreColumnCount(contentWidth.value)
             val coverSize = (contentWidth - GENRE_BOARD_SPACING_DP.dp * (genreColumns - 1)) / genreColumns
             // 首屏先画等高卡片，切平台时先保留旧榜。仅慢请求显示骨架，连切不重置计时。
-            val skeleton = rememberCoverSkeleton(null, page.loading)
+            val skeleton = rememberSkeletonVisible(null, page.loading)
             var previous by remember { mutableStateOf<LeaderboardPage?>(null) }
             val visible = when {
                 skeleton -> null
@@ -882,6 +882,8 @@ internal fun BoardDetailContent(
                     source = detailSource,
                     onPlay = playAll.takeIf { snapshot.isNotEmpty() },
                     state = listState, wide = wide, count = count,
+                    loading = snapshot.isEmpty() && request != null,
+                    numbered = tablet,
                     onBack = onBack, onScrollToTop = scrollToTop,
                     modifier = stage.align(Alignment.TopCenter).fillMaxHeight(),
                     banner = {
@@ -913,10 +915,10 @@ internal fun BoardDetailContent(
                     if (snapshot.isEmpty()) {
                         item("board-state") {
                             val stateModifier = if (wide) Modifier else Modifier.fillParentMaxHeight()
-                            when {
-                                request != null -> SkeletonSongList(modifier = stateModifier)
-                                error != null -> ErrorState(error!!, onRetry = { request = BoardDetailRequest(1) }, modifier = stateModifier)
-                                else -> EmptyState("榜单暂无歌曲", stateModifier)
+                            if (error != null) {
+                                ErrorState(error!!, onRetry = { request = BoardDetailRequest(1) }, modifier = stateModifier)
+                            } else {
+                                EmptyState("榜单暂无歌曲", stateModifier)
                             }
                         }
                     }
@@ -1116,9 +1118,14 @@ internal fun SkeletonLeaderboard(
         }
         if (!showDetails) return@Column
         GenreHeading(featuredLayout, loading = true)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp)) {
-            repeat(genreColumns) {
-                CoverSkeleton(Modifier.weight(1f).aspectRatio(1f), GenreCoverRadius)
+        SkeletonRows(modifier = Modifier.weight(1f), spacing = featuredLayout.rowGap) { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GENRE_BOARD_SPACING_DP.dp)) {
+                repeat(genreColumns) { column ->
+                    CoverSkeleton(
+                        Modifier.weight(1f).aspectRatio(1f).testTag("leaderboard-genre-skeleton-${row * genreColumns + column}"),
+                        GenreCoverRadius,
+                    )
+                }
             }
         }
     }

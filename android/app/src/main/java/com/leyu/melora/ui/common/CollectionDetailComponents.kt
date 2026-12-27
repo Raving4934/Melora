@@ -320,11 +320,13 @@ internal fun CollectionTrackList(
     wide: Boolean,
     title: String,
     count: String,
+    loading: Boolean,
     source: HazeState,
     onBack: () -> Unit,
     onScrollToTop: () -> Unit,
     onPlay: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    numbered: Boolean = false,
     banner: @Composable () -> Unit,
     tracks: LazyListScope.() -> Unit,
 ) {
@@ -334,17 +336,19 @@ internal fun CollectionTrackList(
     }
     val sample = if (wide && componentHeadersBlurred()) Modifier.hazeSource(source) else Modifier
     val panel = if (wide) Modifier.padding(top = inset + 10.dp, bottom = 12.dp).collectionPanel() else Modifier
+    val skeleton = rememberSkeletonVisible(state, loading)
     Box(modifier.then(panel)) {
         LazyColumn(
             overscrollEffect = overscrollEffect,
             state = state, modifier = Modifier.fillMaxSize().then(sample),
+            userScrollEnabled = !loading && !skeleton,
             contentPadding = PaddingValues(top = if (wide) 0.dp else inset, bottom = 24.dp),
         ) {
             if (wide) {
                 item(key = "detailHeader") { banner() }
                 item(key = "panelTop") { Spacer(Modifier.height(8.dp)) }
             }
-            tracks()
+            if (skeleton) trackSkeleton(state, numbered = numbered) else if (!loading) tracks()
         }
         if (pinned) {
             ChromeFloatingBar(
