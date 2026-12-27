@@ -42,13 +42,9 @@ class LocalMediaTest {
         val filesDir = File(root, "files").apply { mkdirs() }
         val target = File(filesDir, "local_media.json").apply { writeText("previous-index") }
         File(filesDir, "local_media.json.tmp").mkdir()
-        val store = LocalMediaStore.javaClass
-        val contextField = store.getDeclaredField("appContext").apply { isAccessible = true }
+        val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
         val previousContext = contextField.get(LocalMediaStore)
-        @Suppress("UNCHECKED_CAST")
-        val songs = store.getDeclaredField("_songs").apply { isAccessible = true }
-            .get(LocalMediaStore) as kotlinx.coroutines.flow.MutableStateFlow<List<LocalSong>>
-        val previousSongs = songs.value
+        val previousSongs = LocalMediaStore.songs.value
         val existing = localSong(id = "before-write", title = "旧快照")
         val candidate = localSong(id = "after-write", title = "候选快照")
 
@@ -57,12 +53,12 @@ class LocalMediaTest {
             LocalMediaStore.replaceAll(listOf(existing))
             contextField.set(LocalMediaStore, IndexFilesContext(filesDir))
 
-            assertEquals(listOf(existing), songs.value)
+            assertEquals(listOf(existing), LocalMediaStore.songs.value)
             assertThrows(IOException::class.java) {
                 LocalMediaStore.replaceAll(listOf(candidate))
             }
 
-            assertEquals(listOf(existing), songs.value)
+            assertEquals(listOf(existing), LocalMediaStore.songs.value)
             assertEquals(existing, LocalMediaStore.find(existing.id))
             assertNull(LocalMediaStore.find(candidate.id))
             assertEquals("previous-index", target.readText())
@@ -82,7 +78,7 @@ class LocalMediaTest {
         val target = File(filesDir, "local_media.json")
         val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
         val previousContext = contextField.get(LocalMediaStore)
-        val previousSongs = LocalMediaStore.snapshot()
+        val previousSongs = LocalMediaStore.snapshot().songs
         val baseline = (1..4).map { localSong(id = "staged-$it", sampleRate = 0, bitrate = 0, title = "曲目\n\"$it\" 🎧") }
         val firstMeasured = baseline[0].copy(sampleRate = 48_000, bitrate = 192_000)
         val secondMeasured = baseline[1].copy(sampleRate = 48_000, bitrate = 192_000)
@@ -94,14 +90,16 @@ class LocalMediaTest {
             val savedIndex = JSONObject(originalBytes)
             assertEquals(1, savedIndex.getInt("version"))
             assertTrue(savedIndex.getLong("savedAt") > 0)
-            assertEquals(baseline.map { it.title }, List(baseline.size) { savedIndex.getJSONArray("songs").getJSONObject(it).getString("title") })
+            val rows = savedIndex.getJSONArray("songs")
+            assertEquals(baseline.map { it.title }, List(rows.length()) { rows.getJSONObject(it).getString("title") })
+            val original = LocalMediaStore.snapshot()
 
-            LocalMediaStore.publishScannedSpecifications(baseline, listOf(firstMeasured) + baseline.drop(1))
+            LocalMediaStore.publishScannedSpecifications(original, listOf(firstMeasured) + baseline.drop(1))
             assertEquals(firstMeasured, LocalMediaStore.songs.value.first())
             assertEquals(firstMeasured, LocalMediaStore.find(firstMeasured.id))
             assertEquals(originalBytes, target.readText())
             val firstTwoMeasured = listOf(firstMeasured, secondMeasured) + baseline.drop(2)
-            LocalMediaStore.publishScannedSpecifications(baseline, firstTwoMeasured)
+            LocalMediaStore.publishScannedSpecifications(original, firstTwoMeasured)
             assertEquals(secondMeasured, LocalMediaStore.songs.value[1])
             assertEquals(originalBytes, target.readText())
             LocalMediaStore.saveScannedSpecifications()
@@ -109,26 +107,29 @@ class LocalMediaTest {
             assertEquals(firstTwoMeasured, LocalMediaStore.songs.value)
 
             // A concurrent edit commits the displayed specifications along with the edit.
+            val saved = LocalMediaStore.snapshot()
             val thirdMeasured = baseline[2].copy(sampleRate = 48_000, bitrate = 192_000)
             val firstThreeMeasured = listOf(firstMeasured, secondMeasured, thirdMeasured, baseline[3])
-            LocalMediaStore.publishScannedSpecifications(firstTwoMeasured, firstThreeMeasured)
+            LocalMediaStore.publishScannedSpecifications(saved, firstThreeMeasured)
             val edited = firstMeasured.copy(artist = "用户修改的歌手")
             val committed = listOf(edited, secondMeasured, thirdMeasured, baseline[3])
             LocalMediaStore.replaceAll(committed)
+            val committedIndex = LocalMediaStore.snapshot()
             val editedBytes = target.readText()
             val fourthMeasured = baseline[3].copy(sampleRate = 48_000, bitrate = 192_000)
             val allMeasured = firstThreeMeasured.dropLast(1) + fourthMeasured
-            LocalMediaStore.publishScannedSpecifications(firstTwoMeasured, allMeasured)
+            LocalMediaStore.publishScannedSpecifications(saved, allMeasured)
             val expected = committed.dropLast(1) + fourthMeasured
             assertEquals(expected, LocalMediaStore.songs.value)
             val blockedTemp = File(filesDir, "local_media.json.tmp").apply { mkdir() }
             assertThrows(IOException::class.java) { LocalMediaStore.saveScannedSpecifications() }
             assertEquals(editedBytes, target.readText())
+            org.junit.Assert.assertSame(committedIndex, LocalMediaStore.snapshot())
             assertEquals(committed, LocalMediaStore.songs.value)
             assertEquals(baseline[3], LocalMediaStore.find(fourthMeasured.id))
 
             blockedTemp.delete()
-            LocalMediaStore.publishScannedSpecifications(firstTwoMeasured, allMeasured)
+            LocalMediaStore.publishScannedSpecifications(saved, allMeasured)
             LocalMediaStore.saveScannedSpecifications()
             LocalMediaStore.init(IndexFilesContext(filesDir))
             assertEquals(expected, LocalMediaStore.songs.value)
@@ -279,6 +280,8 @@ class LocalMediaTest {
         LocalMediaStore.replaceAll(listOf(deleted, concurrent))
         val baseline = LocalMediaStore.snapshot()
 
+        LocalMediaStore.commitScanned(baseline, baseline.songs.toList())
+        org.junit.Assert.assertSame(baseline, LocalMediaStore.snapshot())
         val current = concurrent.copy(artist = "新歌手", modifiedAt = 11)
         val currentNew = localSong(id = "current-new", title = "并发新增")
         LocalMediaStore.replaceAll(listOf(current, currentNew))
@@ -395,6 +398,7 @@ class LocalMediaTest {
     fun laterEnrichmentBatchesKeepConcurrentPlaybackEditsAndFileReplacements() = runBlocking {
         val baseline = (1..3).map { localSong(id = "song-$it", sampleRate = 0, bitrate = 0) }
         LocalMediaStore.replaceAll(baseline)
+        val snapshot = LocalMediaStore.snapshot()
         val replacement = baseline[2].copy(title = "替换后的文件", modifiedAt = 2)
         var now = 0L
         var concurrent: LocalSong? = null
@@ -406,7 +410,7 @@ class LocalMediaTest {
             }
             now += 1_000_000_000L
             AudioSpecification("audio/mpeg", 48_000, 192_000)
-        }, nanoTime = { now }) { LocalMediaStore.publishScannedSpecifications(baseline, it) }
+        }, nanoTime = { now }) { LocalMediaStore.publishScannedSpecifications(snapshot, it) }
         LocalMediaStore.saveScannedSpecifications()
 
         assertEquals(concurrent, LocalMediaStore.find(baseline[0].id))
@@ -525,6 +529,7 @@ class LocalMediaTest {
         val unmeasured = localSong(id = "unmeasured", sampleRate = 0, bitrate = 0)
         val baseline = listOf(played, unchanged, unmeasured)
         LocalMediaStore.replaceAll(baseline)
+        val snapshot = LocalMediaStore.snapshot()
         val discovered = baseline.map {
             it.copy(
                 modifiedAt = it.modifiedAt + if (it.id == unchanged.id) 0L else 1L,
@@ -539,7 +544,7 @@ class LocalMediaTest {
                 AudioSpecification("audio/flac", 44_100, 850_000, bitDepth = 16)
             }
         }
-        LocalMediaStore.commitScanned(baseline, scanned)
+        LocalMediaStore.commitScanned(snapshot, scanned)
 
         val replacement = requireNotNull(LocalMediaStore.find(played.id))
         assertEquals(listOf(discovered.first()), reads)

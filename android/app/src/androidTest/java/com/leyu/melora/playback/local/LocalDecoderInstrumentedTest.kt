@@ -96,7 +96,7 @@ class LocalDecoderInstrumentedTest {
             "FILE \"fixture-alac.m4a\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:00:$frame",
             mapOf(file.name to song),
         )).values.single()
-        val original = LocalMediaStore.snapshot()
+        val original = LocalMediaStore.snapshot().songs
         val old = split(30)
         val tracks = old.map { UiTrack.fromOnline(it.toOnlineSong()) }
         try {

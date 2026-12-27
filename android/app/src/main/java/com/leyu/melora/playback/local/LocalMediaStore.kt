@@ -47,9 +47,12 @@ object LocalMediaStore {
     private val scanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = scanning.asStateFlow()
 
-    @Volatile private var byUri: Map<String, LocalSong> = emptyMap()
-    @Volatile private var byId: Map<String, LocalSong> = emptyMap()
-    @Volatile private var byTitle: Map<String, List<IndexedSong>> = emptyMap()
+    // 先整体发布映射，再通知歌曲列表的订阅者。
+    @Volatile private var index = prepareIndex(emptyList())
+        set(value) {
+            field = value
+            _songs.value = value.songs
+        }
     @Volatile private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -60,7 +63,7 @@ object LocalMediaStore {
             val prepared = prepareIndex(loaded)
             if (prepared.songs != loaded) persist(prepared.songs)
             durableBeforeEnrichment = null
-            applyIndex(prepared)
+            index = prepared
             refreshLibrary()
         }
     }
@@ -82,7 +85,7 @@ object LocalMediaStore {
     internal fun discardIndexEntry(id: String) = mutate { songs -> songs.filterNot { it.id == id } }
 
     internal fun removeDeleted(files: DeletedLocalFiles) = synchronized(lock) {
-        commitLocked(_songs.value.filterNot { it.id in files.ids || it.uri in files.uris }, files)
+        commitLocked(index.songs.filterNot { it.id in files.ids || it.uri in files.uris }, files)
     }
 
     /**
@@ -100,7 +103,7 @@ object LocalMediaStore {
         modifiedAt: Long = 0L,
     ): LocalSong = synchronized(lock) {
         require(uri.isNotBlank()) { "下载文件 URI 不能为空" }
-        val current = _songs.value
+        val current = index.songs
         val existing = findByUri(uri)
         val registered = buildDownloadedSong(
             song = song,
@@ -126,11 +129,11 @@ object LocalMediaStore {
         require(song.id == expected.id && song.uri == expected.uri)
         return retryIndexWrite { retry ->
             synchronized(lock) {
-                val latest = byId[expected.id]
+                val latest = index.byId[expected.id]
                 if (latest == null || !expected.sameTagVersion(latest)) {
                     // 索引可能已提交，失败的是后续用户库保存。重试只能刷新已提交版本的引用。
                     if (retry && song.sameTagVersion(latest)) {
-                        UserLibrary.refreshLocalSongs(byId)
+                        UserLibrary.refreshLocalSongs(index.byId)
                         return@synchronized latest
                     }
                     return@synchronized null
@@ -138,8 +141,8 @@ object LocalMediaStore {
                 val updated = song.copy(lyricDocumentIds = latest.lyricDocumentIds,
                     mimeType = latest.mimeType, sampleRate = latest.sampleRate,
                     bitrate = latest.bitrate, bitDepth = latest.bitDepth, channelCount = latest.channelCount)
-                if (updated != latest) commitLocked(_songs.value.map { if (it.id == expected.id) updated else it })
-                else if (retry) UserLibrary.refreshLocalSongs(byId)
+                if (updated != latest) commitLocked(index.songs.map { if (it.id == expected.id) updated else it })
+                else if (retry) UserLibrary.refreshLocalSongs(index.byId)
                 updated
             }
         }
@@ -157,7 +160,7 @@ object LocalMediaStore {
                 retryIndexWrite {
                     mutate { current ->
                         // 只允许把这次播放识别到的规格写回同一个文件；删除/替换后的条目不接受旧播放结果。
-                        val currentSong = byId[observed.id]?.takeIf(observed::sameFileVersion) ?: return@mutate current
+                        val currentSong = index.byId[observed.id]?.takeIf(observed::sameFileVersion) ?: return@mutate current
 
                         val measuredMime = spec.mimeType?.trim()?.takeIf { it.isNotEmpty() }
                         // PCM 轨可来自已知无损容器；其余格式以这次实际选中的编码为准。
@@ -184,16 +187,14 @@ object LocalMediaStore {
 
     /** 启动时两边谁先就绪都能刷新，索引与记录始终按同一锁顺序提交。 */
     internal fun refreshLibrary() = synchronized(lock) {
-        if (byId.isNotEmpty()) UserLibrary.refreshLocalSongs(byId)
+        if (index.byId.isNotEmpty()) UserLibrary.refreshLocalSongs(index.byId)
     }
 
     /** 在索引锁内读取当前完整快照。 */
-    internal fun <T> withIndexLock(block: (List<LocalSong>) -> T): T = synchronized(lock) {
-        block(_songs.value)
-    }
+    internal fun <T> withIndexLock(block: (List<LocalSong>) -> T): T = synchronized(lock) { block(index.songs) }
 
     /** 捕获一次扫描/补全使用的索引基线；提交时会在同一锁内与当前索引三方合并。 */
-    internal fun snapshot(): List<LocalSong> = synchronized(lock) { _songs.value }
+    internal fun snapshot(): PreparedIndex = synchronized(lock) { index }
 
     /**
      * 在索引锁内合并 baseline、单次 IO 得到的 scanned 与当前索引：
@@ -203,7 +204,7 @@ object LocalMediaStore {
      * 读取失败的来源由扫描器回填其 baseline 条目，因此不会被误判为空来源而清除。
      */
     internal fun commitScanned(
-        baseline: List<LocalSong>,
+        baseline: PreparedIndex,
         scanned: List<LocalSong>,
         missing: List<LocalMediaReference> = emptyList(),
     ) = synchronized(lock) {
@@ -215,39 +216,42 @@ object LocalMediaStore {
             DeletedLocalFiles(deleted.mapTo(hashSetOf(), LocalMediaReference::id), deleted.mapTo(hashSetOf(), LocalMediaReference::uri))
         }
         commitLocked(merged, confirmed)
-        appContext?.let { pruneLocalFillFiles(it, _songs.value) }
+        appContext?.let { pruneLocalFillFiles(it, index.songs) }
     }
 
-    internal fun publishScannedSpecifications(baseline: List<LocalSong>, scanned: List<LocalSong>) = synchronized(lock) {
-        val current = _songs.value
+    internal fun publishScannedSpecifications(baseline: PreparedIndex, scanned: List<LocalSong>) = synchronized(lock) {
         val merged = mergeScanned(baseline, scanned)
-        if (merged != current) {
+        if (merged != index.songs) {
             val prepared = prepareIndex(merged)
-            if (durableBeforeEnrichment == null) durableBeforeEnrichment = PreparedIndex(current, byId)
-            applyIndex(prepared)
+            if (durableBeforeEnrichment == null) durableBeforeEnrichment = index
+            index = prepared
         }
     }
 
     internal fun saveScannedSpecifications() = synchronized(lock) {
         val before = durableBeforeEnrichment ?: return@synchronized
         try {
-            persist(_songs.value)
+            persist(index.songs)
         } catch (failure: Exception) {
-            applyIndex(before)
+            index = before
             throw failure
         } finally {
             durableBeforeEnrichment = null
         }
     }
 
-    private fun mergeScanned(baseline: List<LocalSong>, scanned: List<LocalSong>): List<LocalSong> {
-        val baselineById = baseline.associateBy(LocalSong::id)
-        val scannedIds = scanned.mapTo(hashSetOf(), LocalSong::id)
-        return scanned.mapNotNull { song ->
-            val old = baselineById[song.id]
-            val current = byId[song.id]
+    private fun mergeScanned(baseline: PreparedIndex, scanned: List<LocalSong>): List<LocalSong> {
+        val latest = index
+        val merged = scanned.mapNotNullTo(ArrayList(scanned.size)) { song ->
+            val old = baseline.byId[song.id]
+            val current = latest.byId[song.id]
             if (current == null && old != null) null else mergeScannedSong(song, old, current)
-        } + _songs.value.filter { it.id !in scannedIds && it != baselineById[it.id] }
+        }
+        if (baseline !== latest) {
+            val scannedIds = scanned.mapTo(hashSetOf(), LocalSong::id)
+            latest.songs.filterTo(merged) { it.id !in scannedIds && it != baseline.byId[it.id] }
+        }
+        return merged
     }
 
     internal fun refreshScannedSong(expected: LocalSong, scanned: LocalSong) = mutate { songs ->
@@ -272,16 +276,17 @@ object LocalMediaStore {
         return changed
     }
 
-    val count: Int get() = _songs.value.size
+    val count: Int get() = index.byId.size
 
-    fun find(id: String): LocalSong? = byId[id]
+    fun find(id: String): LocalSong? = index.byId[id]
 
     // MediaStore的external和external_primary可指向同一媒体ID，不能按地址字符串拆成两首。
-    fun findByUri(uri: String): LocalSong? = byUri[uri]
-        ?: byId[idForUri(uri)]?.takeIf { it.id.startsWith("ms_") }
+    fun findByUri(uri: String): LocalSong? = index.run {
+        byUri[uri] ?: byId[idForUri(uri)]?.takeIf { it.id.startsWith("ms_") }
+    }
 
     private fun versionedCandidates(title: String, album: String, excludedUris: Set<String>): List<IndexedSong> {
-        val candidates = byTitle[LocalSong.titleKeyOf(title)] ?: return emptyList()
+        val candidates = index.byTitle[LocalSong.titleKeyOf(title)] ?: return emptyList()
         val version = SourceResolver.versionTags(title, album)
         return candidates.filter { (song, _) ->
             song.uri !in excludedUris && SourceResolver.versionTags(song.title, song.album) == version
@@ -305,7 +310,7 @@ object LocalMediaStore {
 
     /** 网络曲目 → 本地文件：标题/歌手候选还需通过时长校验，避免 Live/Remix 被归一化后误播。 */
     fun matchSong(song: OnlineSong, excludedUris: Set<String> = emptySet()): LocalSong? {
-        if (song.source == LocalSong.SOURCE) return byId[song.songmid]
+        if (song.source == LocalSong.SOURCE) return index.byId[song.songmid]
         if (song.isBookChapter) return null
         val candidates = versionedCandidates(song.name, song.albumName, excludedUris)
         if (candidates.isEmpty()) return null
@@ -350,51 +355,41 @@ object LocalMediaStore {
     }
 
     fun matchTrack(track: UiTrack): LocalSong? {
-        if (track.source == LocalSong.SOURCE) return byId[track.uid.removePrefix("${LocalSong.SOURCE}_")]
+        if (track.source == LocalSong.SOURCE) return index.byId[track.uid.removePrefix("${LocalSong.SOURCE}_")]
         val raw = track.raw ?: return match(track.title, track.artist, track.album)
         return OnlineSong.from(raw)?.let { matchSong(it) }
     }
 
     private fun mutate(transform: (List<LocalSong>) -> List<LocalSong>) = synchronized(lock) {
-        commitLocked(transform(_songs.value))
+        commitLocked(transform(index.songs))
     }
 
     private fun commitLocked(updated: List<LocalSong>, deleted: DeletedLocalFiles? = null) {
-        val current = _songs.value
-        val previousById = byId
-        val prepared = updated.takeUnless { it == current }?.let(::prepareIndex)?.takeUnless { it.songs == current }
+        val previous = index
+        val prepared = updated.takeUnless { it == previous.songs }?.let(::prepareIndex)?.takeUnless { it.songs == previous.songs }
         if (prepared != null) {
             persist(prepared.songs)
             durableBeforeEnrichment = null
-            applyIndex(prepared)
+            index = prepared
         }
-        if (prepared != null || deleted != null) UserLibrary.refreshLocalSongs(byId, previousById, deleted)
+        if (prepared != null || deleted != null) UserLibrary.refreshLocalSongs(index.byId, previous.byId, deleted)
     }
 
     /** 旧版本重复ID按原顺序合并，修复时不删除媒体文件。 */
     private fun prepareIndex(list: List<LocalSong>): PreparedIndex {
         val idIndex = LinkedHashMap<String, LocalSong>(list.size)
-        list.forEach { song ->
-            idIndex[song.id] = preserveLocalEnrichment(song, idIndex[song.id])
-        }
+        for (song in list) idIndex[song.id] = preserveLocalEnrichment(song, idIndex[song.id])
         val unique = if (idIndex.size == list.size) list else idIndex.values.toList()
-        return PreparedIndex(unique, idIndex)
-    }
-
-    /** 先完整构造新映射再切换引用，播放线程不会撞见 clear/add 中间态。 */
-    private fun applyIndex(prepared: PreparedIndex) {
-        val unique = prepared.songs
-        val titleIndex = LinkedHashMap<String, MutableList<IndexedSong>>()
+        val uriIndex = HashMap<String, LocalSong>()
+        val titleIndex = HashMap<String, MutableList<IndexedSong>>()
         unique.forEach { song ->
             // 在线曲目打开文件时才做匹配，此时不能再指定分轨边界。
             if (song.cue != null) return@forEach
-            titleIndex.getOrPut(LocalSong.titleKeyOf(song.title)) { mutableListOf() }
+            uriIndex[song.uri] = song
+            titleIndex.getOrPut(LocalSong.titleKeyOf(song.title)) { ArrayList(1) }
                 .add(IndexedSong(song, LocalSong.artistKeyOf(song.artist)))
         }
-        byId = prepared.byId
-        byUri = unique.asSequence().filter { it.cue == null }.associateBy(LocalSong::uri)
-        byTitle = titleIndex
-        _songs.value = unique
+        return PreparedIndex(unique, idIndex, uriIndex, titleIndex)
     }
 
     private fun readIndex(file: File): List<LocalSong> {
@@ -518,12 +513,14 @@ object LocalMediaStore {
         }
     }
 
-    private data class PreparedIndex(
+    internal class PreparedIndex(
         val songs: List<LocalSong>,
         val byId: Map<String, LocalSong>,
+        val byUri: Map<String, LocalSong>,
+        val byTitle: Map<String, List<IndexedSong>>,
     )
 
-    private data class IndexedSong(val song: LocalSong, val artistKey: String)
+    internal data class IndexedSong(val song: LocalSong, val artistKey: String)
 
     private enum class AudioKind { Compressed, Lossless, Dsd }
 

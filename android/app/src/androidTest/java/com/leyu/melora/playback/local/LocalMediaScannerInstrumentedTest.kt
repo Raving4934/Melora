@@ -574,7 +574,7 @@ class LocalMediaScannerInstrumentedTest {
 
         LocalMediaScanner.enrich(context)
 
-        val completed = LocalMediaStore.snapshot()
+        val completed = LocalMediaStore.snapshot().songs
         for ((index, depth) in listOf(16, 24).withIndex()) {
             val enriched = requireNotNull(LocalMediaStore.find(baseline[index].id))
             assertEquals(depth, enriched.bitDepth)
@@ -584,7 +584,7 @@ class LocalMediaScannerInstrumentedTest {
             assertEquals(baseline[index].artist, enriched.artist)
         }
         LocalMediaStore.init(context)
-        assertEquals(completed, LocalMediaStore.snapshot())
+        assertEquals(completed, LocalMediaStore.snapshot().songs)
     }
 
     @Test
@@ -619,12 +619,12 @@ class LocalMediaScannerInstrumentedTest {
                 .use { input -> outputStream().use(input::copyTo) }
         }
         LocalMediaScanner.scan(context)
-        val indexed = LocalMediaStore.snapshot().single()
+        val indexed = LocalMediaStore.snapshot().songs.single()
         assertEquals("ALAC", indexed.audioSpecification.codecLabel)
         assertEquals(24, indexed.bitDepth)
         assertEquals(44100, indexed.sampleRate)
         LocalMediaScanner.scan(context)
-        assertEquals("ALAC", LocalMediaStore.snapshot().single().audioSpecification.codecLabel)
+        assertEquals("ALAC", LocalMediaStore.snapshot().songs.single().audioSpecification.codecLabel)
         val source = LocalPlaybackDataSource(context, androidx.media3.datasource.DefaultDataSource.Factory(context).createDataSource())
         try {
             assertEquals(44L + 44100 * 4, source.open(androidx.media3.datasource.DataSpec(Uri.parse(indexed.uri))))
@@ -663,7 +663,7 @@ class LocalMediaScannerInstrumentedTest {
             writeText("[00:00.10]<0,120>甲\n[00:00.50]<0,120>乙")
         }
         LocalMediaScanner.scan(context)
-        val songs = LocalMediaStore.snapshot()
+        val songs = LocalMediaStore.snapshot().songs
         assertEquals(2, songs.size)
         assertEquals(listOf("Zulu", "Alpha"), sortLocalSongs(songs, LocalSortField.FileName, true).songs.map { it.title })
         assertEquals(listOf(400L, 600L), songs.map { it.durationMs })
@@ -673,8 +673,8 @@ class LocalMediaScannerInstrumentedTest {
         assertEquals(2, UserLibrary.favorites.value.size)
         LocalMediaStore.init(context)
         LocalMediaScanner.scan(context)
-        assertEquals(songs.map { it.id }, LocalMediaStore.snapshot().map { it.id })
-        val second = LocalMediaStore.snapshot().last()
+        assertEquals(songs.map { it.id }, LocalMediaStore.snapshot().songs.map { it.id })
+        val second = LocalMediaStore.snapshot().songs.last()
         val file = LocalPlaybackFile(second.uri, second)
         val lyric = requireNotNull(LyricRepository.observe(context, UiTrack.fromOnline(second.toOnlineSong()), file).first())
         assertEquals("乙", lyric.lines.single().text)
@@ -682,10 +682,10 @@ class LocalMediaScannerInstrumentedTest {
         assertEquals(100L, lyric.lines.single().words.single().startMs)
         provider.setChildren("healthy", listOf(audio, cue), true)
         assertEquals(1, LocalMediaScanner.scan(context).failedSources)
-        assertEquals(songs.map { it.id }, LocalMediaStore.snapshot().map { it.id })
+        assertEquals(songs.map { it.id }, LocalMediaStore.snapshot().songs.map { it.id })
         provider.setChildren("healthy", listOf(audio), false)
         LocalMediaScanner.scan(context)
-        val whole = LocalMediaStore.snapshot().single()
+        val whole = LocalMediaStore.snapshot().songs.single()
         assertNull(whole.cue)
         assertFalse(whole.id.startsWith("cue_"))
         assertEquals(2, UserLibrary.favorites.value.size)
@@ -711,7 +711,7 @@ class LocalMediaScannerInstrumentedTest {
         }
         LocalMediaScanner.scan(context)
         LocalMediaStore.init(context)
-        val indexed = LocalMediaStore.snapshot().single()
+        val indexed = LocalMediaStore.snapshot().songs.single()
         assertEquals(listOf(rich.id, lyric.id), indexed.lyricDocumentIds)
         val file = LocalPlaybackFile(indexed.uri, indexed)
         val track = UiTrack(indexed.localUid(), indexed.title, indexed.artist, indexed.album, LocalSong.SOURCE)
@@ -725,7 +725,7 @@ class LocalMediaScannerInstrumentedTest {
         assertEquals(selected, LyricRepository.observe(context, track, file).first())
         provider.setChildren("healthy", listOf(audio, folder), false)
         LocalMediaScanner.scan(context)
-        assertTrue(LocalMediaStore.snapshot().single().lyricDocumentIds.isEmpty())
+        assertTrue(LocalMediaStore.snapshot().songs.single().lyricDocumentIds.isEmpty())
         assertNull(readSidecarLyrics(context, file))
     }
 

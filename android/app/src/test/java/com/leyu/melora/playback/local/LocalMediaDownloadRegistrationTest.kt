@@ -131,7 +131,7 @@ class LocalMediaDownloadRegistrationTest {
         // 旧文件载入仍保留原ID；已有收藏/队列/播放进度不需要重写身份。
         LocalMediaStore.replaceAll(listOf(old))
         val baseline = LocalMediaStore.snapshot()
-        val idsByUri = baseline.associate { it.uri to it.id }
+        val idsByUri = baseline.songs.associate { it.uri to it.id }
         val scanned = listOf(oldUri, newUri).map { uri ->
             localSong(id = LocalMediaStore.idForUri(uri, idsByUri[uri]), uri = uri)
         }
@@ -214,7 +214,7 @@ class LocalMediaDownloadRegistrationTest {
         assertEquals(merged, LocalMediaStore.findByUri(complete.uri))
         assertEquals(merged, LocalMediaStore.findByUri(alias.uri))
         assertEquals(high, LocalMediaStore.find(high.id))
-        LocalMediaStore.replaceAll(LocalMediaStore.snapshot())
+        LocalMediaStore.replaceAll(LocalMediaStore.snapshot().songs)
         assertEquals(2, LocalMediaStore.count)
         LocalMediaStore.discardIndexEntry(complete.id)
         assertEquals(listOf(high), LocalMediaStore.songs.value)

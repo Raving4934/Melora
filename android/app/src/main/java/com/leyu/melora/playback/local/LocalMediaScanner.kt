@@ -70,10 +70,8 @@ object LocalMediaScanner {
                 val appContext = context.applicationContext
                 LocalMediaStore.withScanning {
                     val baseline = LocalMediaStore.snapshot()
-                    val baselineByUri = baseline.filter { it.cue == null }.associateBy(LocalSong::uri)
-                    val baselineById = baseline.associateBy(LocalSong::id)
                     val references = UserLibrary.localMediaReferences()
-                    val priorFiles = (baseline.asSequence().map { LocalMediaReference(it.id, it.uri, it.folder) } + references)
+                    val priorFiles = (baseline.songs.asSequence().map { LocalMediaReference(it.id, it.uri, it.folder) } + references)
                         .distinctBy { it.id to it.uri }.toList()
                     val successful = mutableListOf<LocalSong>()
                     val failed = mutableListOf<LocalSong>()
@@ -95,7 +93,7 @@ object LocalMediaScanner {
                             if (index != null && canRemove(song)) {
                                 missing += song
                             } else {
-                                baselineById[song.id]?.takeIf { it.uri == song.uri }?.let(failed::add)
+                                baseline.byId[song.id]?.takeIf { it.uri == song.uri }?.let(failed::add)
                                 // 旧聚合 URI 没有原卷信息，单条引用无法确认不代表来源读取失败。
                                 incomplete = incomplete || when (song.mediaStoreVolume) {
                                     AGGREGATE_MEDIA_VOLUME -> song.folder.isNotBlank()
@@ -118,7 +116,7 @@ object LocalMediaScanner {
                         val previous = priorFiles.mapNotNullCancellable { reference ->
                             val volume = reference.mediaStoreVolume ?: return@mapNotNullCancellable null
                             if (volume != AGGREGATE_MEDIA_VOLUME || reference.folder.isNotBlank()) return@mapNotNullCancellable reference
-                            val folder = baselineByUri[reference.uri]?.folder.orEmpty()
+                            val folder = baseline.byUri[reference.uri]?.folder.orEmpty()
                                 .ifBlank { libraryFolders[reference.uri].orEmpty() }
                             if (folder.isBlank()) reference else reference.copy(folder = folder)
                         }
@@ -129,7 +127,7 @@ object LocalMediaScanner {
                         }
                         val readableBefore = mediaStoreCoverage(appContext, folders, hasNamedVolumes)
                         val mediaStore = readableBefore?.let {
-                            scanSource { scanMediaStore(appContext, previousById = baselineById) }
+                            scanSource { scanMediaStore(appContext, previousById = baseline.byId) }
                         }
                         // 无权限时查询可能只返回自有文件。只有查询前后均有权限且已挂载的卷能确认缺失。
                         val readableAfter = readableBefore?.let { mediaStoreCoverage(appContext, folders, hasNamedVolumes) }
@@ -142,7 +140,7 @@ object LocalMediaScanner {
                     for (folderUri in folders) {
                         currentCoroutineContext().ensureActive()
                         val tree = folderUri.toUri()
-                        val folder = scanSource { scanFolderTree(appContext, tree, idsByUri, baselineByUri) }
+                        val folder = scanSource { scanFolderTree(appContext, tree, idsByUri, baseline.byUri) }
                         val previous = priorFiles.mapNotNullCancellable {
                             it.takeIf { matchesTree(it.uri, tree, includeAliases = folder == null) }
                         }
@@ -160,7 +158,7 @@ object LocalMediaScanner {
                     }
                     val deleted = missing.filterNot { it.observationKey() in observed }
                     val scanned = scannedById.values.map { song ->
-                        readChangedLocalSpecifications(song, baselineById[song.id], Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        readChangedLocalSpecifications(song, baseline.byId[song.id], Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             LocalAudioSpecificationProbe.readForIndex(appContext, it)
                         }
                     }
@@ -173,13 +171,13 @@ object LocalMediaScanner {
             }
         }
 
-    private fun documentIds(baseline: List<LocalSong>, references: List<LocalMediaReference>): Map<String, String> {
-        val usedIds = baseline.mapTo(hashSetOf(), LocalSong::id)
-        val saved = references.filterNot { it.id in usedIds || it.id.startsWith("cue_") }.distinctBy { it.id to it.uri }
+    private fun documentIds(baseline: LocalMediaStore.PreparedIndex, references: List<LocalMediaReference>): Map<String, String> {
+        val saved = references.filterNot { it.id in baseline.byId || it.id.startsWith("cue_") }.distinctBy { it.id to it.uri }
         // 旧哈希 ID 仅在本机记录能唯一确定地址和身份时复用。
         val retained = saved.groupBy(LocalMediaReference::id).values.mapNotNull { it.singleOrNull() }
             .groupBy(LocalMediaReference::uri).values.mapNotNull { it.singleOrNull() }
-        return retained.associate { it.uri to it.id } + baseline.associate {
+        val ids = retained.associateTo(HashMap()) { it.uri to it.id }
+        return baseline.songs.associateTo(ids) {
             it.uri to if (it.cue == null) it.id else it.id.substringAfter("cue_${it.cue.number}_")
         }
     }
@@ -191,7 +189,7 @@ object LocalMediaScanner {
             val baseline = LocalMediaStore.snapshot()
             try {
                 enrichLocalSpecifications(
-                    baseline, supportsSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                    baseline.songs, supportsSampleRate = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                     readSpec = { LocalAudioSpecificationProbe.readForIndex(appContext, it) },
                     onProgress = onProgress,
                 ) { scanned ->
@@ -657,9 +655,8 @@ internal suspend fun enrichLocalSpecifications(
 
 /** 仅在底层文件未变化时沿用联网补全和探测结果，避免替换文件后展示旧封面/旧标签。 */
 internal fun preserveLocalEnrichment(scanned: LocalSong, previous: LocalSong?): LocalSong {
-    if (previous == null || previous.modifiedAt != scanned.modifiedAt || previous.sizeBytes != scanned.sizeBytes) {
-        return scanned
-    }
+    if (previous == null || scanned === previous) return scanned
+    if (previous.modifiedAt != scanned.modifiedAt || previous.sizeBytes != scanned.sizeBytes) return scanned
     val sameVersion = scanned.sameFileVersion(previous)
     val edited = previous.takeIf { sameVersion && it.tagEditId != null }
     val keepDetectedCodec = sameVersion && scanned.mimeType != previous.mimeType &&
