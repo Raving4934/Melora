@@ -21,7 +21,7 @@ import kotlin.math.sin
 @Keep
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class RustProbe : Instrumentation() {
-    private external fun process(op: Int, rate: Int, input: ByteBuffer, output: ByteBuffer): Int
+    private external fun process(rate: Int, input: ByteBuffer, output: ByteBuffer): Int
     private var only = ""
     private val report = StringBuilder()
 
@@ -34,13 +34,13 @@ class RustProbe : Instrumentation() {
     override fun onStart() {
         val status = runCatching {
             if (only == "stream" || only == "rate") return@runCatching stream()
+            if (only == "library") return@runCatching library()
             require(only in listOf("", "kt", "rs"))
             if (only != "kt") System.loadLibrary("probe")
             for (rate in listOf(44_100, 96_000, 192_000, 384_000)) {
-                compare(2, rate, signal(rate))
+                compare(rate, signal(rate))
             }
-            compare(5, 0, library())
-            report.appendLine("OK rows=5 mode=$only pssKiB=${Debug.getPss()}")
+            report.appendLine("OK rows=4 mode=$only pssKiB=${Debug.getPss()}")
         }.exceptionOrNull()
         if (status != null) report.appendLine(status.stackTraceToString())
         finish(if (status == null) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -124,16 +124,16 @@ class RustProbe : Instrumentation() {
         return input.apply { flip() }
     }
 
-    private fun compare(op: Int, rate: Int, input: ByteBuffer) {
+    private fun compare(rate: Int, input: ByteBuffer) {
         val capacity = input.capacity()
-        val key = "$op/$rate"
+        val key = "effects/$rate"
         val native = if (only == "kt") null else direct(capacity)
-        val kotlin = if (only == "rs") null else reference(op, rate, input)
+        val kotlin = if (only == "rs") null else reference(rate, input)
         fun run(rust: Boolean): ByteBuffer {
             input.rewind()
             if (!rust) return checkNotNull(kotlin).invoke()
             val output = checkNotNull(native).apply { clear() }
-            val n = process(op, rate, input, output)
+            val n = process(rate, input, output)
             check(n in 1..capacity) { "$key invalid size $n" }
             return output.apply { limit(n) }
         }
@@ -152,12 +152,8 @@ class RustProbe : Instrumentation() {
         check(actual.remaining() == ref.remaining()) { "$key bytes Kotlin=${ref.remaining()} Rust=${actual.remaining()}" }
         val bytes = ref.remaining()
         var error = 0f
-        if (op == 2) {
-            while (actual.hasRemaining()) error = maxOf(error, abs(actual.float - ref.float))
-            check(error <= 1e-6f) { "$key maxAbs=$error" }
-        } else {
-            check(actual == ref) { "$key index mismatch" }
-        }
+        while (actual.hasRemaining()) error = maxOf(error, abs(actual.float - ref.float))
+        check(error <= 1e-6f) { "$key maxAbs=$error" }
         val times = Array(2) { LongArray(10) }
         val wall = Array(2) { LongArray(10) }
         repeat(13) { round ->
@@ -182,8 +178,7 @@ class RustProbe : Instrumentation() {
         report.appendLine("$key bytes=$bytes error=$error cpu_us=${times[0].joinToString(",")}/${times[1].joinToString(",")} wall_us=${wall[0].joinToString(",")}/${wall[1].joinToString(",")}")
     }
 
-    private fun reference(op: Int, rate: Int, input: ByteBuffer): () -> ByteBuffer {
-        if (op == 5) return { index(input) }
+    private fun reference(rate: Int, input: ByteBuffer): () -> ByteBuffer {
         val processor = PcmEffectsAudioProcessor(AudioEffects.preset("pop").copy(concert = true))
         processor.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_FLOAT))
         return {
@@ -194,39 +189,34 @@ class RustProbe : Instrumentation() {
         }
     }
 
-    private fun library(): ByteBuffer {
-        val data = direct(4096 * 192)
-        val info = ByteArray(34)
-        ByteBuffer.wrap(info).putShort(4096).putShort(4096).putLong(10,
-            (44100L shl 44) or (1L shl 41) or (15L shl 36) or 441000L)
-        repeat(4096) { row ->
-            val id = row * 7919 % 3500
-            val offset = data.position()
-            data.putInt(0).putInt(0x43614c66).putInt(0x22000000).put(info)
-            val header = data.position()
-            data.putInt(0).putInt(0).putInt(2)
-            for (tag in listOf("TITLE=曲目$id", "ARTIST=歌手${id % 123}")) {
-                val bytes = tag.toByteArray()
-                data.putInt(bytes.size).put(bytes)
+    // 与分块测试一样，用同一个真实入口比较提交，保留同名文件和各自的标签。
+    private fun library() {
+        val info = ByteBuffer.allocate(34).putShort(4096).putShort(4096).putLong(10,
+            (44100L shl 44) or (1L shl 41) or (15L shl 36) or 441000L).array()
+        fun record(row: Int, cover: String): ByteArray {
+            val fields = listOf("TITLE=曲目${row % 3500}", "ARTIST=歌手${row % 100}", "ALBUM=专辑", "DATE=2024",
+                "LYRICS=test-$row", "METADATA_BLOCK_PICTURE=$cover").map { it.encodeToByteArray() }
+            val size = 8 + fields.sumOf { 4 + it.size }
+            return ByteBuffer.allocate(46 + size).putInt(0x664c6143).putInt(34).put(info)
+                .putInt(0x84000000.toInt() or size).order(ByteOrder.LITTLE_ENDIAN).putInt(0).putInt(fields.size)
+                .apply { fields.forEach { putInt(it.size).put(it) } }.array()
+        }
+        val cover = record(0, "A".repeat(256 * 1024))
+        for (files in listOf(Array(4096) { record(it, "") }, Array(64) { cover })) {
+            val cpu = LongArray(8)
+            repeat(11) { round ->
+                val start = Debug.threadCpuTimeNanos()
+                val result = files.map { LocalTagReader.readFlac(ByteArrayInputStream(it), FlacRead.TAGS) }
+                if (round >= 3) cpu[round - 3] = Debug.threadCpuTimeNanos() - start
+                result.forEachIndexed { i, metadata ->
+                    val row = if (files[i] === cover) 0 else i
+                    val tags = checkNotNull(metadata).tags
+                    check(tags.title == "曲目${row % 3500}" && tags.artist == "歌手${row % 100}" &&
+                        tags.album == "专辑" && tags.year == 2024 && tags.cover == null && tags.lyrics == "test-$row")
+                }
             }
-            val length = data.position() - header - 4
-            data.putInt(header, Integer.reverseBytes(0x84000000.toInt() or length))
-            data.putInt(offset, data.position() - offset - 4)
+            report.appendLine("library files=${files.size} cpuNs=${cpu.joinToString(",")}")
         }
-        data.flip()
-        return data.slice().order(ByteOrder.LITTLE_ENDIAN)
-    }
-
-    // 使用实际曲库读取器，除这两个字段外它还解析 STREAMINFO、其他标签与歌词。
-    private fun index(input: ByteBuffer): ByteBuffer {
-        val keys = sortedSetOf<String>()
-        while (input.hasRemaining()) {
-            val record = ByteArray(input.int)
-            input.get(record)
-            val tags = checkNotNull(LocalTagReader.readFlac(ByteArrayInputStream(record), FlacRead.TAGS)).tags
-            keys.add("${tags.title}\t${tags.artist}\n")
-        }
-        check(keys.size == 3500)
-        return ByteBuffer.wrap(keys.joinToString("").toByteArray())
+        report.appendLine("OK library=2")
     }
 }

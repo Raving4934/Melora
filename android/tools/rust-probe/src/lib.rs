@@ -1,12 +1,10 @@
 //! Android 单独的批处理对照。不与应用默认构建链接。
 pub mod effects;
-pub mod library;
 
 // 唯一 JNI 入口的内部 C ABI。两个 direct buffer 由隔离评测端独占，均从偏移 0 开始。
 #[cfg(target_os = "android")]
 #[no_mangle]
 unsafe extern "C" fn melora_probe(
-    op: i32,
     rate: usize,
     src: *const u8,
     len: usize,
@@ -29,14 +27,7 @@ unsafe extern "C" fn melora_probe(
         return -1;
     }
     // SAFETY: JNI 仅同步持有独立的、已初始化的 direct ByteBuffer，按实际容量传入。
-    if op == 5 {
-        return library::run(
-            std::slice::from_raw_parts(src, len),
-            std::slice::from_raw_parts_mut(dst, cap),
-        ) as i32;
-    }
-    if op != 2
-        || !matches!(rate, 44100 | 96000 | 192000 | 384000)
+    if !matches!(rate, 44100 | 96000 | 192000 | 384000)
         || !len.is_multiple_of(8)
         || !src.cast::<f32>().is_aligned()
         || !dst.cast::<f32>().is_aligned()

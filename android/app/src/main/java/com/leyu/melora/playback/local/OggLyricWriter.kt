@@ -15,8 +15,6 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
 
-private val oggLyricFields = setOf("LYRICS", EmbeddedLyrics.TTML_FIELD, "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
-
 /** 把单逻辑流的 Ogg Vorbis 或 Opus 写到临时文件，音频包和时间戳保持原样。 */
 internal fun writeOggLyrics(source: File, target: File, lyric: EmbeddedLyrics) {
     val entries = listOfNotNull(

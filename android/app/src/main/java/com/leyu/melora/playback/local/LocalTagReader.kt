@@ -25,7 +25,6 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.LinkedHashMap
@@ -678,10 +677,10 @@ object LocalTagReader {
                 }
                 type == 4 && length <= MAX_TAG_BYTES -> {
                     val body = input.readExact(length) ?: return null
-                    if (readTags && tags == null) tags = readVorbisTags(body, includeCover)
-                    val found = readVorbisComment(body)
-                    if (plain.isBlank()) plain = found.plain
-                    if (ttml.isBlank()) ttml = found.ttml
+                    val found = readVorbis(body, readTags && tags == null, includeCover)
+                    if (tags == null) tags = found.tags
+                    if (plain.isBlank()) plain = found.lyrics.plain
+                    if (ttml.isBlank()) ttml = found.lyrics.ttml
                 }
                 type == 6 && includeCover && !foundFront && length <= MAX_TAG_BYTES -> {
                     val decoded = try { readFlacPicture(input, length) } catch (_: EOFException) { return null }
@@ -697,7 +696,9 @@ object LocalTagReader {
             }
             if (first and 0x80 != 0) {
                 val lyrics = EmbeddedLyrics(plain, ttml).takeUnless { it.isBlank }
-                if (picture == null) deferredComments?.let { picture = readVorbisTags(it, includeCover = true)?.cover }
+                if (picture == null && deferredComments != null) {
+                    picture = readVorbis(deferredComments, readTags = true, includeCover = true, readLyrics = false).tags?.cover
+                }
                 val fields = tags ?: LocalTagPatch()
                 return FlacMetadata(audio, fields.copy(cover = picture ?: fields.cover, lyrics = plain.ifBlank { ttml }),
                     lyrics, tags != null)
@@ -705,36 +706,6 @@ object LocalTagReader {
         }
         return null
     }
-
-    internal fun readVorbisComment(bytes: ByteArray): EmbeddedLyrics {
-        val buffer = ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        if (buffer.remaining() < 4) return EmbeddedLyrics()
-        val vendorLength = buffer.int
-        if (vendorLength < 0 || vendorLength > buffer.remaining()) return EmbeddedLyrics()
-        buffer.position(buffer.position() + vendorLength)
-        if (buffer.remaining() < 4) return EmbeddedLyrics()
-        val count = buffer.int
-        if (count < 0) return EmbeddedLyrics()
-        var plain = ""
-        var ttml = ""
-        repeat(minOf(count, buffer.remaining() / 4)) {
-            if (buffer.remaining() < 4) return EmbeddedLyrics(plain, ttml)
-            val size = buffer.int
-            if (size < 0 || size > buffer.remaining()) return EmbeddedLyrics(plain, ttml)
-            val text = String(bytes, buffer.position(), size, Charsets.UTF_8)
-            buffer.position(buffer.position() + size)
-            val key = text.substringBefore('=').trim()
-            val value = text.substringAfter('=', "")
-            when {
-                key.equals(EmbeddedLyrics.TTML_FIELD, ignoreCase = true) && ttml.isBlank() -> ttml = value
-                isPlainLyricsField(key) && plain.isBlank() -> plain = value
-            }
-        }
-        return EmbeddedLyrics(plain, ttml)
-    }
-
-    private fun isPlainLyricsField(key: String): Boolean =
-        key.equals("LYRICS", true) || key.equals("UNSYNCEDLYRICS", true) || key.equals("UNSYNCED LYRICS", true)
 
     private fun InputStream.readExact(size: Int): ByteArray? {
         if (size < 0) return null

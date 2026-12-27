@@ -113,6 +113,35 @@ class LocalAudioTagPatchTest {
         assertNull(LocalTagReader.readFlac(truncated.inputStream(), FlacRead.COVER))
     }
 
+    @Test fun flacKeepsLyricsBeforeCorruptionButOnlyAcceptsCompleteTagTables() {
+        val broken = vorbisComment("TITLE=忽略", " UNSYNCED LYRICS = 第一行\n第二=行", "ARTIST=x").dropLast(1).toByteArray()
+        val valid = vorbisComment("TITLE= ", " title = 曲目\t名 ", "TITLE=忽略", "DATE=错误", "DATE=2024", "YEAR=2019",
+            "LYRICS=忽略", "lyrics_ttml=<tt/>")
+        val header = "fLaC".encodeToByteArray()
+        val partial = requireNotNull(LocalTagReader.readFlac((header + flacBlock(132, broken)).inputStream(), FlacRead.TAGS))
+        assertFalse(partial.hasComments)
+        assertNull(partial.tags.title)
+        assertEquals(" 第一行\n第二=行", partial.lyrics?.plain)
+        val file = header + flacBlock(4, broken) + flacBlock(132, valid)
+        val result = requireNotNull(LocalTagReader.readFlac(file.inputStream(), FlacRead.TAGS))
+        assertTrue(result.hasComments)
+        assertEquals(" 曲目\t名 ", result.tags.title)
+        assertEquals(2019, result.tags.year)
+        assertEquals(EmbeddedLyrics(" 第一行\n第二=行", "<tt/>"), result.lyrics)
+    }
+
+    @Test fun flacLyricsSurviveExcessCommentsAndUseUtf8KeysIndependentlyOfAsciiTags() {
+        val fields = Array(10_001) { if (it == 10_000) "\u3000LYRICS\u3000=末条" else "" }
+        val file = "fLaC".encodeToByteArray() + flacBlock(132, vorbisComment(*fields))
+        val result = requireNotNull(LocalTagReader.readFlac(file.inputStream(), FlacRead.TAGS))
+        assertFalse(result.hasComments)
+        assertEquals("末条", result.lyrics?.plain)
+        val invalid = vorbisComment("\u3000TITLE=忽略", "ARTIST=x").apply { this[lastIndex] = -1 }
+        val tags = LocalTagReader.readFlac(("fLaC".encodeToByteArray() + flacBlock(132, invalid)).inputStream(), FlacRead.TAGS)?.tags
+        assertNull(tags?.title)
+        assertEquals("\uFFFD", tags?.artist)
+    }
+
     @Test fun flacCoverRetainsCommentFallbackWithoutLoadingTextOrLyrics() {
         val comment = vorbisComment("TITLE=title", "LYRICS=lyrics",
             "COVERART=" + java.util.Base64.getEncoder().encodeToString(picture))

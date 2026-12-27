@@ -24,29 +24,47 @@ internal const val OGG_MAX_PAGE_BYTES = OGG_PAGE_HEADER_BYTES + OGG_SEGMENT_LIMI
 internal const val MAX_OGG_COMMENT_FIELDS = 10_000
 internal const val OGG_PICTURE = "METADATA_BLOCK_PICTURE"
 
+internal val oggLyricFields = setOf("LYRICS", EmbeddedLyrics.TTML_FIELD, "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
+
 internal data class OggCommentField(val start: Int, val end: Int, val name: String, val valueStart: Int) {
     fun valueIn(packet: ByteArray): String = String(packet, valueStart, end - valueStart, Charsets.UTF_8)
 }
 
 internal data class OggCommentTable(val vendorEnd: Int, val suffixStart: Int, val fields: List<OggCommentField>)
 
-internal fun parseOggCommentTable(packet: ByteArray, prefixSize: Int = 0): OggCommentTable {
+internal fun parseOggCommentTable(packet: ByteArray, prefixSize: Int): OggCommentTable {
     val buffer = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
     buffer.position(prefixSize)
-    buffer.skipOggCommentField()
-    val vendorEnd = buffer.position()
-    require(buffer.remaining() >= 4) { "Ogg 注释数量缺失" }
-    val count = buffer.int
-    require(count in 0..minOf(MAX_OGG_COMMENT_FIELDS, buffer.remaining() / 4)) { "Ogg 注释数量无效" }
-    val fields = List(count) {
-        val start = buffer.position()
-        buffer.skipOggCommentField()
-        val end = buffer.position()
-        val separator = (start + 4 until end).firstOrNull { packet[it] == '='.code.toByte() }
-        val name = separator?.let { String(packet, start + 4, it - start - 4, Charsets.US_ASCII).trim().uppercase(Locale.ROOT) }
-        OggCommentField(start, end, name.orEmpty(), separator?.plus(1) ?: end)
+    val fields = mutableListOf<OggCommentField>()
+    val vendorEnd = buffer.visitVorbisFields(recoverLyrics = false) { start, separator, end, _ ->
+        val name = if (separator == end) "" else
+            String(packet, start, separator - start, Charsets.US_ASCII).trim().uppercase(Locale.ROOT)
+        fields.add(OggCommentField(start - 4, end, name, minOf(separator + 1, end)))
     }
     return OggCommentTable(vendorEnd, buffer.position(), fields)
+}
+
+// 写入和基础标签必须有完整的表。歌词允许从损坏或超量的表中取出有效前缀。
+private inline fun ByteBuffer.visitVorbisFields(
+    recoverLyrics: Boolean,
+    visit: (start: Int, separator: Int, end: Int, validCount: Boolean) -> Unit,
+): Int {
+    skipOggCommentField()
+    val vendorEnd = position()
+    require(remaining() >= 4) { "Ogg 注释数量缺失" }
+    val count = int
+    val valid = count <= minOf(MAX_OGG_COMMENT_FIELDS, remaining() / 4)
+    require(count >= 0 && (valid || recoverLyrics)) { "Ogg 注释数量无效" }
+    val packet = array()
+    repeat(minOf(count, remaining() / 4)) {
+        val start = position() + 4
+        skipOggCommentField()
+        val end = position()
+        var separator = start
+        while (separator < end && packet[separator] != '='.code.toByte()) separator++
+        visit(start, separator, end, valid)
+    }
+    return if (valid) vendorEnd else -1
 }
 
 private fun ByteBuffer.skipOggCommentField() {
@@ -118,25 +136,54 @@ internal class OggPage {
 
 /** 只读取首个 Vorbis 或 Opus 逻辑流的注释包，支持同一包跨页。 */
 internal fun readOggLyrics(input: InputStream): EmbeddedLyrics? =
-    readOggComment(input)?.let(LocalTagReader::readVorbisComment)?.takeUnless { it.isBlank }
+    readOggComment(input)?.let { readVorbis(it, readTags = false, includeCover = false).lyrics }?.takeUnless { it.isBlank }
 
 internal fun readOggTags(input: InputStream): LocalTagPatch? =
-    readOggComment(input)?.let { readVorbisTags(it, includeCover = true) }
+    readOggComment(input)?.let { readVorbis(it, readTags = true, includeCover = true, readLyrics = false).tags }
 
-internal fun readVorbisTags(packet: ByteArray, includeCover: Boolean): LocalTagPatch? {
-    val fields = try {
-        parseOggCommentTable(packet).fields
+internal class VorbisMetadata(val tags: LocalTagPatch?, val lyrics: EmbeddedLyrics)
+
+internal fun readVorbis(packet: ByteArray, readTags: Boolean, includeCover: Boolean, readLyrics: Boolean = true): VorbisMetadata {
+    var plain = ""
+    var ttml = ""
+    val text = HashMap<String, String>()
+    val pictures = mutableListOf<OggCommentField>()
+    val valid = try {
+        val buffer = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.visitVorbisFields(readLyrics) { start, separator, end, validCount ->
+            if (start == end || (!readLyrics && separator == end)) return@visitVorbisFields
+            val valueStart = minOf(separator + 1, end)
+            val raw = String(packet, start, separator - start, Charsets.UTF_8)
+            val name = raw.trim()
+            // 基础字段名按 ASCII 读取，歌词键则沿用 UTF-8 的空白与大小写规则。
+            val key = if (raw.all { it.code < 128 }) {
+                name.uppercase(Locale.ROOT)
+            } else oggLyricFields.firstOrNull { name.equals(it, true) }
+            fun value() = String(packet, valueStart, end - valueStart, Charsets.UTF_8)
+            when (key) {
+                EmbeddedLyrics.TTML_FIELD -> if (readLyrics && ttml.isBlank()) ttml = value()
+                in oggLyricFields -> if (readLyrics && plain.isBlank()) plain = value()
+                "TITLE", "ARTIST", "ALBUM", "DATE", "YEAR" -> if (readTags && validCount && key !in text) {
+                    value().takeIf(String::isNotBlank)?.let { text[key] = it }
+                }
+                OGG_PICTURE, "COVERART" -> if (readTags && validCount && includeCover && separator < end) {
+                    pictures.add(OggCommentField(start - 4, end, key, valueStart))
+                }
+            }
+        } >= 0
     } catch (_: IllegalArgumentException) {
-        return null
+        false
     }
-    fun text(name: String): String? = fields.asSequence().filter { it.name == name }
-        .map { it.valueIn(packet) }.firstOrNull { it.isNotBlank() }
+    fun String?.asYear() = this?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1000..9999 }
+    val tags = if (!readTags || !valid) null else LocalTagPatch(
+        title = text["TITLE"], artist = text["ARTIST"], album = text["ALBUM"],
+        year = text["DATE"].asYear() ?: text["YEAR"].asYear(),
+        cover = if (pictures.isEmpty()) null else readVorbisPicture(packet, pictures),
+    )
+    return VorbisMetadata(tags, EmbeddedLyrics(plain, ttml))
+}
 
-    val year = sequenceOf(text("DATE"), text("YEAR")).mapNotNull {
-        it?.trim()?.take(4)?.toIntOrNull()?.takeIf { year -> year in 1000..9999 }
-    }.firstOrNull()
-    val tags = LocalTagPatch(title = text("TITLE"), artist = text("ARTIST"), album = text("ALBUM"), year = year)
-    if (!includeCover) return tags
+private fun readVorbisPicture(packet: ByteArray, fields: List<OggCommentField>): ByteArray? {
     var picture: ByteArray? = null
     for (field in fields) {
         if (field.name != OGG_PICTURE) continue
@@ -148,7 +195,7 @@ internal fun readVorbisTags(packet: ByteArray, includeCover: Boolean): LocalTagP
         picture = fields.asSequence().filter { it.name == "COVERART" }
             .mapNotNull { decodeOggBase64(it.valueIn(packet))?.takeIf(ByteArray::isNotEmpty) }.firstOrNull()
     }
-    return tags.copy(cover = picture)
+    return picture
 }
 
 internal fun decodeOggBase64(value: String): ByteArray? = try {
