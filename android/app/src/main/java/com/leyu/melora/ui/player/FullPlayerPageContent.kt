@@ -2336,6 +2336,7 @@ private fun PlayerCoverPage(
         ) else null
         val posterFadeEnd = 0.4f
         val previewMode = normalLyricsVisible && t < 0.5f
+        val roundCover by remember(roundness) { derivedStateOf { roundness.value > 0f } }
         val lyricsContent: @Composable (Modifier) -> Unit = { lyricsModifier ->
             val preview = lyricsModifier.testTag("player-mini-lyrics")
             if (previewMode && opacity == null) {
@@ -2349,6 +2350,7 @@ private fun PlayerCoverPage(
                     previewProgress = if (normalLyricsVisible && !twoPanes) t else 0f,
                     frameState = frame, motionEnabled = motionEnabled,
                     centered = (centered && (!compact || immersive)) || largePortrait,
+                    miniCoverRoundness = if (previewMode && !twoPanes && roundCover) roundness else null,
                     modifier = preview
                         .then(
                             when {

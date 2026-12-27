@@ -255,6 +255,8 @@ internal class LyricScroll(
     }
 }
 
+private const val OuterMiniWidth = 0.64f
+
 @Composable
 private fun Modifier.followLyric(
     line: LyricLine,
@@ -263,45 +265,48 @@ private fun Modifier.followLyric(
     runs: List<Pair<LyricWord, List<GlyphRun>>>,
     miniScale: (() -> Float)?,
     centerFraction: State<Float>?,
+    miniWidth: (() -> Float)?,
     textLayout: TextLayoutResult?,
 ): Modifier {
-    val overflow = remember { mutableIntStateOf(0) }
+    val measured = textLayout?.takeIf { miniScale != null && it.lineCount > 0 }
+    val glyphLeft = measured?.getLineLeft(0) ?: 0f
+    val glyphWidth = (measured?.getLineRight(0) ?: 0f) - glyphLeft
+    val scrollWidth = remember { mutableFloatStateOf(0f) }
     val scrollTime by remember(position, line.startMs, endMs) {
         derivedStateOf(structuralEqualityPolicy()) {
             position.value.coerceIn(line.startMs, maxOf(line.startMs, endMs))
         }
     }
     val content = Modifier.layout { measurable, constraints ->
-        // 只放开最大宽度，保留短句的整行对齐和无障碍边界。
+        // 只放开最大宽度，保留整行对齐和无障碍边界。刚好能铺满原行的歌词也可能越过圆形留白。
         val text = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
         val width = minOf(text.width, constraints.maxWidth)
-        val distance = if (width > 0) text.width - width else 0
-        overflow.intValue = distance
+        val movingWidth = when {
+            text.width > width -> text.width.toFloat()
+            miniWidth != null && glyphWidth > width * OuterMiniWidth -> glyphWidth
+            else -> 0f
+        }
+        scrollWidth.floatValue = movingWidth
         layout(width, text.height) {
-            // 先把字形画在固定像素上，再整体平移，避免慢速滚动时每个字分别取整。
-            // 异常长的单行继续按视口绘制，避免申请超宽 GPU 纹理。
-            if (distance > 0 && text.width <= 4096) {
+            // 可能横移的字形先固定在像素层上。异常长的单行不申请超宽 GPU 纹理。
+            if (movingWidth > 0f && text.width <= 4096) {
                 text.placeWithLayer(0, 0) { compositingStrategy = CompositingStrategy.Offscreen }
             } else text.place(0, 0)
         }
     }
     return graphicsLayer {
         clip = true
-        val longLine = overflow.intValue > 0
+        val longLine = scrollWidth.floatValue > 0f
         compositingStrategy = if (longLine) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-        // 短句沿对齐点缩放，接近满宽时只放大到刚好能容纳整句。
         if (miniScale != null) {
             val zoom = if (longLine) 1f else miniScale()
-            scaleX = if (zoom > 1f && textLayout != null && textLayout.lineCount > 0) {
-                val width = textLayout.getLineRight(0) - textLayout.getLineLeft(0)
-                minOf(zoom, textLayout.size.width / width.coerceAtLeast(1f))
-            } else zoom
+            scaleX = if (zoom > 1f) minOf(zoom, size.width / glyphWidth.coerceAtLeast(1f)) else zoom
             scaleY = scaleX
             transformOrigin = TransformOrigin((centerFraction?.value ?: 0f) * 0.5f, 0.5f)
         }
     }.drawWithCache {
-        if (overflow.intValue == 0) return@drawWithCache onDrawWithContent { drawContent() }
-        val textWidth = size.width + overflow.intValue
+        val width = scrollWidth.floatValue
+        if (width <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
         val scroll = LyricScroll(line, endMs, runs)
         val edge = minOf((if (miniScale != null) 22.dp else 14.dp).toPx(), size.width / 4f)
         // 迷你歌词滑出约半个字符就要柔化断边，不能等整段渐变移出后才遮住残字。
@@ -309,24 +314,36 @@ private fun Modifier.followLyric(
         val left = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, edge)
         val right = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - edge, size.width)
         onDrawWithContent {
-            val factor = miniScale?.invoke() ?: 1f
-            // 长句先缩放再裁切。居中预览可用整行，沉浸交接放大字形时也不能放大视口。
-            val viewport = size.width * (factor + (1f - factor) * (centerFraction?.value ?: 0f)).coerceAtMost(1f)
-            val extra = textWidth * factor - viewport
-            val offset = if (extra > 0f) scroll.offset(scrollTime, viewport / factor, extra / factor) * factor else extra / 2f
-            val hiddenLeft = if (layoutDirection == LayoutDirection.Rtl) extra - offset else offset
+            val center = centerFraction?.value ?: 0f
+            val zoom = miniScale?.invoke() ?: 1f
+            // 沉浸交接放大时，原本能放下的整句不要从中间撑出边界。
+            val factor = if (zoom > 1f && width <= size.width) minOf(zoom, size.width / width.coerceAtLeast(1f)) else zoom
+            val inset = size.width * (1f - (miniWidth?.invoke() ?: 1f)) / 2f
+            val viewport = size.width * (factor + (1f - factor) * center).coerceAtMost(1f) - 2f * inset
+            val extra = width * factor - viewport
+            // 原行内已经居中的字形，横移时以实际句首为起点，避免在刚溢出时突然偏向一侧。
+            val alignment = when {
+                width >= size.width -> 0.5f
+                glyphLeft > 0f -> 1f - center / 2f
+                else -> center / 2f
+            }
+            val origin = (size.width - width).coerceAtLeast(0f) * alignment
+            val hiddenLeft = if (extra > 0f) {
+                val offset = scroll.offset(scrollTime, viewport / factor, extra / factor) * factor
+                if (layoutDirection == LayoutDirection.Rtl) extra - offset else offset
+            } else extra * alignment
             withTransform({
-                clipRect(right = viewport)
-                translate(left = -hiddenLeft)
+                clipRect(left = inset, right = inset + viewport)
+                translate(left = inset - hiddenLeft - origin * factor)
                 scale(factor, factor, pivot = Offset(0f, size.height / 2f))
             }) { this@onDrawWithContent.drawContent() }
             // 仅遮住仍有字在视口外的一端，完整显示时保留首尾字形。
             if (extra <= 0f) return@onDrawWithContent
-            if (hiddenLeft > 0f) translate(left = minOf(0f, hiddenLeft * fadeRate - edge)) {
+            if (hiddenLeft > 0f) translate(left = inset + minOf(0f, hiddenLeft * fadeRate - edge)) {
                 drawRect(left, blendMode = BlendMode.DstIn)
             }
             val hiddenRight = extra - hiddenLeft
-            if (hiddenRight > 0f) translate(left = viewport - size.width + maxOf(0f, edge - hiddenRight * fadeRate)) {
+            if (hiddenRight > 0f) translate(left = inset + viewport - size.width + maxOf(0f, edge - hiddenRight * fadeRate)) {
                 drawRect(right, blendMode = BlendMode.DstIn)
             }
         }
@@ -352,6 +369,7 @@ internal fun TimedLyricText(
     scrollEndMs: Long? = null,
     centerFraction: State<Float>? = null,
     miniScale: (() -> Float)? = null,
+    miniWidth: (() -> Float)? = null,
     liftEnabled: Boolean = false,
 ) {
     val eInk = MeloraAppearance.isEInk
@@ -388,7 +406,7 @@ internal fun TimedLyricText(
         onTextLayout = { if (!eInk || centerFraction != null) layout = it },
         modifier = modifier
             .then(if (scrollEndMs != null && !eInk)
-                Modifier.followLyric(line, scrollEndMs, position, runs, miniScale, centerFraction, layout) else Modifier)
+                Modifier.followLyric(line, scrollEndMs, position, runs, miniScale, centerFraction, miniWidth, layout) else Modifier)
             .then(alignment)
             .then(if (eInk) Modifier else Modifier.drawWithContent {
                 val currentLayout = layout
@@ -690,6 +708,7 @@ internal fun LyricsViewport(
     onPlayLine: ((LyricLine) -> Unit)? = null,
     onTogglePlayback: (() -> Unit)? = null,
     previewProgress: Float = 0f,
+    miniCoverRoundness: State<Float>? = null,
 ) {
     val frame by frameState
     val density = LocalDensity.current
@@ -702,6 +721,8 @@ internal fun LyricsViewport(
     val immersiveMode = immersive && !mini
     val forceCenter = immersive || centered || config.isCentered
     val morphing = previewProgress > 0f && previewProgress < 1f
+    // 在沉浸正文切换前展开至整宽，避免换行时两侧再跳一次。
+    val taper = (1f - previewProgress / 0.35f).coerceIn(0f, 1f)
     // 预览先向中线靠拢，交接时与沉浸正文保持同一视觉字号。
     val miniCenter = animateFloatAsState(if (centered || config.isCentered) 1f else 0f,
         if (mini && animate) PlayerCoverMorphSpec else snap(), label = "miniLyricAlignment")
@@ -950,6 +971,14 @@ internal fun LyricsViewport(
                         val zoom = if (mini && reflows) minOf(textScale, 1.10f) else textScale
                         val rowScale = { scale.value * zoom }
                         val miniScale = if (mini && animate) rowScale else null
+                        val miniWidth: (() -> Float)? = if (miniScale != null && miniCoverRoundness != null) {
+                            val fraction = lyricAnimatedFloat(
+                                when (distance) { 0 -> 0.92f; 1 -> 0.80f; else -> OuterMiniWidth },
+                                animate, spring(dampingRatio = 0.9f, stiffness = 300f),
+                            )
+                            val widthForCover = { 1f - (1f - fraction.value) * miniCoverRoundness.value * taper }
+                            widthForCover
+                        } else null
                         Column(Modifier.fillMaxWidth().then(
                             if (rowInterlude != null) Modifier.drawWithContent {
                                 drawContent()
@@ -1009,6 +1038,7 @@ internal fun LyricsViewport(
                                         line.scrollEndMs(nextLeadStart(lines, index)) else null,
                                     centerFraction = if (mini) centerFraction else null,
                                     miniScale = miniScale,
+                                    miniWidth = miniWidth,
                                     inactiveAlpha = if (distance == 1) 0.47f else 0.27f,
                                     liftEnabled = !mini && animate && config.isWordLiftEnabled)
                                 if (!mini) for (text in listOfNotNull(line.translation, line.romanization)) Text(

@@ -434,27 +434,87 @@ class LyricsRendererInstrumentedTest {
     }
 
     @Test
+    fun roundedMiniNarrowsLongRowsAndKeepsTheWholeRowTappable() {
+        // 连续实心字形让可见边缘由视口和渐隐决定，避免测试受单个字的笔画影响。
+        val lines = List(5) { index -> LyricLine(index * 4_000L, "█".repeat(60 + index)) }
+        val position = mutableLongStateOf(10_000L)
+        val roundness = mutableStateOf(1f)
+        val clicked = AtomicInteger(-1)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f)) {
+                PlayerAppearanceProvider(dark = true) {
+                    LyricsViewport(
+                        lines = lines,
+                        position = position,
+                        config = LyricsUiConfig(fontSizeSp = 16f),
+                        modifier = Modifier.size(240.dp, 156.dp).background(Color.Black).testTag(VIEWPORT_TAG),
+                        mini = true,
+                        centered = true,
+                        miniCoverRoundness = roundness,
+                        onLineClick = { clicked.set(lines.indexOf(it)) },
+                    )
+                }
+            }
+        }
+
+        val viewport = viewportBounds()
+        val bitmap = composeRule.onNodeWithTag(VIEWPORT_TAG).captureToImage().asAndroidBitmap()
+        val fractions = listOf(0.64f, 0.80f, 0.92f, 0.80f, 0.64f)
+        for ((index, line) in lines.withIndex()) {
+            val row = textBounds(line.text)
+            val top = (row.top - viewport.top).toInt().coerceAtLeast(0)
+            val bottom = (row.bottom - viewport.top).toInt().coerceAtMost(bitmap.height)
+            val visible = (0 until bitmap.width).filter { x ->
+                (top until bottom).any { y -> android.graphics.Color.blue(bitmap.getPixel(x, y)) > 12 }
+            }
+            val maxWidth = bitmap.width * fractions[index]
+            val inset = (bitmap.width - maxWidth) / 2f
+            assertTrue("第 $index 行应有可见文字", visible.isNotEmpty())
+            assertTrue("第 $index 行的字形越过两侧留白：${visible.first()}..${visible.last()}",
+                visible.first() >= inset - 2f && visible.last() < bitmap.width - inset + 2f)
+            assertEquals("第 $index 行应接近目标宽度，允许两端渐隐",
+                maxWidth, (visible.last() - visible.first() + 1).toFloat(), bitmap.width * 0.07f)
+        }
+
+        val focusY = textBounds(lines[2].text).center.y - viewport.top
+        composeRule.onNodeWithTag(VIEWPORT_TAG).performTouchInput { click(Offset(2f, focusY)) }
+        assertEquals("歌词留白区仍应响应点击", 2, clicked.get())
+    }
+
+    @Test
     fun centeredMiniKeepsLeadingAndTrailingGlyphsDuringImmersiveZoom() {
         // 仅在两端放字，避免首尾被裁掉后，后续字形仍让断言误判为可见。
         fun sample(spaces: Int) = LyricLine(0L, "田" + "　".repeat(spaces) + "田", endMs = 5_000L)
-        val line = mutableStateOf(sample(32))
+        val line = mutableStateOf(sample(17))
         val position = mutableLongStateOf(100L)
+        val roundness = mutableStateOf(1f)
+        val progress = mutableStateOf(0f)
         composeRule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1.5f)) {
                 PlayerAppearanceProvider(dark = true) {
                     LyricsViewport(listOf(line.value), position, LyricsUiConfig(fontSizeSp = 16f),
                         modifier = Modifier.size(320.dp, 120.dp).background(Color.Black).testTag(VIEWPORT_TAG),
-                        mini = true, centered = true, previewProgress = 0.35f, onLineClick = {})
+                        mini = true, centered = true, previewProgress = progress.value, onLineClick = {},
+                        miniCoverRoundness = roundness)
                 }
             }
         }
-        fun assertEdgeVisible(start: Boolean) {
+        fun assertEdgeVisible(start: Boolean, margin: Int = 0) {
             val bitmap = composeRule.onNodeWithTag(VIEWPORT_TAG).captureToImage().asAndroidBitmap()
-            val columns = (0 until 32).count { inset ->
+            val columns = (margin until margin + 32).count { inset ->
                 val x = if (start) inset else bitmap.width - 1 - inset
                 (0 until bitmap.height).any { y -> android.graphics.Color.blue(bitmap.getPixel(x, y)) > 50 }
             }
-            assertTrue("沉浸交接时应保留边缘字形，start=$start, 可见宽度=$columns", columns >= 16)
+            assertTrue("迷你和沉浸交接时应保留边缘字形，start=$start, 可见宽度=$columns", columns >= 16)
+        }
+        // 19 字在整行能放下，在 92% 可视区则要随播放移动。两端各留 480px × 4%。
+        assertEdgeVisible(start = true, margin = 19)
+        composeRule.runOnIdle { position.longValue = 4_999L }
+        assertEdgeVisible(start = false, margin = 19)
+        composeRule.runOnIdle {
+            line.value = sample(32)
+            position.longValue = 100L
+            progress.value = 0.35f
         }
         assertEdgeVisible(start = true)
         composeRule.runOnIdle { position.longValue = 4_999L }
