@@ -297,17 +297,29 @@ private fun ByteArrayOutputStream.writeLeInt(value: Int) {
     repeat(4) { write(value ushr (it * 8)) }
 }
 
-private val oggChecksumTable = IntArray(256) { index ->
-    var value = index shl 24
-    repeat(8) { value = (value shl 1) xor if (value < 0) 0x04c11db7 else 0 }
-    value
+// 每张表包含一个字节在 4 字节组内相应位置的 CRC 贡献。
+private val oggChecksumTables = Array(4) { offset ->
+    IntArray(256) { index ->
+        var value = index shl 24
+        repeat(8 * (offset + 1)) { value = (value shl 1) xor if (value < 0) 0x04c11db7 else 0 }
+        value
+    }
 }
 
 private fun oggChecksum(bytes: ByteArray, size: Int): Int {
+    val tables = oggChecksumTables
     var crc = 0
-    for (index in 0 until size) {
+    // 校验字段占第 22..25 字节，按零计入。余数一起在头部处理，后续每组正好 4 字节。
+    val start = 26 + (size - 26) % 4
+    for (index in 0 until start) {
         val byte = if (index in 22..25) 0 else bytes[index].toInt() and 0xff
-        crc = (crc shl 8) xor oggChecksumTable[(crc ushr 24) xor byte]
+        crc = (crc shl 8) xor tables[0][(crc ushr 24) xor byte]
+    }
+    for (i in start until size step 4) {
+        crc = tables[3][(crc ushr 24) xor (bytes[i].toInt() and 0xff)] xor
+            tables[2][((crc ushr 16) xor bytes[i + 1].toInt()) and 0xff] xor
+            tables[1][((crc ushr 8) xor bytes[i + 2].toInt()) and 0xff] xor
+            tables[0][(crc xor bytes[i + 3].toInt()) and 0xff]
     }
     return crc
 }

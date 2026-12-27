@@ -143,6 +143,19 @@ class OggLyricWriterTest {
     }
 
     @Test
+    fun validatesEveryChecksumRemainderAndRejectsTailCorruption() {
+        val headers = page(opusId, 0, flags = 2) + page(comment("OpusTags", unrelated), 1)
+        for (length in listOf(1, 2, 3, 4, 254, 255, 256, 257)) {
+            val song = headers + page(audio.copyOf(length), 2, flags = 4, granule = 1234)
+            val output = rewrite(song, EmbeddedLyrics("字".repeat(length)))
+            assertArrayEquals(audioDigest(song), audioDigest(output))
+            verifiedPages(output)
+            output[output.lastIndex] = (output.last().toInt() xor 1).toByte()
+            assertRejected(output)
+        }
+    }
+
+    @Test
     fun opusDigestIgnoresPagePackingButDetectsAudioPacketAndTrimChanges() {
         val headers = page(opusId, 0, flags = 2) + page(comment("OpusTags", unrelated), 1)
         val secondPacket = byteArrayOf(7, 9, 11)
