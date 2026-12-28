@@ -379,7 +379,12 @@ internal class PlaybackRenderersFactory(
                 }
             }
         }
-        return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities) {
+        val wiredRelease = if (route.hasHisenseHifi) {
+            WiredTrackRelease(route::waitsForWiredRelease, route::wiredHifiConnected) { task, delay ->
+                playbackHandler.postDelayed(task, delay)
+            }
+        } else null
+        return PcmOutputSink(outputs, effects, outputProbe, route, tracks::getAudioCapabilities, wiredRelease) {
             observe(it, UsbAudioHandle(it))
         }
     }

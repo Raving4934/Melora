@@ -77,6 +77,64 @@ internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
     }
 }
 
+/** 仅海信有线高采样率输出需要在播放线程分阶段释放。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class WiredTrackRelease(
+    private val selected: () -> Boolean,
+    private val target: (Int) -> Boolean,
+    private val post: (Runnable, Long) -> Boolean,
+) {
+    private var waiting: AudioOutput? = null
+    private var deferred: AudioOutput? = null
+    private var readyAtMs = 0L
+
+    fun ready(rate: Int, nowMs: Long): Boolean {
+        if (waiting == null && nowMs >= readyAtMs) return true
+        if (target(rate)) return false
+        // 切出有线高采样率时只等常规释放回调，不延长交接。
+        close()
+        return waiting == null
+    }
+
+    fun release(output: AudioOutput, paused: Boolean, onError: (RuntimeException) -> Unit) {
+        if (!selected()) return output.release()
+        waiting = output
+        if (!paused) return releaseNow(output)
+
+        // 手动切歌时先让暂停跨过一个硬件周期（约 80 ms），避免立即 flush 占用直出约 300 ms。
+        deferred = output
+        val task = Runnable {
+            if (deferred !== output) return@Runnable
+            try {
+                releaseNow(output)
+            } catch (failure: RuntimeException) {
+                onError(failure)
+            }
+        }
+        if (!post(task, 90L)) releaseNow(output)
+    }
+
+    private fun releaseNow(output: AudioOutput) {
+        deferred = null
+        try {
+            output.release()
+        } catch (failure: RuntimeException) {
+            waiting = null
+            throw failure
+        }
+    }
+
+    fun onReleased(output: AudioOutput, stopped: Boolean, nowMs: Long) {
+        if (waiting !== output) return
+        waiting = null
+        // 客户端回调后驱动仍可能占用直出约 26 ms。自然排空的音轨无需等待。
+        readyAtMs = if (stopped) 0L else nowMs + 32L
+    }
+
+    // 播放线程退出时不能依赖队列中尚未执行的任务。
+    fun close() { deferred?.let(::releaseNow) }
+}
+
 /** 原始 PCM、DSD 直通与浮点处理共用同一个硬件输出、排空协议与播放头。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PcmOutputSink(
@@ -85,13 +143,13 @@ internal class PcmOutputSink(
     private val probe: AudioOutputProbe,
     private val route: PcmOutputRoute,
     private val audioCapabilities: () -> AudioCapabilities?,
+    private val wiredRelease: WiredTrackRelease? = null,
     private val attachUsb: (UsbDirectAudioOutput) -> AudioOutput = { it },
 ) : AudioSink {
     private val processors = PlaybackAudioProcessorChain(effects)
     private var clock = Clock.DEFAULT
     private var config: PlaybackInput? = null
     private var stream: Stream? = null
-    private var releasing: Stream? = null
     private var pipeline: AudioPipeline? = null
     private val pendingDsd = ArrayDeque<DsdTail>()
     private var failedDsd: DsdCarrier? = null
@@ -293,7 +351,8 @@ internal class PcmOutputSink(
             releaseStream()
         }
         // 海信需等待旧轨释放。排空期间更换了设备则在下一轮重新协商。
-        return releasing == null && generation == UsbExclusiveAudio.state.value.generation
+        return wiredRelease?.ready(format.sampleRate, clock.elapsedRealtime()) != false &&
+            generation == UsbExclusiveAudio.state.value.generation
     }
 
     private fun openOutput(session: UsbAudioDeviceSession?, input: PlaybackInput, pcm: Format, carrier: DsdCarrier?): Stream? {
@@ -449,14 +508,8 @@ internal class PcmOutputSink(
         val current = stream ?: return
         stream = null
         current.detachCoverPulse()
-        if (route.waitsForWiredRelease()) releasing = current
-        try {
-            current.output.release()
-        } catch (failure: RuntimeException) {
-            // 同步释放失败不会保证收到 onReleased，不能让下一条音轨一直等。
-            releasing = null
-            throw failure
-        }
+        val wired = wiredRelease ?: return current.output.release()
+        wired.release(current.output, !playing && !current.stopped) { listener?.onAudioSinkError(it) }
     }
 
     override fun flush() {
@@ -491,6 +544,7 @@ internal class PcmOutputSink(
     override fun release() {
         try {
             reset()
+            wiredRelease?.close()
         } finally {
             outputs.release()
         }
@@ -548,7 +602,7 @@ internal class PcmOutputSink(
         }
 
         override fun onReleased() {
-            if (releasing === this) releasing = null
+            wiredRelease?.onReleased(output, stopped, clock.elapsedRealtime())
             listener?.onAudioTrackReleased(track)
         }
         override fun onOffloadDataRequest() = Unit

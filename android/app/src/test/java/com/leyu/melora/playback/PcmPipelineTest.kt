@@ -754,26 +754,20 @@ class PcmPipelineTest {
             }
         }
         RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
-            var jumps = 0
-            playback.sink.setListener(object : AudioSink.Listener {
-                override fun onPositionDiscontinuity() { jumps++ }
-                override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) = Unit
-                override fun onUnderrun(bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) = Unit
-            })
             playback.playedUs = 70_000
             playback.write(data(9_600), 900_000)
             playback.write(data(9_600), 50_000)
             assertEquals(970_000L, playback.sink.getCurrentPositionUs(false))
-            assertEquals(0, jumps)
+            assertEquals(0, playback.jumps)
             playback.playedUs = 100_000
             repeat(2) { assertEquals(50_000L, playback.sink.getCurrentPositionUs(false)) }
-            assertEquals(1, jumps)
+            assertEquals(1, playback.jumps)
             playback.playedUs = Long.MAX_VALUE
             playback.sink.handleDiscontinuity()
             playback.write(data(9_600), 160_000)
             playback.finish()
             assertEquals(260_000L, playback.sink.getCurrentPositionUs(true))
-            assertEquals(2, jumps)
+            assertEquals(2, playback.jumps)
             assertEquals(28_800, playback.bytes.size())
         }
     }
@@ -993,6 +987,106 @@ class PcmPipelineTest {
         }
     }
 
+    private fun wiredSink(tasks: ArrayDeque<Runnable>) = RecordingSink(
+        AudioEffects.preset(AudioEffects.OFF), WiredTrackRelease({ true }, { true }) { task, _ -> tasks.add(task) },
+    )
+
+    @Test fun wiredHandoffKeepsFirstPacketUntilTheOldOutputCloses() {
+        val pending = ArrayDeque<Runnable>()
+        wiredSink(pending).use { playback ->
+            val sink = playback.sink
+            sink.play()
+            playback.write(data(400), 0)
+            sink.pause()
+            sink.releaseStream()
+            sink.flush()
+            sink.play()
+            val next = data(400)
+            fun blocked() {
+                assertFalse(sink.handleBuffer(next, 0, 1))
+                assertEquals(0, next.position())
+            }
+            blocked()
+            assertEquals(0, playback.releases)
+            pending.removeFirst().run()
+            assertEquals(1, playback.releases)
+            blocked()
+            playback.released.removeFirst().onReleased()
+            blocked()
+            playback.nowMs = 32
+            playback.write(next, 0)
+            assertEquals(800, playback.bytes.size())
+            assertTrue(pending.isEmpty())
+        }
+    }
+
+    @Test fun wiredShutdownReleasesOnceEvenIfThePendingTaskRunsLate() {
+        val pending = ArrayDeque<Runnable>()
+        val playback = wiredSink(pending)
+        playback.write(data(400), 0)
+        playback.sink.releaseStream()
+        playback.close()
+        assertTrue(playback.providerReleased)
+        pending.removeFirst().run()
+        assertEquals(1, playback.releases)
+    }
+
+    @Test fun wiredHandoffRecoversAfterAsyncReleaseFailureAndSkipsAnEndedTrack() {
+        val pending = ArrayDeque<Runnable>()
+        wiredSink(pending).use { playback ->
+            val sink = playback.sink
+            playback.write(data(400), 0)
+            playback.failRelease = true
+            sink.releaseStream()
+            sink.flush()
+            pending.removeFirst().run()
+            assertTrue(playback.sinkError is IllegalStateException)
+            playback.failRelease = false
+            playback.write(data(400), 0)
+            playback.finish()
+            sink.releaseStream()
+            playback.released.removeFirst().onReleased()
+            assertTrue(pending.isEmpty())
+            assertEquals(2, playback.releases)
+        }
+    }
+
+    @Test fun leavingWiredHifiWaitsOnlyForTheRegularReleaseCallback() {
+        val pending = ArrayDeque<Runnable>()
+        val wired = WiredTrackRelease({ true }, { it == 96_000 }) { task, _ -> pending.add(task) }
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF), wired).use { playback ->
+            playback.write(data(400), 0)
+            playback.sink.releaseStream()
+            assertFalse(wired.ready(96_000, 0))
+            assertEquals(0, playback.releases)
+            assertFalse(wired.ready(48_000, 0))
+            playback.released.removeFirst().onReleased()
+            assertTrue(wired.ready(48_000, 0))
+            pending.removeFirst().run()
+            assertEquals(1, playback.releases)
+        }
+    }
+
+    @Test fun unwiredOutputsAndRejectedPostsCannotBlockTheNextTrack() {
+        var selected = false
+        val wired = WiredTrackRelease({ selected }, { selected }) { _, _ -> check(selected); false }
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF), wired).use { playback ->
+            repeat(2) {
+                playback.write(data(400), 0)
+                playback.sink.releaseStream()
+                playback.sink.flush()
+                assertEquals(it + 1, playback.releases)
+                if (selected) {
+                    playback.released.removeFirst().onReleased() // 旧路由的迟到回调
+                    assertFalse(wired.ready(96_000, 0))
+                    playback.released.removeFirst().onReleased()
+                }
+                assertTrue(wired.ready(96_000, 32))
+                selected = true
+            }
+        }
+    }
+
     @Test fun failedTrackReleaseDetachesOldOutputAndStillClosesProvider() {
         val playback = RecordingSink(AudioEffects.hall)
         val sink = playback.sink
@@ -1024,7 +1118,7 @@ class PcmPipelineTest {
         }
     }
 
-    private class RecordingSink(preset: AudioEffects.Preset) : AutoCloseable {
+    private class RecordingSink(preset: AudioEffects.Preset, private val wired: WiredTrackRelease? = null) : AutoCloseable {
         private val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
             .setSampleRate(48_000).setChannelCount(1).setPcmEncoding(C.ENCODING_PCM_16BIT).build()
         val config = AudioSink.AudioSinkConfig.Builder(format).build()
@@ -1033,6 +1127,10 @@ class PcmPipelineTest {
         var outputRate: Int? = null
         var stalledWriteBytes: Int? = null
         var failRelease = false
+        var nowMs = 0L
+        var jumps = 0
+        var sinkError: Exception? = null
+        val released = ArrayDeque<AudioOutput.Listener>()
         var releases = 0
         var providerReleased = false
         var playedUs = Long.MAX_VALUE
@@ -1078,9 +1176,11 @@ class PcmPipelineTest {
                 override fun release() {
                     releases++
                     check(!failRelease) { "track release failed" }
+                    if (wired != null) released.add(callback)
                 }
                 override fun setVolume(volume: Float) = Unit
-                override fun addListener(listener: AudioOutput.Listener) = Unit
+                private lateinit var callback: AudioOutput.Listener
+                override fun addListener(listener: AudioOutput.Listener) { callback = listener }
                 override fun removeListener(listener: AudioOutput.Listener) = Unit
                 override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = Unit
                 override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) = Unit
@@ -1092,9 +1192,15 @@ class PcmPipelineTest {
         }
         private val effects = PcmEffectsAudioProcessor(preset)
         val sink = PcmOutputSink(
-            outputs, effects, AudioOutputProbe(), PcmOutputRoute(ContextWrapper(null), effects) { }, { null },
+            outputs, effects, AudioOutputProbe(), PcmOutputRoute(ContextWrapper(null), effects) { }, { null }, wired,
         ).apply {
-            setClock(object : Clock by Clock.DEFAULT { override fun elapsedRealtime() = 0L })
+            setListener(object : AudioSink.Listener {
+                override fun onPositionDiscontinuity() { jumps++ }
+                override fun onSkipSilenceEnabledChanged(skipSilenceEnabled: Boolean) = Unit
+                override fun onUnderrun(bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) = Unit
+                override fun onAudioSinkError(audioSinkError: Exception) { sinkError = audioSinkError }
+            })
+            setClock(object : Clock by Clock.DEFAULT { override fun elapsedRealtime() = nowMs })
             configure(config)
         }
 

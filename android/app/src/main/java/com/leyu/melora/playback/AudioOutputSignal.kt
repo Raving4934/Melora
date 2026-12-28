@@ -376,7 +376,12 @@ internal class PcmOutputRoute(
 
     fun prefersWiredHifi(rate: Int): Boolean {
         if (!supportsWiredHifi(rate)) return false
-        androidRoute.wired?.let { return it }
+        return androidRoute.wired ?: wiredHifiConnected(rate)
+    }
+
+    // 旧轨卸载后保留的是上一次路由，等待下一轨前需核对耳机是否仍在。
+    fun wiredHifiConnected(rate: Int): Boolean {
+        if (!supportsWiredHifi(rate)) return false
         val devices = context.getSystemService(AudioManager::class.java)?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             ?: return false
         return devices.any { isWiredOutput(it.type) } &&
