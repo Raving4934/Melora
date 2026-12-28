@@ -151,6 +151,10 @@ internal class PcmOutputSink(
         return true
     }
 
+    fun trimSeekPrefix(buffer: ByteBuffer, durationUs: Long) {
+        buffer.trimPcm(checkNotNull(config).format, durationUs, Long.MAX_VALUE, buffer.position())
+    }
+
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean =
         resumeDsd() && write(buffer, presentationTimeUs)
 

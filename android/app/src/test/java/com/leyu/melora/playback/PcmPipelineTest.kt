@@ -8,6 +8,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.Clock
+import androidx.media3.common.util.LongArrayQueue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
@@ -386,6 +387,35 @@ class PcmPipelineTest {
         for (other in listOf(opus.buildUpon().setInitializationData(listOf(ByteArray(11))).build(),
             opus.buildUpon().setEncoderPadding(1).build(), vorbis.buildUpon().setCustomData("other").build())) {
             assertSame(other, other.withPcmEnd(1_006_500))
+        }
+    }
+
+    @Test fun opusMatchesQueuedPacketsAcrossDecoderClocksAndSkippedInput() {
+        val times = LongArrayQueue()
+        for (secondUs in listOf(13_500L, 20_000L)) {
+            for (i in 0..3) times.add(i * 20_000L)
+            assertEquals(0L, times.takeOpusTimeUs(0, 6_500))
+            assertEquals(20_000L, times.takeOpusTimeUs(secondUs, 6_500))
+            assertEquals(28_000L, times.takeOpusTimeUs(28_000, 6_500))
+            assertEquals(60_000L, times.takeOpusTimeUs(secondUs + 40_000, 6_500))
+            assertTrue(times.isEmpty)
+        }
+    }
+
+    @Test fun opusSeekOverlappingTheLastPacketKeepsOnlyTheAudibleSuffix() {
+        val pcm = ByteArray(960 * 2) { (it * 137).toByte() }
+        for (seekUs in listOf(994_000L, 999_000L)) {
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(1_006_500, 6_500)).build()
+                playback.sink.setOutputStreamOffsetUs(0)
+                playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                val packet = data(16 + pcm.size).apply { position(16); put(pcm); position(16) }
+                playback.sink.trimSeekPrefix(packet, seekUs - 993_500)
+                playback.write(packet, seekUs + 6_500)
+                playback.finish()
+                val start = ((seekUs - 993_500) * 48 / 1_000).toInt()
+                assertArrayEquals(pcm.copyOfRange(start * 2, 312 * 2), playback.bytes.toByteArray())
+            }
         }
     }
 
