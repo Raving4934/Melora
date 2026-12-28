@@ -753,3 +753,69 @@ it.each(['same', 'changed', 'unknown', 'lost', 'lost-and-moved', 'new-selection'
     }
   },
 )
+
+it.each([true, false])('队列核对超时后重试读取，只向已写入的本机队列补传（同队列 %s）', async (same) => {
+  vi.useFakeTimers()
+  activateDataIdentity({ generation, resetLegacy: true })
+  const initial = { ...readPlayerSession(), track, queue: [track], duration: 128 }
+  const saved = {
+    preferences: { rememberProgress: true },
+    queue: queueSnapshot(initial),
+    queueKey: 'a'.repeat(32),
+    playback: sharedPlayback(initial),
+  }
+  const next = { ...track, id: 'wy:2' }
+  let state = { ...initial, track: next, queue: [next], position: 30 }
+  const storage = createPlayerSessionPersistence(() => state)
+  const seek = (position: number) => {
+    const before = state
+    state = { ...state, position }
+    storage.sync(state, before)
+    storage.flush()
+  }
+  try {
+    mock.mockResolvedValueOnce(saved).mockRejectedValueOnce(new TypeError('回执丢失'))
+    const ready = vi.fn()
+    stop = startClientState(generation, ready)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ready).toHaveBeenCalledWith(true)
+    storage.sync(state, initial)
+    await vi.advanceTimersByTimeAsync(0)
+    const [first] = patches()
+
+    let finishLookup!: (value: unknown) => void
+    mock
+      .mockRejectedValueOnce(Object.assign(new Error('队列已变更'), { status: 409, code: 'queue_changed' }))
+      .mockRejectedValueOnce(new DOMException('核对服务端队列超时', 'TimeoutError'))
+      .mockImplementationOnce(() => new Promise((resolve) => (finishLookup = resolve)))
+      .mockResolvedValue(undefined)
+    seek(74)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mock).toHaveBeenCalledTimes(4)
+    expect(readPlayerSession().queueUpload?.key).toBe(first.queueKey)
+
+    // 没有新的 online 事件。到原计划的重试时间，只重试 GET。
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(mock.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual([
+      'GET',
+      'PATCH',
+      'PATCH',
+      'GET',
+      'GET',
+    ])
+    seek(96)
+    finishLookup({ queueKey: same ? first.queueKey : 'b'.repeat(32) })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(patches().slice(1)).toEqual([
+      { ...first, expectedQueueKey: saved.queueKey, playback: { ...sharedPlayback(state), position: 74 } },
+      ...(same ? [{ generation, queueKey: first.queueKey, playback: sharedPlayback(state) }] : []),
+    ])
+    expect(readPlayerSession().position).toBe(96)
+    if (!same) expect(readPlayerSession().queueUpload).toBeUndefined()
+  } finally {
+    storage.dispose()
+    stop?.()
+    vi.useRealTimers()
+  }
+})

@@ -83,7 +83,11 @@ export function PlaylistImportDialog({
   const sourceName = useSourceNames()
   usePlaylistSheetViewport(content)
   const run = useCallback(
-    async <T,>(status: Busy, action: (signal: AbortSignal) => Promise<T>, accept: (response: T) => void) => {
+    async <T,>(
+      status: Busy,
+      action: (signal: AbortSignal) => Promise<T>,
+      accept: (response: T, signal: AbortSignal) => void | Promise<void>,
+    ) => {
       if (request.current) return
       const owner = currentDataSignal()
       if (owner.aborted) return
@@ -97,7 +101,7 @@ export function PlaylistImportDialog({
       try {
         const response = await action(signal)
         signal.throwIfAborted()
-        accept(response)
+        await accept(response, signal)
       } catch (cause) {
         if (!signal.aborted) {
           if (status === 'saving' && cause instanceof APIError && cause.status === 409) setCanSave(false)
@@ -178,8 +182,9 @@ export function PlaylistImportDialog({
     void run(
       'saving',
       (signal) => commitPlaylistImport(preview.token, !!duplicates.length, signal),
-      (playlist) => {
-        cacheUserPlaylist(playlist)
+      async (playlist, signal) => {
+        await cacheUserPlaylist(playlist, signal)
+        signal.throwIfAborted()
         notify(
           update
             ? preview.partial

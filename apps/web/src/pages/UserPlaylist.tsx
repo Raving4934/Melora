@@ -82,10 +82,8 @@ function PlaylistDetail({ id }: { id: string }) {
         }),
         signal,
       })
+      await cacheUserPlaylist(result, signal)
       signal.throwIfAborted()
-      await queryClient.cancelQueries({ queryKey: [path], exact: true })
-      signal.throwIfAborted()
-      cacheUserPlaylist(result)
       notify(method === 'DELETE' ? '已从歌单移除，音乐文件不受影响' : '歌曲顺序已保存', 'success')
     },
     onSuccess: () => setRemoving(null),

@@ -75,6 +75,7 @@ export function startClientState(
   let queueKey = ''
   let confirmedQueue: string | undefined
   let sendingQueue: string | undefined
+  let lookupQueueKey: string | undefined
   let unconfirmedPlayback: PlaybackSnapshot | undefined
   let pending: Omit<Snapshot, 'preferences'> = {}
   let preferenceEdit = readPreferenceEdit()
@@ -100,6 +101,19 @@ export function startClientState(
     }, retryDelay)
     retryDelay = Math.min(60000, retryDelay * 2)
   }
+  function discardRecovery(key: string | undefined, conflict: boolean) {
+    if (key) discardQueueUpload(key)
+    confirmedQueue = undefined
+    if (queueKey !== key) return
+    pending = {}
+    queueKey = ''
+    unconfirmedPlayback = undefined
+    notify(
+      conflict
+        ? '其他设备已更新队列，当前播放仅保留在本机。'
+        : '服务器未接受恢复请求，当前播放仅保留在本机。',
+    )
+  }
   // 串行合并快速修改，防止异步响应乱序。失败后保留未提交的字段，联网或下次修改时重试。
   async function flush() {
     if (signal.aborted) return
@@ -114,22 +128,41 @@ export function startClientState(
         const seed = migration
         const patch = seed ?? pending
         const recovery = patch.expectedQueueKey !== undefined
+        const checkingQueue = lookupQueueKey !== undefined && lookupQueueKey === patch.queueKey
         const edit = seed || recovery ? undefined : preferenceEdit
         if (!seed) pending = {}
         sendingQueue = patch.queue ? patch.queueKey : undefined
         try {
-          const body = JSON.stringify({
-            generation,
-            seed: seed ? true : undefined,
-            ...patch,
-            preferences: seed?.preferences ?? edit?.values,
-          })
-          await api('/client-state', {
-            method: 'PATCH',
-            signal,
-            body,
-            keepalive: !seed && body.length < 16000,
-          })
+          if (checkingQueue) {
+            const latest = await api<Snapshot>('/client-state', { signal, timeoutMs: 4000 })
+            if (signal.aborted) return
+            lookupQueueKey = undefined
+            if (latest?.queueKey !== patch.queueKey) {
+              discardRecovery(patch.queueKey, true)
+              continue
+            }
+            // 首次写入已落库，只补交其后实际改变的断点。
+            if (
+              queueKey === patch.queueKey &&
+              !pending.playback &&
+              unconfirmedPlayback &&
+              unconfirmedPlayback !== patch.playback
+            )
+              pending = { queueKey, playback: patch.playback }
+          } else {
+            const body = JSON.stringify({
+              generation,
+              seed: seed ? true : undefined,
+              ...patch,
+              preferences: seed?.preferences ?? edit?.values,
+            })
+            await api('/client-state', {
+              method: 'PATCH',
+              signal,
+              body,
+              keepalive: !seed && body.length < 16000,
+            })
+          }
           if (signal.aborted) return
           if (sendingQueue) {
             confirmedQueue = sendingQueue
@@ -145,44 +178,19 @@ export function startClientState(
           if (signal.aborted) return
           const failed = error as { code?: string; status?: number } | undefined
           const conflict = failed?.code === 'queue_changed'
-          if (recovery && conflict && patch.queueKey && queueKey === patch.queueKey) {
-            // 首次写入可能已提交，只是回包丢失。核对新键，只有其后确实移动过的进度需要补交。
-            const latest = await api<Snapshot>('/client-state', { signal, timeoutMs: 4000 }).catch(
-              () => undefined,
-            )
-            if (signal.aborted) return
-            if (latest?.queueKey === patch.queueKey) {
-              confirmedQueue = patch.queueKey
-              if (
-                queueKey === patch.queueKey &&
-                !pending.playback &&
-                unconfirmedPlayback &&
-                unconfirmedPlayback !== patch.playback
-              )
-                pending = { queueKey, playback: patch.playback }
-              unconfirmedPlayback = undefined
-              warned = false
-              retryDelay = 4000
-              continue
-            }
+          if (recovery && !checkingQueue && conflict && patch.queueKey && queueKey === patch.queueKey) {
+            // 首次写入可能已提交但回包丢失。核对失败时沿用退避，只重试读取。
+            lookupQueueKey = patch.queueKey
+            pending = { ...patch, ...pending }
+            continue
           }
           if (
             recovery &&
+            !checkingQueue &&
             (conflict || failed?.status === 400 || failed?.status === 413 || failed?.status === 422)
           ) {
             // 不向其他设备的新队列写断点，旧服务拒绝条件写入时也不能改为无条件覆盖。
-            if (patch.queueKey) discardQueueUpload(patch.queueKey)
-            confirmedQueue = undefined
-            if (queueKey === patch.queueKey) {
-              pending = {}
-              queueKey = ''
-              unconfirmedPlayback = undefined
-              notify(
-                conflict
-                  ? '其他设备已更新队列，当前播放仅保留在本机。'
-                  : '服务器未接受恢复请求，当前播放仅保留在本机。',
-              )
-            }
+            discardRecovery(patch.queueKey, conflict)
             continue
           }
           if (!seed && !pending.queue) {
@@ -307,6 +315,7 @@ export function startClientState(
       let upload: QueueUpload | undefined
       if (queue) {
         queueKey = newKey()
+        lookupQueueKey = undefined
         unconfirmedPlayback = undefined
         // 在途旧提交也可能已生效。只记最后确认及正在提交的两个候选，冷启动仍由服务端原子校验。
         const bases = [confirmedQueue, sendingQueue].filter((id): id is string => id !== undefined)

@@ -132,11 +132,11 @@ describe('新建歌单抽屉', () => {
 })
 
 describe('自建歌单缓存与表单稳定性', () => {
-  it('编辑已有歌单保持卡片原顺序，不先跳到第一位再回弹', () => {
+  it('编辑已有歌单保持卡片原顺序，不先跳到第一位再回弹', async () => {
     const first = playlist('local:first')
     const second = playlist('local:second')
     queryClient.setQueryData([userPlaylistsPath], [first, second])
-    cacheUserPlaylist({ ...second, title: '新标题' })
+    await cacheUserPlaylist({ ...second, title: '新标题' })
     expect(queryClient.getQueryData<UserPlaylist[]>([userPlaylistsPath])?.map((item) => item.id)).toEqual([
       first.id,
       second.id,
@@ -144,31 +144,47 @@ describe('自建歌单缓存与表单稳定性', () => {
     expect(queryClient.getQueryData<UserPlaylist[]>([userPlaylistsPath])?.[1]?.title).toBe('新标题')
     expect(second.title).toBe('local:second')
   })
-  it('跨入口添加后才收到同一毫秒内的旧排序回执，保留详情和摘要的新版本', () => {
+  it('跨入口添加后才收到同一毫秒内的旧排序回执，保留详情和摘要的新版本', async () => {
     const order = { ...playlist('local:version'), trackCount: 2, updatedAt: '2026-09-07T00:00:00.123456701Z' }
     const added = { ...order, trackCount: 3, updatedAt: '2026-09-07T00:00:00.123456702Z' }
-    cacheUserPlaylist(added)
-    cacheUserPlaylist(order)
+    await cacheUserPlaylist(added)
+    await cacheUserPlaylist(order)
     const key = [userPlaylistPath(added.id)]
     expect(queryClient.getQueryData(key)).toEqual(added)
     expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([added])
     queryClient.removeQueries({ queryKey: key, exact: true })
-    cacheUserPlaylist(order)
+    await cacheUserPlaylist(order)
     expect(queryClient.getQueryData(key)).toBeUndefined()
     expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([added])
   })
-  it('新歌单插入顶部，摘要不复制全部歌曲而详情保留空集合', () => {
+  it('详情读取先发后回时保留已经收到的歌单更新', async () => {
+    const older = { ...playlist('local:version'), trackCount: 2, updatedAt: '2026-09-07T00:00:00.123456701Z' }
+    const newer = { ...older, trackCount: 3, updatedAt: '2026-09-07T00:00:00.123456702Z' }
+    const key = [userPlaylistPath(older.id)]
+    let finishRead!: (data: UserPlaylist) => void
+    const read = queryClient.fetchQuery({
+      queryKey: key,
+      queryFn: () => new Promise<UserPlaylist>((resolve) => (finishRead = resolve)),
+    })
+    const settled = read.catch(() => undefined)
+    await cacheUserPlaylist(newer)
+    expect(queryClient.getQueryData(key)).toEqual(newer)
+    finishRead(older)
+    await settled
+    expect(queryClient.getQueryData(key)).toEqual(newer)
+  })
+  it('新歌单插入顶部，摘要不复制全部歌曲而详情保留空集合', async () => {
     const existing = playlist('local:old')
     const created = { ...playlist('local:new'), tracks: [] }
     queryClient.setQueryData([userPlaylistsPath], [existing])
-    cacheUserPlaylist(created)
+    await cacheUserPlaylist(created)
     expect(queryClient.getQueryData<UserPlaylist[]>([userPlaylistsPath])?.[0]).not.toHaveProperty('tracks')
     expect(queryClient.getQueryData([userPlaylistPath(created.id)])).toEqual(created)
     expect(queryClient.getQueryData<UserPlaylist[]>([userPlaylistsPath])).toHaveLength(2)
   })
-  it('未访问过歌单页时仍能更新摘要，ID按路径段编码', () => {
+  it('未访问过歌单页时仍能更新摘要，ID按路径段编码', async () => {
     const created = playlist('local:example')
-    cacheUserPlaylist(created)
+    await cacheUserPlaylist(created)
     expect(queryClient.getQueryData([userPlaylistsPath])).toEqual([created])
     expect(userPlaylistPath('local:a/b')).toBe('/library/playlists/local%3Aa%2Fb')
   })
@@ -366,6 +382,50 @@ describe('切换数据库时的自建歌单操作', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '管理歌曲' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '管理歌曲' }))
     expect(screen.getByRole('button', { name: '上移 第二首' })).toBeDisabled()
+  })
+
+  it('排序取消在途的详情请求后补读，显示另一台设备更新的歌单', async () => {
+    const original = { ...existing, updatedAt: '2026-09-07T00:00:00.123456700Z' }
+    const ordered = {
+      ...original,
+      tracks: [secondTrack, firstTrack],
+      updatedAt: '2026-09-07T00:00:00.123456701Z',
+    }
+    const latest = { ...ordered, title: '其他设备已更新', updatedAt: '2026-09-07T00:00:00.123456702Z' }
+    let finishWrite!: (value: Response) => void
+    let finishRead!: (value: Response) => void
+    let readSignal: AbortSignal | null | undefined
+    let detailReads = 0
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      if (init.method === 'PUT') return new Promise<Response>((resolve) => (finishWrite = resolve))
+      if (!String(url).endsWith(detailPath)) return json([])
+      detailReads += 1
+      if (detailReads === 1) return json(original)
+      if (detailReads === 2) {
+        readSignal = init.signal
+        return new Promise<Response>((resolve) => (finishRead = resolve))
+      }
+      return json(latest)
+    })
+    render(
+      page(
+        a,
+        <Routes>
+          <Route path="/library/playlists/:id" element={<UserPlaylistPage />} />
+        </Routes>,
+      ),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '管理歌曲' }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新自建歌单' }))
+    await waitFor(() => expect(detailReads).toBe(2))
+    fireEvent.click(screen.getByRole('button', { name: '下移 第一首' }))
+    await waitFor(() => expect(finishWrite).toBeTypeOf('function'))
+
+    await act(async () => finishWrite(json(ordered)))
+    expect(readSignal?.aborted).toBe(true)
+    await act(async () => finishRead(json(latest)))
+    expect(await screen.findByRole('heading', { name: latest.title })).toBeInTheDocument()
+    expect(detailReads).toBe(3)
   })
 
   it.each([

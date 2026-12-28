@@ -29,34 +29,42 @@ export function usePlaylistNavigation() {
   }
 }
 
-export function cacheUserPlaylist(playlist: UserPlaylist) {
+export async function cacheUserPlaylist(playlist: UserPlaylist, signal = currentDataSignal()) {
+  signal.throwIfAborted()
   const key = [userPlaylistPath(playlist.id)]
+  const detailQuery = { queryKey: key, exact: true }
+  const query = queryClient.getQueryState(key)
+  const interruptedRead = query && query.fetchStatus !== 'idle'
+  if (interruptedRead) {
+    await queryClient.cancelQueries(detailQuery)
+    signal.throwIfAborted()
+  }
   const detail = queryClient.getQueryData<UserPlaylist>(key)
   const listed = queryClient
     .getQueryData<UserPlaylist[]>([userPlaylistsPath])
     ?.find((p) => p.id === playlist.id)
   // 服务端统一返回 UTC 纳秒时间。排序和添加的回执可能乱序，不能用毫秒精度比较。
-  if (detail && detail.updatedAt > playlist.updatedAt) return
-  if (listed && listed.updatedAt > playlist.updatedAt) {
-    void queryClient.invalidateQueries({ queryKey: key, exact: true })
-    return
+  const newerSummary = listed && listed.updatedAt > playlist.updatedAt
+  if (!newerSummary && (!detail || detail.updatedAt <= playlist.updatedAt)) {
+    queryClient.setQueryData(key, playlist)
+    const {
+      tracks: _tracks,
+      lastSyncedIDs: _synced,
+      excludedImportedIDs: _excluded,
+      locallyAddedIDs: _added,
+      ...summary
+    } = playlist
+    queryClient.setQueryData<UserPlaylist[]>([userPlaylistsPath], (current) => {
+      if (!current) return [summary]
+      return current.some((item) => item.id === playlist.id)
+        ? current.map((item) => (item.id === playlist.id ? summary : item))
+        : [summary, ...current]
+    })
+    void queryClient.invalidateQueries({ queryKey: [userPlaylistsPath], exact: true })
+    void invalidate('/library/summary')
   }
-  queryClient.setQueryData(key, playlist)
-  const {
-    tracks: _tracks,
-    lastSyncedIDs: _synced,
-    excludedImportedIDs: _excluded,
-    locallyAddedIDs: _added,
-    ...summary
-  } = playlist
-  queryClient.setQueryData<UserPlaylist[]>([userPlaylistsPath], (current) => {
-    if (!current) return [summary]
-    return current.some((item) => item.id === playlist.id)
-      ? current.map((item) => (item.id === playlist.id ? summary : item))
-      : [summary, ...current]
-  })
-  void queryClient.invalidateQueries({ queryKey: [userPlaylistsPath], exact: true })
-  void invalidate('/library/summary')
+  // 取消的读取也可能带回另一台设备的后续改动，发布回执后补读活动详情。
+  if (interruptedRead || newerSummary) void queryClient.invalidateQueries(detailQuery)
 }
 
 export function usePlaylistSheetViewport(content: RefObject<HTMLElement | null>) {
@@ -168,8 +176,8 @@ export function PlaylistEditor({
         { title: title.trim(), description: description.trim() },
         signal,
       )
+      await cacheUserPlaylist(result, signal)
       signal.throwIfAborted()
-      cacheUserPlaylist(result)
       notify(playlist ? '歌单已更新' : '新歌单已创建', 'success')
       onSaved(result)
     } catch (cause) {
@@ -260,7 +268,8 @@ function AddToPlaylist({ tracks }: { tracks: Track[] }) {
         ))
       if (!active()) return
       if (!playlist) {
-        cacheUserPlaylist(target)
+        await cacheUserPlaylist(target, signal)
+        if (!active()) return
         // 歌单创建已提交。添加失败时保留歌单，从列表继续重试。
         setCreating(false)
         setPending(target.id)
@@ -273,7 +282,7 @@ function AddToPlaylist({ tracks }: { tracks: Track[] }) {
           timeoutMs: batch ? playlistWriteTimeout : undefined,
         })
         if (!active()) return
-        cacheUserPlaylist(result)
+        await cacheUserPlaylist(result, signal)
       } catch (cause) {
         if (active()) {
           const message = errorMessage(cause)
@@ -281,6 +290,7 @@ function AddToPlaylist({ tracks }: { tracks: Track[] }) {
         }
         return
       }
+      if (!active()) return
       notify(
         playlist
           ? `已加入「${target.title}」${batch ? ` · ${tracks.length} 项` : ''}`
