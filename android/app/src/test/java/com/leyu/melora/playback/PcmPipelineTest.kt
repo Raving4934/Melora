@@ -991,6 +991,36 @@ class PcmPipelineTest {
         AudioEffects.preset(AudioEffects.OFF), WiredTrackRelease({ true }, { true }) { task, _ -> tasks.add(task) },
     )
 
+    @Test fun wiredSeekDefersFlushWithoutStartingOldAudioOrConsumingNewFrames() {
+        wiredSink(ArrayDeque()).use { playback ->
+            val sink = playback.sink
+            sink.play()
+            playback.write(data(400), 0)
+            sink.pause()
+            sink.flush()
+            sink.play()
+            val next = data(400)
+            playback.nowMs = 89
+            assertFalse(sink.handleBuffer(next, 500_000, 1))
+            assertEquals(0, next.position())
+            assertEquals(1, playback.plays)
+            assertEquals(0, playback.flushes)
+            playback.nowMs++
+            playback.write(next, 500_000)
+            assertEquals(1, playback.flushes)
+            assertEquals(2, playback.plays)
+            assertEquals(0, playback.releases)
+            sink.pause()
+            sink.flush()
+            sink.flush()
+            playback.nowMs += 90
+            playback.write(data(400), 0)
+            assertEquals(2, playback.flushes)
+            assertEquals(2, playback.plays)
+            assertEquals(0, playback.releases)
+        }
+    }
+
     @Test fun wiredHandoffKeepsFirstPacketUntilTheOldOutputCloses() {
         val pending = ArrayDeque<Runnable>()
         wiredSink(pending).use { playback ->
@@ -1127,6 +1157,8 @@ class PcmPipelineTest {
         var outputRate: Int? = null
         var stalledWriteBytes: Int? = null
         var failRelease = false
+        var plays = 0
+        var flushes = 0
         var nowMs = 0L
         var jumps = 0
         var sinkError: Exception? = null
@@ -1169,10 +1201,10 @@ class PcmPipelineTest {
                 override fun getPlaybackParameters() = PlaybackParameters.DEFAULT
                 override fun isOffloadedPlayback() = false
                 override fun isStalled() = stalledWriteBytes != null
-                override fun play() = Unit
+                override fun play() { plays++ }
                 override fun pause() = Unit
                 override fun stop() = Unit
-                override fun flush() = Unit
+                override fun flush() { flushes++ }
                 override fun release() {
                     releases++
                     check(!failRelease) { "track release failed" }

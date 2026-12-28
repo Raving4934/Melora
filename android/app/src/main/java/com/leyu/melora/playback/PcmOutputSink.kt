@@ -84,6 +84,7 @@ internal class WiredTrackRelease(
     private val target: (Int) -> Boolean,
     private val post: (Runnable, Long) -> Boolean,
 ) {
+    val pauseDelayMs get() = if (selected()) 90L else 0L
     private var waiting: AudioOutput? = null
     private var deferred: AudioOutput? = null
     private var readyAtMs = 0L
@@ -97,7 +98,8 @@ internal class WiredTrackRelease(
     }
 
     fun release(output: AudioOutput, paused: Boolean, onError: (RuntimeException) -> Unit) {
-        if (!selected()) return output.release()
+        val delay = pauseDelayMs
+        if (delay == 0L) return output.release()
         waiting = output
         if (!paused) return releaseNow(output)
 
@@ -111,7 +113,7 @@ internal class WiredTrackRelease(
                 onError(failure)
             }
         }
-        if (!post(task, 90L)) releaseNow(output)
+        if (!post(task, delay)) releaseNow(output)
     }
 
     private fun releaseNow(output: AudioOutput) {
@@ -345,6 +347,7 @@ internal class PcmOutputSink(
 
     private fun readyForOutput(format: Format, carrier: DsdCarrier?, reopen: Boolean, generation: Long): Boolean {
         val previous = stream
+        if (previous?.finishFlush() == false) return false
         if (previous != null && (reopen || previous.stopped || !previous.matches(format, carrier))) {
             previous.stop()
             if (previous.pending) return false
@@ -443,7 +446,7 @@ internal class PcmOutputSink(
     override fun play() {
         retireInvalidUsb()
         playing = true
-        stream?.output?.play()
+        stream?.play()
     }
 
     override fun pause() {
@@ -458,7 +461,7 @@ internal class PcmOutputSink(
     }
 
     override fun playToEndOfStream() {
-        if (resumeDsd() && drain(true)) stream?.stop()
+        if (resumeDsd() && drain(true) && stream?.finishFlush() != false) stream?.stop()
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean) =
@@ -642,6 +645,11 @@ internal class PcmOutputSink(
             coverPulse?.let(CoverPulse::detach)
         }
 
+        private var flushAtMs = 0L
+        fun play() {
+            if (flushAtMs == 0L) output.play()
+        }
+
         fun pause() {
             coverPulse?.pause()
             output.pause()
@@ -659,8 +667,20 @@ internal class PcmOutputSink(
         // 跳转丢弃旧 PCM 和倍速时间锚点。下一帧仍由 prepare 校验格式和路由。
         fun flush() {
             coverPulse?.discard()
-            output.flush()
             timeline.clear()
+            // 海信直出在暂停未生效时清空会卡住播放头，等下一包再清空，期间不可播放旧数据。
+            val delay = wiredRelease?.pauseDelayMs ?: 0L
+            flushAtMs = if (delay == 0L) 0L else clock.elapsedRealtime() + delay
+            if (flushAtMs == 0L) output.flush()
+        }
+
+        fun finishFlush(): Boolean {
+            if (flushAtMs == 0L) return true
+            if (clock.elapsedRealtime() < flushAtMs) return false
+            output.flush()
+            flushAtMs = 0L
+            if (playing) output.play()
+            return true
         }
 
         fun stop() {
