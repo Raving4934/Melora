@@ -26,7 +26,7 @@ internal fun readLibraryFixture(file: File): JSONObject =
 internal fun bindLibraryDatabase(file: File?): AutoCloseable =
     synchronized(BackupStateLock.monitor) {
         val library = UserLibrary
-        val fields = listOf("file", "prior", "recoveryId", "historyClearedAt", "recordedRecents", "recordedContainers")
+        val fields = listOf("file", "repairPending", "prior", "recoveryId", "historyClearedAt", "recordedRecents", "recordedContainers")
             .associateWith { name -> library.javaClass.getDeclaredField(name).apply { isAccessible = true } }
         val savedFields = fields.values.associateWith { it.get(library) }
         val savedFlows = library.javaClass.declaredFields
@@ -45,6 +45,7 @@ internal fun bindLibraryDatabase(file: File?): AutoCloseable =
         }
         try {
             fields.getValue("file").set(library, file)
+            fields.getValue("repairPending").setBoolean(library, false)
             fields.getValue("prior").set(library, null)
             fields.getValue("recoveryId").set(library, null)
             if (file != null) library.replaceFromBackup("{}")

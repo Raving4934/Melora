@@ -125,6 +125,8 @@ internal object BackupRestoreTransaction {
     ) = BackupStateLock.withPlaybackDeferred {
         recover(context)
         require(stores.isNotEmpty())
+        // 新事务必须在建库成功后取快照。只有来自旧 APK 的日志才可能只保存 JSON。
+        if (Store.LIBRARY in stores) UserLibrary.prepareRestore(context.filesDir)
         val journal = directory(context)
         check(journal.mkdirs()) { "无法创建恢复暂存目录" }
         val preferences = JSONObject()
@@ -132,7 +134,7 @@ internal object BackupRestoreTransaction {
             preferences.put(name, encodePreferences(context.getSharedPreferences(name, Context.MODE_PRIVATE)))
         }
         writeTextAtomically(File(journal, "preferences.json"), preferences.toString(), requireAtomicMove = true)
-        if (Store.LIBRARY in stores) LibraryDatabase.journalFiles(context.filesDir).forEach { name ->
+        if (Store.LIBRARY in stores) LibraryDatabase.files.forEach { name ->
             val source = File(context.filesDir, name)
             if (source.isFile) copyFile(source, File(journal, name), checkCancelled)
         }
@@ -213,7 +215,7 @@ internal object BackupRestoreTransaction {
         val preferences = decodePreferences(journal, stores, legacy)
         if (Store.LIBRARY in stores) {
             LibraryDatabase.verifyRollback(journal)
-            for (name in LibraryDatabase.journalFiles(journal)) {
+            for (name in LibraryDatabase.rollbackFiles(journal)) {
                 val saved = File(journal, name)
                 val target = File(context.filesDir, name)
                 if (saved.isFile) copyFile(saved, target) else check(!target.exists() || target.delete()) { "无法回滚用户库" }

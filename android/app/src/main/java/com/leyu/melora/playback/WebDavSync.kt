@@ -153,7 +153,7 @@ internal object WebDavSync {
         val client = WebDavClient(config, childFolder = WebDavDataFolder.Records.path)
         client.ensureFolder()
         // 手动同步包含已提交但尚未落盘的页面操作。
-        UserLibrary.enqueueWrite { }.await()
+        UserLibrary.enqueueWrite { BackupStateLock.write { UserLibrary.ensureStorageReady() } }.await()
         val recoveryId = UserLibrary.recoveryId
         val ledger = WebDavSyncLedger(File(context.noBackupFilesDir, "records-${config.scopeKey}"), recoveryId)
         val conflicts = ledger.sync(WebDavConfigStore.deviceId(context), client,

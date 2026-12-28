@@ -1,9 +1,12 @@
 package com.leyu.melora.playback
 
+import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.io.File
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -476,6 +479,84 @@ class UserLibraryRecoveryTest {
         }
     }
 
+    @Test fun firstEditRetriesMigrationBeforeRemovingLegacyFavorites() {
+        for (blocked in listOf("user-library.db", "user-library.rollback.gz")) {
+            withLegacyLibrary(library("old").toString(), null) { file ->
+                blockStaging(File(file.parentFile, blocked)) {
+                    UserLibrary.reloadAfterRestore()
+                    assertLibraryContains("old")
+                    assertTrue(runCatching { UserLibrary.setFavorites(UserLibrary.favorites.value, false) }.isFailure)
+                    assertLibraryContains("old")
+                }
+                assertEquals(1, UserLibrary.setFavorites(UserLibrary.favorites.value, false))
+                assertRollbackCheckpoint(file)
+                repeat(2) {
+                    UserLibrary.reloadAfterRestore()
+                    assertTrue(UserLibrary.favorites.value.isEmpty())
+                    assertEquals("old", UserLibrary.playlists.value.single().songs.single().songmid)
+                }
+            }
+        }
+    }
+
+    @Test fun failedImportAfterBlockedMigrationCanOnlyRollBackToTheOriginalLibrary() {
+        withLegacyLibrary(library("old").toString(), null) { file ->
+            val dir = requireNotNull(file.parentFile)
+            val context = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+                override fun getFilesDir() = dir
+            }
+            val stores = setOf(BackupRestoreTransaction.Store.LIBRARY)
+            blockStaging(libraryBackup(file)) {
+                UserLibrary.reloadAfterRestore()
+                assertLibraryContains("old")
+                assertTrue(runCatching { BackupRestoreTransaction.prepare(context, stores) }.isFailure)
+                assertFalse(BackupRestoreTransaction.hasJournal(context))
+            }
+            val failure = runCatching {
+                BackupRestoreTransaction.run(context, {}, stores) {
+                    UserLibrary.restoreBackupSections(library("incoming").toString(), setOf("favorites", "playlists"))
+                    assertLibraryContains("incoming")
+                    throw IOException("abort after import")
+                }
+            }.exceptionOrNull()
+            assertEquals("abort after import", failure?.message)
+            assertFalse(BackupRestoreTransaction.hasJournal(context))
+            assertLibraryContains("old")
+            repeat(2) {
+                UserLibrary.reloadAfterRestore()
+                assertLibraryContains("old")
+            }
+        }
+    }
+
+    @Test fun aBlockedQuarantineCannotMakeTheDamagedSlotACopySource() = withLibraryDatabase { file ->
+        seedRecoveryPoint()
+        val damaged = physicalLibraryFile(file)
+        val healthy = physicalLibraryFile(libraryBackup(file))
+        val before = healthy.readBytes()
+        SQLiteDatabase.openDatabase(damaged.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE items SET data=zeroblob(10) WHERE section='favorites'")
+        }
+        val directory = requireNotNull(file.parentFile)
+        assertTrue(directory.setWritable(false, false))
+        try {
+            UserLibrary.reloadAfterRestore()
+            assertLibraryContains("recover")
+            assertTrue(damaged.isFile)
+            assertTrue(runCatching { UserLibrary.addSearchKeyword("blocked") }.isFailure)
+            assertArrayEquals(before, healthy.readBytes())
+        } finally {
+            check(directory.setWritable(true, true))
+        }
+        UserLibrary.addSearchKeyword("after repair")
+        for (slot in listOf(file, libraryBackup(file))) assertEquals("recover", favoriteIn(slot))
+        repeat(2) {
+            UserLibrary.reloadAfterRestore()
+            assertLibraryContains("recover")
+            assertEquals(listOf("after repair", "existing search"), UserLibrary.searchHistory.value)
+        }
+    }
+
     @Test fun transactionFailureRollsBackTheLibraryAndBackupOnEveryRetry() = withLibraryDatabase { file ->
         UserLibrary.replaceFromBackup(library("older").toString())
         UserLibrary.replaceFromBackup(library("healthy").toString())
@@ -724,9 +805,10 @@ class UserLibraryRecoveryTest {
         test(file)
     }
 
-    private fun blockRepair(file: File, test: () -> Unit) {
-        val database = physicalLibraryFile(file)
-        val temporary = File(database.parentFile, "${database.name}.tmp")
+    private fun blockRepair(file: File, test: () -> Unit) = blockStaging(physicalLibraryFile(file), test)
+
+    private fun blockStaging(target: File, test: () -> Unit) {
+        val temporary = File(target.path + ".tmp")
         assertTrue(temporary.mkdir())
         // The path must remain blocked if cleanup tries to remove a stale staging file first.
         File(temporary, "blocker").writeText("blocked migration or repair")

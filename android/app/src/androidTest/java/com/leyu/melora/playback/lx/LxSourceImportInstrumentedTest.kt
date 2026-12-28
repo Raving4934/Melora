@@ -345,7 +345,7 @@ class LxSourceImportInstrumentedTest {
 
             val restoredCode = "const restoredBackup = true;"
             val restoredOrigin = "https://backup.example.test/restore-race.js"
-            BackupRestoreTransaction.run(fixtureContext, {}) {
+            BackupRestoreTransaction.run(fixtureContext, {}, setOf(BackupRestoreTransaction.Store.SOURCES)) {
                 store.restoreBackup(
                     listOf(BackupScript(original.id, restoredCode, enabled = false, originUrl = restoredOrigin)),
                 ) {}

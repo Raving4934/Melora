@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 internal enum class RecentCategory {
@@ -99,6 +100,7 @@ object UserLibrary {
     internal const val MAX_RECENTS = 100
     internal const val MAX_RECENT_CONTAINERS = 30
     private lateinit var file: File
+    private var repairPending = false
     // 与另一个槽对应的已提交列表，未改变的对象和当前版本共享。重新开库时失效。
     private var prior: Snapshot? = null
     // 只随本机库落盘。离线编辑及重启后，各同步目录仍须独立核对这次回退。
@@ -200,12 +202,28 @@ object UserLibrary {
         return buildRoot(fields = fields)
     }
 
-    fun replaceFromBackup(json: String) = BackupStateLock.write { commit(null, decode(JSONObject(json))) }
+    // 先重新核实磁盘上的健康版本，再基于它计算本次变更，避免拿旧的内存快照覆盖重试合并结果。
+    internal fun ensureStorageReady() {
+        check(Thread.holdsLock(lock))
+        if (repairPending) load(file, requireWritable = true)
+    }
 
-    internal fun replaceFromSync(root: JSONObject) = BackupStateLock.write { commit(Snapshot(), decode(root), sync = false) }
+    internal fun prepareRestore(directory: File) {
+        ensureStorageReady()
+        check(::file.isInitialized && file.parentFile == directory && file.isFile) { "用户库尚未就绪，无法恢复备份" }
+    }
+
+    private inline fun <T> write(block: () -> T): T = BackupStateLock.write {
+        ensureStorageReady()
+        block()
+    }
+
+    fun replaceFromBackup(json: String) = write { commit(null, decode(JSONObject(json))) }
+
+    internal fun replaceFromSync(root: JSONObject) = write { commit(Snapshot(), decode(root), sync = false) }
 
     /** 返回这次恢复是否写入了可参与记录同步的最近播放。 */
-    internal fun restoreBackupSections(json: String, fields: Set<String>): Boolean = BackupStateLock.write {
+    internal fun restoreBackupSections(json: String, fields: Set<String>): Boolean = write {
         val incoming = JSONObject(json)
         // 只覆盖备份中确实存在的类别；缺失的类别保留本机现状，不能静默清空。
         val present = fields.filterTo(hashSetOf(), incoming::has)
@@ -233,8 +251,10 @@ object UserLibrary {
         if (::file.isInitialized) load(file)
     }
 
-    private fun load(target: File) {
-        val (current, snapshot, recovery) = LibraryDatabase.load(target)
+    private fun load(target: File, requireWritable: Boolean = false) {
+        val (current, snapshot, recovery, pending) = LibraryDatabase.load(target)
+        if (requireWritable && pending != null) throw IOException("用户库暂时无法写入，请检查存储空间后重试", pending)
+        repairPending = pending != null
         file = current
         prior = null
         recoveryId = recovery
@@ -332,7 +352,7 @@ object UserLibrary {
         shouldPersist: (T) -> Boolean = { true },
         sync: Boolean = true,
         change: Snapshot.() -> T,
-    ): T = BackupStateLock.write {
+    ): T = write {
         val snapshot = Snapshot()
         val result = snapshot.change()
         if (shouldPersist(result)) commit(Snapshot(), snapshot, sync)
@@ -349,7 +369,7 @@ object UserLibrary {
     fun isFavorite(uid: String): Boolean = uid in favoriteUids.value
 
     fun toggleFavorite(song: OnlineSong) {
-        BackupStateLock.write { setFavorites(listOf(song), favorite = !isFavorite(song.audioUid)) }
+        write { setFavorites(listOf(song), favorite = !isFavorite(song.audioUid)) }
     }
 
     /** 批量设置而非逐首反转，一次持久化；重复取消不会意外重新收藏。 */
@@ -548,7 +568,7 @@ object UserLibrary {
         name: String,
         result: PlaylistImportResult,
         allowCopy: Boolean = false,
-    ): UserPlaylist = BackupStateLock.write {
+    ): UserPlaylist = write {
         val source = requireNotNull(result.importSource) { "缺少可信歌单来源，请重新读取" }
         require(PlaylistImportLink.parse(source.value) == source) { "歌单来源无效" }
         require(result.songs.isNotEmpty()) { "未获取到歌曲" }
@@ -570,7 +590,7 @@ object UserLibrary {
         caller.ensureActive()
         return withContext(NonCancellable) {
             enqueueWrite {
-                BackupStateLock.write {
+                write {
                     caller.ensureActive()
                     createImportedPlaylist(name, result, allowCopy)
                 }

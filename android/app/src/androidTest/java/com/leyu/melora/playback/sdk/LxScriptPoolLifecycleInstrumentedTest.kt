@@ -118,7 +118,7 @@ class LxScriptPoolLifecycleInstrumentedTest {
 
     @Test(timeout = 10_000) fun recoveringTheBackupJournalInvalidatesScriptMetadataAndTheLoadedEngine() = runBlocking {
         val original = store.list().first { it.id == "a.js" }
-        BackupRestoreTransaction.prepare(context)
+        BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.SOURCES))
         try {
             val candidate = store.import("a.js", script("provisional").replace(original.name, "待回滚的脚本"))
             assertEquals(candidate, store.list().first { it.id == "a.js" })

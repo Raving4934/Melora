@@ -26,7 +26,7 @@ internal object LibraryDatabase {
     val files = listOf(NAME, OTHER, "$NAME-journal", "$OTHER-journal")
 
     // 旧 APK 的恢复日志只管理 JSON，不能用它清除回装前已经提交的 SQLite 槽。
-    fun journalFiles(directory: File): List<String> =
+    fun rollbackFiles(directory: File): List<String> =
         if (File(directory, NAME).exists() || File(directory, OTHER).exists()) files else legacyFiles
 
     private fun open(file: File, create: Boolean = false): SQLiteDatabase {
@@ -402,7 +402,8 @@ internal object LibraryDatabase {
         }
     }
 
-    data class Loaded(val file: File, val snapshot: Snapshot, val recovery: String?)
+    // 暂时读到的快照可以展示，但未完成建库、隔离或回装核对时，file 还不能作为增量写入基底。
+    data class Loaded(val file: File, val snapshot: Snapshot, val recovery: String?, val pending: Exception? = null)
 
     // 只在迁移时留一个旧版可读的快照。旧版重新序列化时会去掉标记，平时仅读文件头。
     private const val CHECKPOINT = "{\"_meloraRollback\":1,"
@@ -462,8 +463,9 @@ internal object LibraryDatabase {
             backup.delete()
             temporary.delete()
         } catch (failure: IOException) {
-            // 写入未完成时保留旧版源文件，下次启动重试，不阻塞已加载的用户库。
-            android.util.Log.w("LibraryDatabase", "旧版用户库暂未完成迁移，将在下次启动重试", failure)
+            // 保留旧版源文件，重试成功前不能让新编辑与无基线的旧数据合并。
+            android.util.Log.w("LibraryDatabase", "旧版用户库暂未完成迁移，将在下次写入或启动时重试", failure)
+            return committed.copy(pending = failure)
         }
         return committed
     }
@@ -511,11 +513,12 @@ internal object LibraryDatabase {
                     create(backup, snapshot, recovery)
                 }
             }
-            create(file, snapshot, recovery, maxOf(a ?: 0, b ?: 0) + 1, verify = migrating)
+            // 修复后第一笔增量写会复用另一个槽，必须先读回重建的主库。
+            create(file, snapshot, recovery, maxOf(a ?: 0, b ?: 0) + 1, verify = migrating || fallback != null)
         } catch (failure: Exception) {
             // 满盘时仍能展示健康快照，未成功创建主库前不清除迁移来源。
             if (fallback == null && primary == null) throw failure
-            return Loaded(file, snapshot, recovery)
+            return Loaded(file, snapshot, recovery, pending = failure)
         }
         return reconcile(old, Loaded(file, snapshot, recovery), migrating)
     }
