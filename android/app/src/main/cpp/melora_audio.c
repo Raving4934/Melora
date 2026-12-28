@@ -73,6 +73,7 @@ typedef struct MeloraAudio {
     int64_t origin_pts;
     int64_t output_cursor;
     int64_t seek_target;
+    int64_t ape_packet_end;
     bool drain_sent;
     bool decoder_eof;
     bool eof;
@@ -304,6 +305,9 @@ static int feed_decoder(MeloraAudio *audio)
             return status;
         if (audio->packet->stream_index == audio->stream->index) {
             const int result = avcodec_send_packet(audio->decoder, audio->packet);
+            // APE 的包时间戳和时长均使用从零开始的原始采样帧。
+            if (result >= 0 && audio->codec == CODEC_APE)
+                audio->ape_packet_end = av_sat_add64(audio->packet->pts, audio->packet->duration);
             av_packet_unref(audio->packet);
             return result;
         }
@@ -660,6 +664,21 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_local_NativeAudio_read(
 
 static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
 {
+    // APE 同一压缩包分多次输出。缓冲内直接定位，向前则沿用当前包的预测状态。
+    if (audio->codec == CODEC_APE && !audio->failed && !audio->eof && sample < audio->ape_packet_end) {
+        const int64_t buffered = audio->output_cursor - audio->pcm_size / audio->frame_bytes;
+        if (sample >= buffered) {
+            audio->seek_target = sample;
+            if (sample < audio->output_cursor) {
+                audio->pcm_offset = (int)(sample - buffered) * audio->frame_bytes;
+                return audio->pcm_size - audio->pcm_offset;
+            }
+            const int bytes = fill_pcm(audio);
+            if (bytes > 0 || interrupted(audio))
+                return bytes;
+        }
+    }
+
     const int64_t origin = audio->origin_pts != AV_NOPTS_VALUE ? audio->origin_pts : 0;
     const AVRational output_time_base = {1, audio->output_rate};
     const int64_t start = audio->stream->start_time != AV_NOPTS_VALUE ? audio->stream->start_time : 0;
@@ -697,6 +716,7 @@ static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
     audio->failed = false;
     audio->output_cursor = preroll == 0 ? 0 : AV_NOPTS_VALUE;
     audio->seek_target = sample;
+    audio->ape_packet_end = 0;
     return fill_pcm(audio);
 }
 
