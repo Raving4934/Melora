@@ -23,6 +23,7 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.ogg.OggExtractor
+import androidx.media3.extractor.wav.WavExtractor
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -44,22 +45,31 @@ internal fun meloraExtractorsFactory(): ExtractorsFactory {
         Array(base.size + 1) { index ->
             if (index == 0) return@Array MeloraDsdExtractor()
             when (val extractor = base[index - 1]) {
-                is FlacExtractor, is OggExtractor, is MatroskaExtractor, is Mp4Extractor, is FragmentedMp4Extractor ->
-                    SeekableFlacExtractor(extractor)
+                is WavExtractor, is FlacExtractor, is OggExtractor, is MatroskaExtractor, is Mp4Extractor, is FragmentedMp4Extractor ->
+                    SampleAccurateExtractor(extractor)
                 else -> extractor
             }
         }
     }
 }
 
-// Media3 的 SampleQueue 对 audio/flac 会整帧丢弃定位点之前的数据。
-// 仅标记容器内的 FLAC 音轨，让队列保留覆盖定位点的帧交给解码器裁剪。
+// SampleQueue 对可独立解码的格式会整包跳过定位点。保留覆盖目标的包，交给渲染器按样本裁剪。
 private const val MELORA_FLAC_MIME_TYPE = "audio/x-melora-flac"
+private const val MELORA_PCM_MIME_TYPE = "audio/x-melora-pcm"
 internal val Format.sourceMimeType: String?
-    get() = if (sampleMimeType == MELORA_FLAC_MIME_TYPE) MimeTypes.AUDIO_FLAC else sampleMimeType
+    get() = when (sampleMimeType) {
+        MELORA_FLAC_MIME_TYPE -> MimeTypes.AUDIO_FLAC
+        MELORA_PCM_MIME_TYPE -> MimeTypes.AUDIO_RAW
+        else -> sampleMimeType
+    }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private class SeekableFlacExtractor(source: Extractor) : ForwardingExtractor(source) {
+internal fun Format.outputFormat(): Format = if (sampleMimeType == MELORA_PCM_MIME_TYPE) {
+    buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).build()
+} else this
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class SampleAccurateExtractor(source: Extractor) : ForwardingExtractor(source) {
     override fun init(output: ExtractorOutput) {
         super.init(object : ForwardingExtractorOutput(output) {
             override fun track(id: Int, type: Int): TrackOutput {
@@ -67,9 +77,12 @@ private class SeekableFlacExtractor(source: Extractor) : ForwardingExtractor(sou
                 if (type != C.TRACK_TYPE_AUDIO) return target
                 return object : ForwardingTrackOutput(target) {
                     override fun format(format: Format) {
-                        super.format(if (format.sampleMimeType == MimeTypes.AUDIO_FLAC) {
-                            format.buildUpon().setSampleMimeType(MELORA_FLAC_MIME_TYPE).build()
-                        } else format)
+                        val type = when (format.sampleMimeType) {
+                            MimeTypes.AUDIO_FLAC -> MELORA_FLAC_MIME_TYPE
+                            MimeTypes.AUDIO_RAW -> MELORA_PCM_MIME_TYPE
+                            else -> return super.format(format)
+                        }
+                        super.format(format.buildUpon().setSampleMimeType(type).build())
                     }
                 }
             }

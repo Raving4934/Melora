@@ -444,7 +444,7 @@ object PlaybackController {
         val trackFormat = group.getTrackFormat(index)
         val selected = AudioSpecification.fromFormat(trackFormat)
         // 扩展解码器给 Media3 的是 PCM 或内部 MDSD，文件音质必须来自实际打开的源音轨。
-        return if (trackFormat.sampleMimeType == "audio/raw" ||
+        return if (selected.mimeType == "audio/raw" ||
             trackFormat.sampleMimeType == com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
         ) resolution?.decodedSource ?: selected else selected
     }
@@ -1027,17 +1027,15 @@ object PlaybackController {
         track: UiTrack,
         requestMetadata: MediaItem.RequestMetadata = MediaItem.RequestMetadata.EMPTY,
     ): MediaItem {
-        var cue: CueTrack? = null
-        if (track.source == LocalSong.SOURCE) {
-            cue = CueTrack.fromJson(track.raw)
-            LocalMediaStore.matchTrack(track)?.let { local ->
-                val raw = track.raw
-                if (raw?.optString("localUri") != local.uri || raw.optString("localFolder") != local.folder || cue != local.cue) {
-                    TrackRegistry.register(track.copy(raw = JSONObject(raw?.toString() ?: "{}")
-                        .put("localUri", local.uri).put("localFolder", local.folder).put("cue", local.cue?.toJson())))
-                }
-                cue = local.cue
-            }
+        val raw = track.raw
+        val isLocal = track.source == LocalSong.SOURCE
+        val local = if (isLocal) LocalMediaStore.matchTrack(track) else null
+        val savedCue = if (isLocal) CueTrack.fromJson(raw) else null
+        val cue = if (local == null) savedCue else local.cue
+        if (local != null && (raw?.optString("localUri") != local.uri ||
+                raw.optString("localFolder") != local.folder || savedCue != cue)) {
+            TrackRegistry.register(track.copy(raw = JSONObject(raw?.toString() ?: "{}")
+                .put("localUri", local.uri).put("localFolder", local.folder).put("cue", cue?.toJson())))
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -1058,7 +1056,11 @@ object PlaybackController {
             .setRequestMetadata(requestMetadata)
             .apply {
                 cue?.let { clip ->
+                    val spec = local?.audioSpecification ?: AudioSpecification.fromLocal(
+                        raw?.optString("mimeType"), raw?.optString("localUri").orEmpty(), 0, 0)
+                    // FLAC 和解码后的 PCM 在渲染器内精确裁剪，无需在每个分轨起点重置音轨。
                     val range = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.startMs)
+                        .setStartsAtKeyFrame(spec.isLossless && !spec.isDsd)
                     clip.endMs?.let { range.setEndPositionMs(it) }
                     setClippingConfiguration(range.build())
                 }

@@ -7,6 +7,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.FLAC_STREAM_INFO_HEADER_BYTES
 import com.leyu.melora.playback.playableFlacStreamInfo
@@ -161,12 +162,28 @@ private object NativeAudio {
     external fun dsdToPcmClose(handle: Long)
 }
 
+// 两端均相对原始包起点取最近采样帧。短写重试只能继续向前，不能重新裁掉一段。
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun ByteBuffer.trimPcm(format: Format, startUs: Long, endUs: Long) {
+    if (startUs <= 0 && endUs == Long.MAX_VALUE) return
+    val frameBytes = Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
+    val rate = format.sampleRate
+    val durationUs = limit() / frameBytes * 1_000_000L / rate
+    fun offset(timeUs: Long): Int = when {
+        timeUs <= 0 -> 0
+        timeUs > durationUs -> limit()
+        else -> ((timeUs * rate + 500_000) / 1_000_000).toInt() * frameBytes
+    }
+    val start = offset(startUs)
+    val end = offset(endUs)
+    if (start >= end) limit(0) else limit(end).position(maxOf(position(), start))
+}
+
 /** Media3 为 FLAC 每次提交一个完整帧。压缩包消费后，短写重试沿用同一个 PCM 缓冲。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class NativeFlacDecoder(format: Format) : Closeable {
     val pcmFormat: Format
     private val pcm: ByteBuffer
-    private val frameBytes: Int
     private val maxBlockDurationUs: Long
     private var handle: Long
 
@@ -187,7 +204,7 @@ internal class NativeFlacDecoder(format: Format) : Closeable {
         pcmFormat = format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).setCodecs(null)
             .setInitializationData(emptyList()).setSampleRate(info.sampleRate).setChannelCount(info.channels)
             .setChannelMask(mask).setPcmEncoding(encoding).build()
-        frameBytes = info.channels * width
+        val frameBytes = info.channels * width
         maxBlockDurationUs = info.maxBlockSizeSamples * 1_000_000L / info.sampleRate
         pcm = ByteBuffer.allocateDirect(info.maxBlockSizeSamples * frameBytes).order(ByteOrder.nativeOrder())
         pcm.limit(0)
@@ -195,23 +212,15 @@ internal class NativeFlacDecoder(format: Format) : Closeable {
         if (handle == 0L) throw IOException("FLAC 解码器初始化失败")
     }
 
-    // 两个边界都相对原始帧起点取最近的样本，避免相邻 CUE 分轨重叠或漏掉一个样本。
-    private fun byteOffset(timeUs: Long): Int {
-        if (timeUs <= 0) return 0
-        if (timeUs > maxBlockDurationUs) return pcm.capacity()
-        return ((timeUs * pcmFormat.sampleRate + 500_000) / 1_000_000).toInt() * frameBytes
-    }
-
     fun decode(input: ByteBuffer, trimUs: Long = 0, endUs: Long = Long.MAX_VALUE): ByteBuffer {
         if (!input.hasRemaining()) return pcm
-        val start = byteOffset(trimUs)
-        val end = byteOffset(endUs)
-        if (start >= end) {
+        if (trimUs > maxBlockDurationUs || trimUs >= endUs) {
             pcm.limit(0)
         } else {
             val size = NativeAudio.flacDecode(handle, input, input.position(), input.remaining(), pcm)
             if (size <= 0) throw IOException("FLAC 帧解码失败 ($size)")
-            if (start >= size) pcm.limit(0) else pcm.limit(minOf(size, end)).position(start)
+            pcm.clear().limit(size)
+            pcm.trimPcm(pcmFormat, trimUs, endUs)
         }
         input.position(input.limit())
         return pcm

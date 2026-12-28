@@ -15,6 +15,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -470,14 +472,37 @@ class LocalDecoderInstrumentedTest {
     }
 
     @Test fun flacClipWritesOnlySamplesBetweenCueBoundaries() {
-        val file = fixture("audio/fixture-16.flac")
+        assertClipBoundaries(fixture("audio/fixture-16.flac"))
+    }
+
+    @Test fun wavClipWritesOnlySamplesBetweenCueBoundaries() {
+        val file = File(root, "clip.wav")
+        file.writeBytes(pcmHeader(48_000, 1, 2, 48_000) + ByteArray(96_000))
+        assertClipBoundaries(file)
+    }
+
+    @Test fun pcmClipDoesNotRewindPartialWrites() {
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_24BIT).setChannelCount(2).setSampleRate(44_100).build()
+        val pcm = ByteBuffer.allocateDirect(441 * 6)
+        pcm.trimPcm(format, 1_000, 6_000)
+        assertEquals(44 * 6, pcm.position())
+        assertEquals(265 * 6, pcm.limit())
+        pcm.position(100 * 6)
+        pcm.trimPcm(format, 1_000, 6_000)
+        assertEquals(100 * 6, pcm.position())
+        assertEquals(265 * 6, pcm.limit())
+        pcm.clear()
+        pcm.trimPcm(format, 10_000, Long.MAX_VALUE)
+        assertFalse(pcm.hasRemaining())
+    }
+
+    private fun assertClipBoundaries(file: File) {
         fun bytes(vararg cuts: Long, seek: Long = 0): Long {
-            val clips = cuts.asList().zipWithNext { start, end ->
-                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()
-            }
+            val clips = List(cuts.size - 1) { CueTrack(it + 1, cuts[it], cuts[it + 1]) }
             return play(clips.map { file }, clips.map { null }, startMs = seek, clips = clips)
         }
-        // 两个切点均在同一个 96 ms 的块内。逐段检查，不能由相邻轨的多写和少写抵消。
+        // 短分轨落在单个音频块内。逐段检查，不能由相邻轨的多写和少写抵消。
         assertEquals(400L * 96, bytes(0, 400))
         assertEquals(13L * 96, bytes(400, 413))
         assertEquals(9L * 96, bytes(400, 413, seek = 4))
@@ -518,20 +543,22 @@ class LocalDecoderInstrumentedTest {
         files: List<File>,
         codecs: List<String?>,
         startMs: Long = 0,
-        clips: List<MediaItem.ClippingConfiguration> = emptyList(),
+        clips: List<CueTrack> = emptyList(),
         checkSelected: ((Format) -> Unit)? = null,
     ): Long {
         val items = files.mapIndexed { index, file ->
             val uid = "local_" + root.name + file.name + index
             val raw = JSONObject().put("localUri", Uri.fromFile(file).toString())
-            TrackRegistry.register(UiTrack(uid, file.name, "", "", LocalSong.SOURCE, raw = raw))
-            MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid))
-                .apply { if (clips.isNotEmpty()) setClippingConfiguration(clips[index]) }.build()
+            clips.getOrNull(index)?.let { raw.put("cue", it.toJson()) }
+            val track = UiTrack(uid, file.name, "", "", LocalSong.SOURCE, raw = raw)
+            TrackRegistry.register(track)
+            PlaybackController.buildItem(track)
         }
         val done = CountDownLatch(1)
         var failure: PlaybackException? = null
         var selected: Format? = null
         lateinit var player: ExoPlayer
+        var opened = 0
         var totalBytes = 0L
         try {
             instrumentation.runOnMainSync {
@@ -556,6 +583,11 @@ class LocalDecoderInstrumentedTest {
                 player = ExoPlayer.Builder(context, measuring)
                     .setMediaSourceFactory(DefaultMediaSourceFactory(factory, meloraExtractorsFactory())).build()
                 player.volume = 0f
+                player.addAnalyticsListener(object : AnalyticsListener {
+                    override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+                        opened++
+                    }
+                })
                 player.addListener(object : Player.Listener {
                     override fun onTracksChanged(tracks: Tracks) {
                         for (group in tracks.groups) {
@@ -574,6 +606,7 @@ class LocalDecoderInstrumentedTest {
             }
             assertTrue("播放未结束", done.await(25, TimeUnit.SECONDS))
             failure?.let { throw it }
+            if (clips.size > 1) assertEquals("同源分轨不应重开音轨", 1, opened)
             checkSelected?.invoke(requireNotNull(selected))
             items.forEachIndexed { index, item ->
                 val result = requireNotNull(TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri))

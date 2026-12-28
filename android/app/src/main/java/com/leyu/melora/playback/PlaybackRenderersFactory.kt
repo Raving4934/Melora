@@ -31,7 +31,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import com.leyu.melora.playback.local.NativeFlacDecoder
+import com.leyu.melora.playback.local.outputFormat
 import com.leyu.melora.playback.local.sourceMimeType
+import com.leyu.melora.playback.local.trimPcm
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -68,12 +70,14 @@ internal class PlaybackRenderersFactory(
             eventHandler, eventListener, audioSink,
         ) {
             private var flac: NativeFlacDecoder? = null
-            private var flacStartUs = C.TIME_UNSET
-            private var flacEndUs = C.TIME_UNSET
+            private var clipStartUs = C.TIME_UNSET
+            private var clipEndUs = C.TIME_UNSET
 
             // 在解封装后接收完整 FLAC 帧。本地、缓存和在线共用同一时间线与输出轨。
             override fun supportsFormat(selector: MediaCodecSelector, format: Format): Int {
-                if (format.sourceMimeType != MimeTypes.AUDIO_FLAC) return super.supportsFormat(selector, format)
+                if (format.sourceMimeType != MimeTypes.AUDIO_FLAC) {
+                    return super.supportsFormat(selector, format.outputFormat())
+                }
                 val support = when {
                     format.cryptoType != C.CRYPTO_TYPE_NONE -> C.FORMAT_UNSUPPORTED_DRM
                     format.playableFlacStreamInfo() == null -> C.FORMAT_UNSUPPORTED_SUBTYPE
@@ -83,7 +87,7 @@ internal class PlaybackRenderersFactory(
             }
 
             override fun shouldUseBypass(format: Format) =
-                format.sourceMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format)
+                format.sourceMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format.outputFormat())
 
             override fun onDisabled() {
                 flac?.close()
@@ -104,22 +108,22 @@ internal class PlaybackRenderersFactory(
 
             override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
                 flac?.close()
+                // 首包锁定分轨边界，避免下一轨预读改变正在短写的旧帧。
+                val clip = timeline.mediaItemForPeriod(mediaPeriodId?.periodUid)?.clippingConfiguration
+                clipStartUs = if (clip != null && clip.startPositionUs > 0) {
+                    streamOffsetUs + clip.startPositionUs
+                } else C.TIME_UNSET
+                clipEndUs = if (clip != null && clip.endPositionUs >= 0) {
+                    streamOffsetUs + clip.endPositionUs
+                } else C.TIME_UNSET
                 flac = if (format.sourceMimeType == MimeTypes.AUDIO_FLAC) {
-                    // bypass 读到新流首包时锁定该分轨的时间范围。后续预读不能改变正在短写的旧帧。
-                    val clip = timeline.mediaItemForPeriod(mediaPeriodId?.periodUid)?.clippingConfiguration
-                    flacStartUs = if (clip != null && clip.startPositionUs > 0) {
-                        streamOffsetUs + clip.startPositionUs
-                    } else C.TIME_UNSET
-                    flacEndUs = if (clip != null && clip.endPositionUs >= 0) {
-                        streamOffsetUs + clip.endPositionUs
-                    } else C.TIME_UNSET
                     try {
                         NativeFlacDecoder(format)
                     } catch (error: IOException) {
                         throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)
                     }
                 } else null
-                super.onOutputFormatChanged(flac?.pcmFormat ?: format, mediaFormat)
+                super.onOutputFormatChanged(flac?.pcmFormat ?: format.outputFormat(), mediaFormat)
             }
 
             override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
@@ -133,16 +137,20 @@ internal class PlaybackRenderersFactory(
                 isDecodeOnlyBuffer: Boolean, isLastBuffer: Boolean, format: Format,
             ): Boolean {
                 val decoder = flac
-                // Media3 按帧起点跳过或保留整帧。定位和 CUE 分轨都需要在帧内按样本裁剪。
-                val timeUs = if (decoder == null) bufferPresentationTimeUs
-                    else maxOf(bufferPresentationTimeUs, lastResetPositionUs, flacStartUs)
-                val output = if (decoder == null) buffer else try {
-                    val endUs = if (flacEndUs == C.TIME_UNSET) Long.MAX_VALUE else flacEndUs - bufferPresentationTimeUs
-                    decoder.decode(checkNotNull(buffer), timeUs - bufferPresentationTimeUs, endUs)
+                val pcm = decoder != null || (codec == null && format.sourceMimeType == MimeTypes.AUDIO_RAW)
+                val timeUs = if (pcm) maxOf(bufferPresentationTimeUs, lastResetPositionUs, clipStartUs)
+                    else bufferPresentationTimeUs
+                val trimUs = timeUs - bufferPresentationTimeUs
+                val endUs = if (clipEndUs == C.TIME_UNSET) Long.MAX_VALUE else clipEndUs - bufferPresentationTimeUs
+                val output = if (decoder == null) {
+                    if (pcm) buffer?.trimPcm(format, trimUs, endUs)
+                    buffer
+                } else try {
+                    decoder.decode(checkNotNull(buffer), trimUs, endUs)
                 } catch (error: IOException) {
                     throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODING_FAILED)
                 }
-                val skip = if (decoder == null) isDecodeOnlyBuffer else output?.limit() == 0
+                val skip = if (pcm) output?.limit() == 0 else isDecodeOnlyBuffer
                 return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, output, bufferIndex,
                     bufferFlags, sampleCount, timeUs, skip, isLastBuffer, format)
             }
