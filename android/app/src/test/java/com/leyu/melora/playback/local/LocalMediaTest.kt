@@ -94,6 +94,18 @@ class LocalMediaTest {
     }
 
     @Test
+    fun firstEnrichmentUsesTheRepairedIndex() = withIndexFiles { root, context ->
+        val song = localSong("recovered", sampleRate = 44_100, bitrate = 320_000)
+        val file = File(root, "local_media.json").apply { writeText("{") }
+        assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
+        file.writeText("""{"songs":[${song.toJson()}]}""")
+        val totals = mutableListOf<Int>()
+        runBlocking { LocalMediaScanner.enrich(context) { _, total -> totals.add(total) } }
+        assertEquals(1, totals.first())
+        assertEquals(listOf(song), LocalMediaStore.songs.value)
+    }
+
+    @Test
     fun completeScanArchivesCorruptIndexAndProtectsItsAttachments() = withIndexFiles { root, context ->
         val lyricId = "a".repeat(64)
         val previous = localSong(id = "previous").copy(libraryLyrics = lyricId)
@@ -103,28 +115,43 @@ class LocalMediaTest {
         attachment.writeText("旧歌词")
         assertTrue(attachment.setLastModified(1000))
         assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
-        val baseline = LocalMediaStore.snapshotForScan()
+        val baseline = LocalMediaStore.snapshot(canRebuild = true)
         val scanned = listOf(localSong(id = "rescanned"))
 
         assertThrows(IOException::class.java) { LocalMediaStore.commitScanned(baseline, scanned) }
         assertEquals(damaged, index.readText())
 
+        val blocked = File(root, "local_media.json.tmp")
+        repeat(2) {
+            assertTrue(blocked.mkdir())
+            assertThrows(IOException::class.java) { LocalMediaStore.commitScanned(baseline, scanned, canRebuild = true) }
+            assertEquals(damaged, index.readText())
+            assertTrue(attachment.isFile)
+        }
         assertTrue(LocalMediaStore.commitScanned(baseline, scanned, canRebuild = true))
         val recovery = root.listFiles().orEmpty().single { it.extension == "recovery" }
         assertEquals(damaged, recovery.readText())
         assertEquals(scanned, LocalMediaStore.readIndex(index))
         LocalMediaStore.init(context)
-        assertFalse(LocalMediaStore.commitScanned(LocalMediaStore.snapshotForScan(), scanned))
+        assertFalse(LocalMediaStore.commitScanned(LocalMediaStore.snapshot(), scanned))
         assertTrue(attachment.isFile)
+
+        val changed = damaged.replace("previous", "modified")
+        index.writeText(changed)
+        assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
+        assertTrue(LocalMediaStore.commitScanned(baseline, scanned, canRebuild = true))
+        val archives = root.listFiles().orEmpty().filter { it.extension == "recovery" }
+        assertEquals(setOf(damaged, changed), archives.map { it.readText() }.toSet())
     }
 
     @Test
     fun scanDoesNotReplaceAnIndexThatCouldNotBeOpened() = withIndexFiles { root, context ->
+        val baseline = LocalMediaStore.snapshot()
         val index = File(root, "local_media.json").apply { mkdir() }
         assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
-        assertThrows(IOException::class.java) { LocalMediaStore.snapshotForScan() }
+        assertThrows(IOException::class.java) { LocalMediaStore.snapshot(canRebuild = true) }
         assertThrows(IOException::class.java) {
-            LocalMediaStore.commitScanned(LocalMediaStore.snapshot(), emptyList(), canRebuild = true)
+            LocalMediaStore.commitScanned(baseline, emptyList(), canRebuild = true)
         }
         assertTrue(index.isDirectory)
         assertTrue(root.list().orEmpty().none { it.endsWith(".recovery") })

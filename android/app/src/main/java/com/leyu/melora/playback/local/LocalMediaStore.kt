@@ -8,7 +8,6 @@ import com.leyu.melora.playback.DeletedLocalFiles
 import com.leyu.melora.playback.NativeDsp
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
-import com.leyu.melora.playback.replaceFile
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sha256Hex
@@ -82,8 +81,16 @@ object LocalMediaStore {
         refreshLibrary()
     }
 
-    private fun retryIndexReadLocked() {
-        if (indexNeedsRead) appContext?.let(::loadIndexLocked)
+    // 只有完整扫描可从格式损坏的原件重建。内存或 IO 失败必须向上传递。
+    private fun retryIndexReadLocked(canRebuild: Boolean = false): Boolean {
+        if (!indexNeedsRead) return false
+        return try {
+            loadIndexLocked(checkNotNull(appContext))
+            false
+        } catch (error: InvalidIndexException) {
+            if (!canRebuild) throw error
+            true
+        }
     }
 
     private fun publishIndexLocked(prepared: PreparedIndex) {
@@ -221,14 +228,8 @@ object LocalMediaStore {
     internal fun <T> withIndexLock(block: (List<LocalSong>) -> T): T = synchronized(lock) { block(index.songs) }
 
     /** 捕获一次扫描/补全使用的索引基线；提交时会在同一锁内与当前索引三方合并。 */
-    internal fun snapshot(): PreparedIndex = synchronized(lock) { index }
-
-    internal fun snapshotForScan(): PreparedIndex = synchronized(lock) {
-        try {
-            retryIndexReadLocked()
-        } catch (_: InvalidIndexException) {
-            // 原件格式损坏时仍可扫描所有来源，以便归档原件后重建。
-        }
+    internal fun snapshot(canRebuild: Boolean = false): PreparedIndex = synchronized(lock) {
+        retryIndexReadLocked(canRebuild)
         index
     }
 
@@ -246,13 +247,7 @@ object LocalMediaStore {
         missing: List<LocalMediaReference> = emptyList(),
         canRebuild: Boolean = false,
     ): Boolean = synchronized(lock) {
-        val rebuilding = try {
-            retryIndexReadLocked()
-            false
-        } catch (error: InvalidIndexException) {
-            if (!canRebuild) throw error
-            true
-        }
+        val rebuilding = retryIndexReadLocked(canRebuild)
         val merged = mergeScanned(baseline, scanned)
         if (rebuilding) {
             val prepared = prepareIndex(merged)
@@ -521,15 +516,12 @@ object LocalMediaStore {
     }
 
     private fun preserveUnreadableIndex(file: File) {
-        val temp = File.createTempFile("$FILE_NAME.", "$RECOVERY_SUFFIX.tmp", file.parentFile)
-        try {
-            temp.outputStream().use { output ->
-                file.inputStream().use { it.copyTo(output) }
-                output.fd.sync()
-            }
-            replaceFile(temp, temp.resolveSibling(temp.name.removeSuffix(".tmp")), requireAtomicMove = true)
-        } finally {
-            temp.delete()
+        // 归档后若新索引落盘失败，重试时复用已校验的副本，避免占满剩余空间。
+        val digest = file.inputStream().use { it.sha256Hex() }
+        val archive = file.resolveSibling("$FILE_NAME.$digest$RECOVERY_SUFFIX")
+        if (archive.isFile && archive.inputStream().use { it.sha256Hex() } == digest) return
+        writeFileAtomically(archive, requireAtomicMove = true) { output ->
+            if (file.inputStream().use { it.sha256Hex(output) } != digest) throw IOException("归档时本地曲库索引已变更")
         }
     }
 

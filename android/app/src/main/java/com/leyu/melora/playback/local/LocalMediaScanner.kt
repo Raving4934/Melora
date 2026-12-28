@@ -69,7 +69,7 @@ object LocalMediaScanner {
             withContext(Dispatchers.IO) {
                 val appContext = context.applicationContext
                 LocalMediaStore.withScanning {
-                    val baseline = LocalMediaStore.snapshotForScan()
+                    val baseline = LocalMediaStore.snapshot(canRebuild = true)
                     val references = UserLibrary.localMediaReferences()
                     val priorFiles = (baseline.songs.asSequence().map { LocalMediaReference(it.id, it.uri, it.folder) } + references)
                         .distinctBy { it.id to it.uri }.toList()

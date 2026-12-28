@@ -45,7 +45,6 @@ import java.io.EOFException
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -118,7 +117,7 @@ object LocalTagFiller {
     internal fun readRevision(context: Context, local: LocalSong): String {
         check(local.sameTagVersion(LocalMediaStore.find(local.id))) { "歌曲已变化，请刷新曲库" }
         checkStorageState(context, local)
-        val revision = context.contentResolver.openInputStream(local.uri.toUri())?.use { sha256(it) }
+        val revision = context.contentResolver.openInputStream(local.uri.toUri())?.use { it.sha256Hex() }
             ?: error("无法读取音频文件")
         checkStorageState(context, local)
         return revision
@@ -422,7 +421,7 @@ object LocalTagFiller {
                             try {
                                 val revision = prepareTagCopy(file, staged, extension, request)
                                 checkStorageState(context, local)
-                                if (file.inputStream().use { sha256(it) } != revision) throw ChangedTagFile()
+                                if (file.inputStream().use { it.sha256Hex() } != revision) throw ChangedTagFile()
                                 if (shouldDeferWrite(request)) return@withWrite TagWriteOutcome.Deferred
                                 replaceFile(staged, file, requireAtomicMove = true)
                             } finally { staged.delete() }
@@ -539,7 +538,7 @@ object LocalTagFiller {
         // 提供器可能不报告文件大小，拿到原件后按实际字节数复核。
         checkNotNull(staged.parentFile).checkStagingSpace(source.length(), request.tagGrowth, backup = false)
         val revision = source.inputStream().use { input ->
-            staged.outputStream().use { output -> sha256(input, output) }
+            staged.outputStream().use { output -> input.sha256Hex(output) }
         }
         val edit = request.edit
         if (edit != null && revision != edit.revision) throw ChangedTagFile()
@@ -674,7 +673,7 @@ object LocalTagFiller {
             actual.modifiedAt != null && actual == restored?.storage -> true
             // 恢复时 Provider 可能暂不提供 mtime：只在原始内容散列相同且读取期间版本稳定时协调新版本。
             restored?.storage?.modifiedAt == null && restored?.sha256 != null && actual.modifiedAt != null -> {
-                val matches = context.contentResolver.openInputStream(song.uri.toUri())?.use { sha256(it) } == restored.sha256
+                val matches = context.contentResolver.openInputStream(song.uri.toUri())?.use { it.sha256Hex() } == restored.sha256
                 if (matches && storageVersion(context, song.uri.toUri()) == actual) {
                     writeRestoredVersion(receiptFile, song.uri, RestoredVersion(actual))
                     true
@@ -746,20 +745,8 @@ object LocalTagFiller {
         actual: StorageVersion = storageVersion(context, uri.toUri()),
     ) {
         val receipt = restoredVersionFile(context, uri)
-        val hash = if (actual.modifiedAt == null) source.inputStream().use { sha256(it) } else null
+        val hash = if (actual.modifiedAt == null) source.inputStream().use { it.sha256Hex() } else null
         writeRestoredVersion(receipt, uri, RestoredVersion(actual, hash))
-    }
-
-    private fun sha256(input: InputStream, copy: OutputStream? = null): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            copy?.write(buffer, 0, count)
-            digest.update(buffer, 0, count)
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     private fun writeRestoredVersion(receipt: File, uri: String, version: RestoredVersion) {
