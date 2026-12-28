@@ -17,14 +17,20 @@ internal class LocalSongSearch(private val songs: List<LocalSong>) {
         LocalSong::title, LocalSong::artist, LocalSong::album, { it.uri.substringAfterLast('/') },
     )
     private val keys by lazy { AtomicReferenceArray<String>(songs.size * fields.size) }
-    @Volatile private var last: Match? = null
+    private val cacheLock = Any()
+    private var latestQuery: Any? = null
+    private var last: Match? = null
 
     private class Match(val query: String, val slots: BitSet, val songs: List<LocalSong>)
 
     fun filter(query: String): List<LocalSong> {
+        val request = Any()
+        val previous = synchronized(cacheLock) {
+            latestQuery = request
+            last
+        }
         val text = query.trim().lowercase(Locale.ROOT)
         if (text.isEmpty()) return songs
-        val previous = last
         if (previous?.query == text) return previous.songs
         val candidates = previous?.slots?.takeIf { text.contains(previous.query) }
         val matches = BitSet()
@@ -46,7 +52,10 @@ internal class LocalSongSearch(private val songs: List<LocalSong>) {
             }
             slot = candidates?.nextSetBit(end) ?: end
         }
-        last = Match(text, matches, result)
+        synchronized(cacheLock) {
+            // 较早的搜索即使晚完成，也只能返回自己的结果。
+            if (latestQuery === request) last = Match(text, matches, result)
+        }
         return result
     }
 }

@@ -13,7 +13,11 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
@@ -1230,6 +1234,38 @@ class LocalMediaTest {
         assertEquals(narrowed, search.filter("blue whale"))
         assertEquals(library, search.filter("blue"))
         assertEquals(listOf(fileName), search.filter("blue-whale.mp3"))
+    }
+
+    @Test fun canceledSearchCannotReplaceTheNewerQueryCache() = runBlocking {
+        val match = localSong("match", title = "Blue Whale")
+        val songs = listOf(localSong("first"), match, localSong("last"))
+        val entered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val library = object : AbstractList<LocalSong>() {
+            override val size = songs.size
+            override fun get(index: Int): LocalSong {
+                if (reads.getAndIncrement() == 0) {
+                    entered.countDown()
+                    check(resume.await(5, TimeUnit.SECONDS))
+                }
+                return songs[index]
+            }
+        }
+        val search = LocalSongSearch(library)
+        val older = launch(Dispatchers.Default) { search.filter("missing") }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            older.cancel()
+            assertEquals(listOf(match), search.filter("blue"))
+        } finally {
+            resume.countDown()
+        }
+        older.join()
+
+        val before = reads.get()
+        assertEquals(listOf(match), search.filter("blue whale"))
+        assertEquals(1, reads.get() - before)
     }
 
     private fun withIndexFiles(test: (File, Context) -> Unit) {
