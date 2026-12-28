@@ -15,8 +15,9 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import com.google.common.primitives.ImmutableIntArray
-import com.leyu.melora.playback.local.AacTrackEnd
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
+import com.leyu.melora.playback.local.PcmTrackEnd
+import com.leyu.melora.playback.local.withPcmEnd
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.UsbDirectAudioOutputTest.FakeBridge
 import java.io.ByteArrayOutputStream
@@ -335,12 +336,30 @@ class PcmPipelineTest {
             data(original.size).put(original).apply { flip() }, rate = 384_000).array())
     }
 
+    @Test fun pcmEndAccountsForCodecDelayOnceAndPreservesExistingTrims() {
+        val header = "OpusHead".toByteArray() + byteArrayOf(1, 2, 56, 1) + ByteArray(7) // 312 帧
+        val opus = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).setSampleRate(48_000)
+            .setInitializationData(listOf(header)).build()
+        val vorbis = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_VORBIS).setSampleRate(44_100).build()
+        assertEquals(PcmTrackEnd(1_000_000), opus.withPcmEnd(1_006_500).customData)
+        assertEquals(PcmTrackEnd(1_000_000), vorbis.withPcmEnd(1_000_000).customData)
+        val aac = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("mp4a.40.2")
+            .setSampleRate(48_000).setEncoderDelay(1024).build()
+        assertEquals(PcmTrackEnd(1_021_333), aac.withPcmEnd(1_000_000).customData)
+        assertSame(opus, opus.withPcmEnd(C.TIME_UNSET))
+        assertSame(opus, opus.withPcmEnd(6_500))
+        for (other in listOf(opus.buildUpon().setInitializationData(listOf(ByteArray(11))).build(),
+            opus.buildUpon().setEncoderPadding(1).build(), vorbis.buildUpon().setCustomData("other").build())) {
+            assertSame(other, other.withPcmEnd(1_006_500))
+        }
+    }
+
     @Test fun aacTailUsesTheOutputStreamClockAndOriginalBufferPositionAcrossShortWrites() {
         // 48 kHz 单声道，最后一包从 1,002,666 us 开始。最后一个解码帧只有 896 个采样有效。
         val packet = ByteArray(2048) { (it * 197).toByte() }
         for (endUs in listOf(1_021_333L, 1_024_000L)) {
             RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
-                val format = playback.config.format.buildUpon().setCustomData(AacTrackEnd(endUs)).build()
+                val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(endUs)).build()
                 val offset = 10_000_000L
                 playback.sink.setOutputStreamOffsetUs(offset)
                 playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())

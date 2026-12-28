@@ -6,6 +6,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.container.OpusUtil
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
@@ -68,11 +69,31 @@ internal fun Format.outputFormat(): Format = if (sampleMimeType == MELORA_PCM_MI
     buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).build()
 } else this
 
-internal data class AacTrackEnd(val timeUs: Long)
+internal data class PcmTrackEnd(val timeUs: Long)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun Format.withPcmEnd(durationUs: Long): Format {
+    if (durationUs <= 0 || customData != null || encoderPadding != 0) return this
+    // MP4 的解码时间戳含预热，Opus 则已从输出时间戳扣除末页计数中的预跳过帧。
+    val end = when {
+        sampleMimeType == MimeTypes.AUDIO_AAC && codecs == "mp4a.40.2" && sampleRate > 0 && encoderDelay > 0 ->
+            durationUs + Util.sampleCountToDurationUs(encoderDelay.toLong(), sampleRate)
+        encoderDelay != 0 -> return this
+        sampleMimeType == MimeTypes.AUDIO_OPUS -> {
+            val header = initializationData.firstOrNull() ?: return this
+            if (header.size < 12) return this
+            durationUs - Util.sampleCountToDurationUs(OpusUtil.getPreSkipSamples(header).toLong(), OpusUtil.SAMPLE_RATE)
+        }
+        sampleMimeType == MimeTypes.AUDIO_VORBIS -> durationUs
+        else -> return this
+    }
+    return if (end > 0) buildUpon().setCustomData(PcmTrackEnd(end)).build() else this
+}
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private class SampleAccurateExtractor(source: Extractor) : ForwardingExtractor(source) {
     private val mp4 = source is Mp4Extractor
+    private val ogg = source is OggExtractor
 
     override fun init(output: ExtractorOutput) {
         super.init(object : ForwardingExtractorOutput(output) {
@@ -81,24 +102,24 @@ private class SampleAccurateExtractor(source: Extractor) : ForwardingExtractor(s
                 if (type != C.TRACK_TYPE_AUDIO) return target
                 return object : ForwardingTrackOutput(target) {
                     private var durationUs = C.TIME_UNSET
+                    private var oggFormat: Format? = null
 
                     override fun durationUs(durationUs: Long) {
                         this.durationUs = durationUs
                         super.durationUs(durationUs)
+                        // Ogg 先给格式，读完末页才知道最后一个有效采样的位置。
+                        oggFormat?.let { super.format(it.withPcmEnd(durationUs)) }
                     }
 
                     override fun format(format: Format) {
-                        // MP4 末包可能短于解码帧。时间戳含预热，已标注的尾部填充由原管线处理。
-                        if (mp4 && format.sampleMimeType == MimeTypes.AUDIO_AAC && format.codecs == "mp4a.40.2" &&
-                            durationUs > 0 && format.sampleRate > 0 && format.encoderDelay > 0 &&
-                            format.encoderPadding == 0 && format.customData == null) {
-                            val delayUs = Util.sampleCountToDurationUs(format.encoderDelay.toLong(), format.sampleRate)
-                            return super.format(format.buildUpon().setCustomData(AacTrackEnd(durationUs + delayUs)).build())
-                        }
                         val type = when (format.sampleMimeType) {
                             MimeTypes.AUDIO_FLAC -> MELORA_FLAC_MIME_TYPE
                             MimeTypes.AUDIO_RAW -> MELORA_PCM_MIME_TYPE
-                            else -> return super.format(format)
+                            else -> {
+                                if (ogg) oggFormat = format
+                                val timed = if (format.sampleMimeType == MimeTypes.AUDIO_AAC) mp4 else ogg
+                                return super.format(if (timed) format.withPcmEnd(durationUs) else format)
+                            }
                         }
                         super.format(format.buildUpon().setSampleMimeType(type).build())
                     }

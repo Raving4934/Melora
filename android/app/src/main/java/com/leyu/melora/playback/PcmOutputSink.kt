@@ -17,8 +17,8 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import com.google.common.primitives.ImmutableIntArray
-import com.leyu.melora.playback.local.AacTrackEnd
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
+import com.leyu.melora.playback.local.PcmTrackEnd
 import com.leyu.melora.playback.local.isValidDsdByteRate
 import com.leyu.melora.playback.local.trimPcm
 import com.leyu.melora.playback.usb.DsdBlockReason
@@ -158,7 +158,7 @@ internal class PcmOutputSink(
             if (!prepare(request, presentationTimeUs)) return false
             expectedInputUs = if (format.sampleMimeType == MimeTypes.AUDIO_RAW && presentationTimeUs != C.TIME_UNSET) {
                 // MediaCodec 输出可能带非零偏移。只在首次写入时裁剪，短写续传沿用同一个 limit。
-                val end = format.customData as? AacTrackEnd
+                val end = format.customData as? PcmTrackEnd
                 if (end != null && offsetUs != C.TIME_UNSET) {
                     val remainingUs = end.timeUs - (presentationTimeUs - offsetUs)
                     if (remainingUs > 0) buffer.trimPcm(format, 0, remainingUs, buffer.position())
