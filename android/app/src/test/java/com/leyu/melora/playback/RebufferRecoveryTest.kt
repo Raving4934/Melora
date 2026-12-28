@@ -1,5 +1,8 @@
 package com.leyu.melora.playback
 
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
@@ -78,6 +81,52 @@ class RebufferRecoveryTest {
         policy.interrupted()
         assertEquals(NONE, tick(200_000))
     }
+
+    @Test fun losingAudioFocusWhileBufferingCannotApplyAResolvedSource() {
+        var suppression = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        var playWhenReady = true
+        var playbackState = Player.STATE_BUFFERING
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getPlaybackSuppressionReason" -> suppression
+                "getPlayWhenReady" -> playWhenReady
+                "getPlaybackState" -> playbackState
+                else -> error("意外读取 ${method.name}")
+            }
+        } as Player
+        assertTrue(player.isRecoverableBuffering)
+
+        suppression = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+        assertFalse(player.isRecoverableBuffering)
+        assertFalse(restartBufferedMediaItem(player, PlaybackWindow(Any(), MediaItem.EMPTY)) {
+            error("失去焦点时不能提交已解析的音源")
+        })
+
+        suppression = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        assertTrue(player.isRecoverableBuffering)
+        playWhenReady = false
+        assertFalse(player.isRecoverableBuffering)
+        playWhenReady = true
+        playbackState = Player.STATE_READY
+        assertFalse(player.isRecoverableBuffering)
+    }
+
+    @Test fun audioFocusRecoveryRequiresOutputBeforeAnotherSlowSourceAttempt() {
+        played(); tick(1000)
+        assertEquals(FIND_ALTERNATIVE, tick(9000))
+        policy.attemptStarted("resource-A")
+        policy.interrupted()
+
+        // 焦点回来时仍处于缓冲，旧查找取消后不能立即安排另一轮。
+        assertEquals(NONE, tick(40_000))
+        played(41_000)
+        assertEquals(YIELD_PREFETCH, tick(42_000))
+        assertEquals(FIND_ALTERNATIVE, tick(50_000))
+        policy.attemptStarted("resource-B")
+        policy.attemptFinished(true, 51_000)
+        assertEquals(FIND_ALTERNATIVE, tick(81_000))
+    }
+
     @Test fun localTracksNeverStartNetworkRecovery() {
         played()
         for (time in 1000L..60_000L step 500) assertEquals(NONE, tick(time, online = false))

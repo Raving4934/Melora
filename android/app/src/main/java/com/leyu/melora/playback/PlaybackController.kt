@@ -387,7 +387,7 @@ object PlaybackController {
                 override fun onEvents(eventsPlayer: Player, events: Player.Events) {
                     if (controller !== player || !player.isConnected) return
                     bookQueue?.check()
-                    if (recoveryJob != null && (!player.playWhenReady || player.playbackState != Player.STATE_BUFFERING)) {
+                    if (recoveryJob != null && !player.isRecoverableBuffering) {
                         interruptRecovery()
                     }
                     if (player.playbackState == Player.STATE_READY &&
@@ -693,8 +693,7 @@ object PlaybackController {
         val resolution = slot?.resolution
         val networkResource = resolution?.fromCompleteCache != true &&
             resolution?.resourceId?.let { it.startsWith("lx:") } == true
-        val wantsPlayback = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-        when (rebufferRecovery.update(currentItem?.localConfiguration?.uri?.toString(), player.isPlaying, wantsPlayback,
+        when (rebufferRecovery.update(currentItem?.localConfiguration?.uri?.toString(), player.isPlaying, player.wantsPlayback,
             player.playbackState == Player.STATE_BUFFERING, networkResource,
             MeloraSettings.autoSwitchSource.value && player.isCurrentMediaItemSeekable, SystemClock.elapsedRealtime())) {
             RebufferRecovery.Action.NONE -> Unit
@@ -732,18 +731,23 @@ object PlaybackController {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        if (generation == recoveryGeneration) {
+                        if (generation == recoveryGeneration && player.isRecoverableBuffering &&
+                            window.isSameItem(player.currentPlaybackWindow())
+                        ) {
                             completed = true
                             showMessage("当前音源较慢，可继续缓存或手动降低音质", Kind.Recovery)
                         }
                     } finally {
                         // 接管自身的seek也会触发中断回调，成功仍计次；旧取消任务不能覆盖新任务的状态。
                         if (completed || generation == recoveryGeneration) {
-                            rebufferRecovery.attemptFinished(completed, SystemClock.elapsedRealtime())
+                            if (completed || player.isRecoverableBuffering) {
+                                rebufferRecovery.attemptFinished(completed, SystemClock.elapsedRealtime())
+                            } else rebufferRecovery.interrupted()
                         }
                         if (generation == recoveryGeneration) recoveryJob = null
                     }
-                }.also { it.start() }
+                }
+                recoveryJob?.start()
             }
         }
     }

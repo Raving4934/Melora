@@ -169,10 +169,15 @@ internal fun Player.currentPlaybackWindow(): PlaybackWindow? {
     return PlaybackWindow(window.uid, window.mediaItem)
 }
 
+internal val Player.wantsPlayback: Boolean
+    get() = playWhenReady && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+internal val Player.isRecoverableBuffering: Boolean
+    get() = wantsPlayback && playbackState == Player.STATE_BUFFERING
+
 /** 换资源而非换歌曲：保留队列/当前位置，不调用play覆盖暂停；只在仍重缓冲时接管。 */
 internal fun restartBufferedMediaItem(player: Player, expected: PlaybackWindow, selectSource: () -> Boolean): Boolean {
-    if (!player.playWhenReady || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
-        player.playbackState != Player.STATE_BUFFERING ||
+    if (!player.isRecoverableBuffering ||
         !expected.isSameItem(player.currentPlaybackWindow()) || !selectSource()) return false
     val index = player.currentMediaItemIndex
     val position = player.currentPosition.coerceAtLeast(0)
