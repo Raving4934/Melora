@@ -50,6 +50,8 @@ import org.junit.runner.RunWith
 /** 使用独立files/cache目录和偏好名。只走真实ContentResolver/文件，不读写用户库或用户音源。 */
 @RunWith(AndroidJUnit4::class)
 class BackupRoundTripTest {
+    private val restoreJournal get() = BackupRestoreTransaction.directory(context)
+
     companion object {
         private val context by lazy { BackupContext(InstrumentationRegistry.getInstrumentation().targetContext) }
         private val transactionPreferences = listOf(MeloraSettings.PREFS, LxScriptStore.PREFS, BookListeningProgress.PREFS)
@@ -262,7 +264,7 @@ class BackupRoundTripTest {
     fun settingsOnlyRestoreSnapshotsAndRollsBackOnlySettings() = runBlocking<Unit> {
         seedExistingData()
         val before = diskSnapshot()
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         val commits = mutableListOf<String>()
         val stores = mutableListOf<Set<String>>()
         context.commitAction = { name ->
@@ -764,7 +766,7 @@ class BackupRoundTripTest {
             assertEquals("unchanged scripts must not be rewritten/restarted", previousStamp, sourceFile.lastModified())
             assertEquals(first, UserLibrary.exportSnapshot())
             assertEquals(2, store.list().size)
-            assertFalse(File(context.filesDir, "backup-restore").exists())
+            assertFalse(restoreJournal.exists())
         }
     }
 
@@ -986,7 +988,7 @@ class BackupRoundTripTest {
         }
         assertTrue(BackupManager.import(context, incoming()).isFailure)
         assertNotNull(BackupRestoreTransaction.failure.value)
-        assertTrue(File(context.filesDir, "backup-restore/ready").isFile)
+        assertTrue(File(restoreJournal, "ready").isFile)
     }
 
     @Test
@@ -1015,7 +1017,7 @@ class BackupRoundTripTest {
         BackupManager.recoverInterruptedRestore(context)
         UserLibrary.reloadAfterRestore()
         assertEquals(listOf(saved.id), UserLibrary.playlists.value.map { it.id })
-        assertFalse(File(context.filesDir, "backup-restore").exists())
+        assertFalse(restoreJournal.exists())
     }
 
     @Test
@@ -1297,7 +1299,7 @@ class BackupRoundTripTest {
     fun retainingFailedRuntimeRestoreReloadsTheKeptDiskBeforeAllowingWrites() = runBlocking<Unit> {
         failCommitAndRollback()
         context.commitAction = null
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         val bytes = journal.walkTopDown().filter(File::isFile)
             .associate { it.relativeTo(journal).path to it.readBytes().toList() }
         val retained = BackupRestoreTransaction.retain(context)
@@ -1327,7 +1329,7 @@ class BackupRoundTripTest {
         assertFalse(context.persistedPreferenceValues(LxScriptStore.PREFS).containsKey("new.js"))
         assertEquals(42_000L, progress[PROGRESS_FIXTURE_UID])
 
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         val commits = mutableListOf<String>()
         context.commitAction = { name ->
             assertNotNull(BackupRestoreTransaction.failure.value)
@@ -1361,7 +1363,7 @@ class BackupRoundTripTest {
     fun retentionCommitFailureKeepsJournalAndWritesBlockedForEveryPreferenceStore() = runBlocking<Unit> {
         for (failedName in transactionPreferences) {
             failCommitAndRollback(memoryFirstFailure = true)
-            val journal = File(context.filesDir, "backup-restore")
+            val journal = restoreJournal
             val bytes = journal.walkTopDown().filter(File::isFile)
                 .associate { it.relativeTo(journal).path to it.readBytes().toList() }
             context.commitAction = { name -> name != failedName }
@@ -1390,7 +1392,7 @@ class BackupRoundTripTest {
         val updates = progress.updates.value
         val localUpdates = progress.localUpdates.value
         val files = context.filesDir
-        val journal = File(files, "backup-restore")
+        val journal = restoreJournal
         val marker = File(journal, "ready").readText()
         val commits = mutableListOf<String>()
         context.commitAction = { name -> commits += name; true }
@@ -1463,7 +1465,7 @@ class BackupRoundTripTest {
     fun preUpgradeRestoreJournalWinsOverPartiallyMigratedDatabase() {
         seedExistingData()
         BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = moveJournalToLegacyDirectory()
         LibraryDatabase.files.forEach { File(journal, it).delete() }
         File(journal, "user-library.json").writeText(library("before upgrade").toString())
         UserLibrary.replaceFromBackup(library("uncommitted").toString())
@@ -1488,7 +1490,7 @@ class BackupRoundTripTest {
         UserLibrary.reloadAfterRestore()
         UserLibrary.addSearchKeyword("sqlite only")
         BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = moveJournalToLegacyDirectory()
         LibraryDatabase.files.forEach { File(journal, it).delete() }
         File(journal, legacy.name).writeText(library("legacy edit").toString())
         legacy.writeText(library("uncommitted").toString())
@@ -1499,21 +1501,47 @@ class BackupRoundTripTest {
     }
 
     @Test
-    fun unreadableStagedDatabasesKeepTheActiveLibraryAndReadyJournalUntilRetry() {
+    fun aDowngradedRestoreCannotReplaceThePendingSqliteJournal() {
+        seedExistingData()
+        val stores = setOf(BackupRestoreTransaction.Store.SETTINGS, BackupRestoreTransaction.Store.LIBRARY)
+        BackupRestoreTransaction.prepare(context, stores)
+        val legacy = File(context.filesDir, "backup-restore")
+        assertTrue(legacy.mkdir())
+        val preferences = JSONObject(File(restoreJournal, "preferences.json").readText())
+        preferences.getJSONObject(MeloraSettings.PREFS)
+            .put(MeloraSettings.KEY_SHOW_EXIT, JSONArray().put("boolean").put(false))
+        File(legacy, "preferences.json").writeText(preferences.toString())
+        File(legacy, "ready").writeText("""["SETTINGS"]""")
+        MeloraSettings.updateShowExit(false)
+        UserLibrary.replaceFromBackup(library("uncommitted").toString())
+
+        BackupRestoreTransaction.recover(context)
+
+        assertFalse(BackupRestoreTransaction.hasJournal(context))
+        assertTrue(MeloraSettings.showExitButton.value)
+        assertEquals("existing", UserLibrary.favorites.value.single().name)
+    }
+
+    @Test
+    fun unreadableOrMissingStagedDatabasesKeepTheActiveLibraryAndReadyJournalUntilRetry() {
         seedExistingData()
         BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         val staged = File(journal, LibraryDatabase.NAME)
         val saved = listOf(staged, libraryBackup(staged)).associateWith(File::readBytes)
         UserLibrary.replaceFromBackup(library("active").toString())
         val active = physicalLibraryFile(File(context.filesDir, LibraryDatabase.NAME))
         try {
-            saved.keys.forEach { it.writeText("bad") }
             bindLibraryDatabase(null).use {
-                assertTrue(runCatching { BackupRestoreTransaction.recover(context) }.isFailure)
-                assertTrue(File(journal, "ready").exists())
-                val rows = LibraryDatabase.read(active).getJSONArray("favorites")
-                assertEquals("active", rows.getJSONObject(0).getString("name"))
+                for (missing in listOf(false, true)) {
+                    saved.keys.forEach { slot ->
+                        if (missing) assertTrue(slot.delete()) else slot.writeText("bad")
+                    }
+                    assertTrue(runCatching { BackupRestoreTransaction.recover(context) }.isFailure)
+                    assertTrue(File(journal, "ready").exists())
+                    val rows = LibraryDatabase.read(active).getJSONArray("favorites")
+                    assertEquals("active", rows.getJSONObject(0).getString("name"))
+                }
             }
         } finally {
             saved.forEach { (slot, bytes) -> slot.writeBytes(bytes) }
@@ -1529,7 +1557,7 @@ class BackupRoundTripTest {
         prefs.replaceValues(mapOf(MeloraSettings.KEY_LYRICS_ALPHA to 0.5f))
         val before = diskSnapshot()
         BackupRestoreTransaction.prepare(context)
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = moveJournalToLegacyDirectory()
         File(journal, "ready").writeText("1")
         val file = File(journal, "preferences.json")
         val snapshot = JSONObject(file.readText())
@@ -1570,7 +1598,7 @@ class BackupRoundTripTest {
             BackupRestoreTransaction.run(context, {}) {
                 writeRestoreCandidate()
                 // 模拟最终标记已创建，但第一个字节写入失败；覆盖旧版本遗留日志。
-                File(context.filesDir, "backup-restore/committed").writeText("")
+                File(restoreJournal, "committed").writeText("")
                 throw IOException("commit marker write failed")
             }
         }.exceptionOrNull()
@@ -1590,7 +1618,7 @@ class BackupRoundTripTest {
             BackupRestoreTransaction.run(context, {}) {
                 writeRestoreCandidate()
                 // 真实文件故障：提交暂存路径不可作为文件打开。
-                assertTrue(File(context.filesDir, "backup-restore/committed.tmp").mkdir())
+                assertTrue(File(restoreJournal, "committed.tmp").mkdir())
             }
         }.exceptionOrNull()
 
@@ -1608,14 +1636,14 @@ class BackupRoundTripTest {
         val failure = runCatching {
             BackupRestoreTransaction.run(context, {}) {
                 writeRestoreCandidate()
-                assertTrue(File(context.filesDir, "backup-restore/committed.tmp").mkdir())
+                assertTrue(File(restoreJournal, "committed.tmp").mkdir())
                 context.commitAction = { name -> name != MeloraSettings.PREFS }
             }
         }.exceptionOrNull()
 
         assertNotNull(failure)
         assertNotNull(BackupRestoreTransaction.failure.value)
-        assertTrue(File(context.filesDir, "backup-restore/ready").isFile)
+        assertTrue(File(restoreJournal, "ready").isFile)
         // commit=false 已把旧值写入可读内存，但模拟持久化仍是候选 false。
         assertEquals(true, context.getSharedPreferences(MeloraSettings.PREFS, 0)
             .getBoolean(MeloraSettings.KEY_SHOW_EXIT, false))
@@ -1647,7 +1675,7 @@ class BackupRoundTripTest {
         seedExistingData()
         BackupRestoreTransaction.prepare(context)
         writeRestoreCandidate()
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         File(journal, "committed").writeText("1")
         assertTrue(journal.setWritable(false, false))
         try {
@@ -1670,7 +1698,7 @@ class BackupRoundTripTest {
         seedExistingData()
         val before = diskSnapshot()
         BackupRestoreTransaction.prepare(context)
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         File(journal, "preferences.json").writeText("broken")
         File(journal, "committed").writeText("1")
         BackupManager.recoverInterruptedRestore(context)
@@ -1682,7 +1710,7 @@ class BackupRoundTripTest {
         seedExistingData()
         val before = diskSnapshot()
         BackupRestoreTransaction.prepare(context)
-        val preferences = File(context.filesDir, "backup-restore/preferences.json")
+        val preferences = File(restoreJournal, "preferences.json")
         val original = preferences.readBytes()
         preferences.writeText("broken")
         MeloraSettings.updateShowExit(false)
@@ -1699,7 +1727,7 @@ class BackupRoundTripTest {
     fun explicitRetentionKeepsEveryJournalByteAndAllowsFutureRestore() {
         seedExistingData()
         BackupRestoreTransaction.prepare(context)
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         File(journal, "preferences.json").writeText("{broken-json")
         UserLibrary.replaceFromBackup(library("current").toString())
         val retainedBytes = journal.walkTopDown().filter(File::isFile)
@@ -1714,6 +1742,10 @@ class BackupRoundTripTest {
         assertFalse(MeloraSettings.showExitButton.value)
         assertEquals(retainedBytes, retained.walkTopDown().filter(File::isFile)
             .associate { it.relativeTo(retained).path to it.readBytes().toList() })
+    }
+
+    private fun moveJournalToLegacyDirectory() = File(context.filesDir, "backup-restore").also { legacy ->
+        assertTrue(restoreJournal.renameTo(legacy))
     }
 
     private data class DesktopLyricSnapshot(
@@ -1753,7 +1785,7 @@ class BackupRoundTripTest {
         MeloraSettings.updateShowExit(false)
         UserLibrary.replaceFromBackup(library("current").toString())
         LxScriptStore(context).import("current.js", "// keep current source")
-        val journal = File(context.filesDir, "backup-restore")
+        val journal = restoreJournal
         corrupt(journal)
         val before = diskSnapshot()
         try {

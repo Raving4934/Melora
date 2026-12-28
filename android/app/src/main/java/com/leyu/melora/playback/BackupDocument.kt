@@ -2,6 +2,7 @@ package com.leyu.melora.playback
 
 import com.leyu.melora.playback.lx.backupScriptId
 import com.leyu.melora.playback.lx.LxSourceUrlPolicy
+import com.leyu.melora.playback.sdk.OnlineSong
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.CodingErrorAction
@@ -93,7 +94,12 @@ internal fun parseBackupDocument(root: JSONObject, librarySections: Set<BackupSe
             }
         }
     }
-    val progress = root.opt("playbackProgress")?.let(::backupProgressObject)?.let(BookListeningProgress::parseBackup)
+    val progress = root.opt("playbackProgress")?.let(::backupProgressObject)?.let {
+        val recents = library?.optJSONArray("recents")
+        val songs = if (recents == null) emptySequence() else (0 until recents.length()).asSequence()
+            .mapNotNull { index -> OnlineSong.from(recents.optJSONObject(index)) }
+        BookListeningProgress.parseBackup(it, songs)
+    }
     val availableSections = BackupSection.entries.filterTo(linkedSetOf()) { section ->
         if (section.libraryKeys.isEmpty()) root.has(section.rootKey)
         else librarySections?.contains(section) ?: section.libraryKeys.any { library?.has(it) == true }

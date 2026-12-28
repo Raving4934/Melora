@@ -245,9 +245,15 @@ object MeloraSettings {
         playerLyrics.value = runCatching {
             LyricsUiConfig.fromJson(org.json.JSONObject(string(KEY_PLAYER_LYRICS, null) ?: "{}"))
         }.getOrDefault(LyricsUiConfig())
-        val restoredTuning = string(KEY_SOUND_TUNING)?.let { raw ->
-            runCatching { SoundTuning.decode(JSONObject(raw)) }.getOrNull()
-        } ?: SoundTuning()
+        val restoredTuning = if (KEY_SOUND_TUNING in values) {
+            string(KEY_SOUND_TUNING)?.let { raw ->
+                runCatching { SoundTuning.decode(JSONObject(raw)) }.getOrNull()
+            } ?: SoundTuning()
+        } else string(LEGACY_AUDIO_EFFECT)?.let(SoundTuning::fromLegacyPreset) ?: SoundTuning()
+        if (migrate && LEGACY_AUDIO_EFFECT in values) prefs.edit {
+            if (KEY_SOUND_TUNING !in values) putString(KEY_SOUND_TUNING, restoredTuning.encode().toString())
+            remove(LEGACY_AUDIO_EFFECT)
+        }
         publishCommittedTuning(restoredTuning)
         showNotificationCover.value = boolean(KEY_NOTIFICATION_COVER, true)
         // 旧版单一音质键迁移到 WiFi，保留引擎能识别的历史档位。
@@ -579,6 +585,7 @@ object MeloraSettings {
     internal const val KEY_MUSIC_PLAYBACK_SPEED = "playback.musicSpeed"
     internal const val KEY_BOOK_PLAYBACK_SPEED = "playback.bookSpeed"
     internal const val KEY_SOUND_TUNING = "playback.soundTuning"
+    private const val LEGACY_AUDIO_EFFECT = "playback.audioEffect"
     internal const val KEY_NOTIFICATION_COVER = "playback.notificationCover"
     private const val KEY_QUALITY = "playback.quality"
     internal const val KEY_QUALITY_WIFI = "playback.qualityWifi"

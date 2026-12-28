@@ -56,6 +56,24 @@ class StartupSettingsInstrumentedTest {
     }
 
     @Test
+    fun previousAudioEffectIsMigratedOnceAndCannotReplaceNewerTuningOnReinstall() {
+        val prefs = context.settingsPrefs
+        assertTrue(prefs.edit().putString("playback.audioEffect", "pop").commit())
+        MeloraSettings.init(context)
+        assertEquals("pop", MeloraSettings.soundTuning.value.tone)
+        assertFalse(prefs.contains("playback.audioEffect"))
+        assertEquals("pop", JSONObject(prefs.getString(MeloraSettings.KEY_SOUND_TUNING, null)!!).getString("tone"))
+
+        val manual = SoundTuning(tone = "rock").withGain(3, 1.5f)
+        assertTrue(prefs.edit().putString(MeloraSettings.KEY_SOUND_TUNING, manual.encode().toString())
+            .putString("playback.audioEffect", "bass").commit())
+        initializedField.setBoolean(MeloraSettings, false)
+        MeloraSettings.init(context)
+        assertEquals(manual, MeloraSettings.soundTuning.value)
+        assertFalse(prefs.contains("playback.audioEffect"))
+    }
+
+    @Test
     fun legacyPreferencesWithoutTheSwitchDefaultToEnabledAndKeepTheLastTab() {
         assertTrue(context.settingsPrefs.edit().putInt(MeloraSettings.KEY_LAST_TAB, 4).commit())
         MeloraSettings.init(context)

@@ -160,6 +160,9 @@ internal object BackupSettings {
             put("componentBlurMode", ComponentBlurMode.fromLegacy(backupBoolean(it)).storageValue)
         }
         if (!node.has("playQualityWifi")) put("playQualityWifi", node.opt("playQuality"))
+        if (!node.has("soundTuning")) backupEnumText(node.opt("audioEffectPreset"))?.let {
+            put("soundTuning", SoundTuning.fromLegacyPreset(it).encode())
+        }
         fields.forEach { field ->
             (opt(field.name) ?: node.opt(field.name))?.let { put(field.name, field.normalize(it)) }
         }

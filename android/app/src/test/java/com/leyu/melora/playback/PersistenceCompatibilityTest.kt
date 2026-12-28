@@ -10,6 +10,26 @@ import java.nio.file.Files
 
 class PersistenceCompatibilityTest {
     @Test
+    fun previousReleasePresetsMigrateWithoutReplacingManualTuning() {
+        fun restored(id: String, current: SoundTuning? = null): SoundTuning {
+            val original = JSONObject().put("audioEffectPreset", id)
+            current?.let { original.put("soundTuning", it.encode()) }
+            val normalized = BackupSettings.normalize(original)
+            assertFalse(normalized.has("audioEffectPreset"))
+            return SoundTuning.decode(normalized.getJSONObject("soundTuning"))
+        }
+        for (id in listOf("pop", "vocal", "speech", "rock", "bass", "off")) {
+            assertEquals(SoundTuning(tone = id), restored(id))
+        }
+        assertEquals(SoundTuning(concert = true), restored("concert"))
+        assertEquals(SoundTuning(), restored("unknown"))
+        val manual = SoundTuning(tone = "rock", concert = true).withGain(3, 0.5f)
+        assertEquals(manual, restored("pop", manual))
+        assertEquals(SoundTuning(), restored("bass", SoundTuning()))
+        assertFalse(BackupSettings.normalize(JSONObject()).has("soundTuning"))
+    }
+
+    @Test
     fun legacyValuesNormalizeToTheRuntimeRangeAndKeepTheAutoUpdateFlag() {
         val old = JSONObject().put("downloadConcurrentTasks", 5)
             .put("lyricColorIndex", 32).put("lyricMaxLines", 20).put("lyricAlpha", 0).put("lyricFontSize", 100)

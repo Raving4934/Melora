@@ -7,6 +7,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.kuwoChapterNumber
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -533,13 +534,69 @@ internal object BookListeningProgress {
         }
     }
 
-    internal fun migrateLegacyChapters(context: Context) = BackupStateLock.write {
+    // 0.3.3 每本书只记一个当前章节。其余数字槽先按收听历史核对，只有唯一一本书时才可补全缺失的书号。
+    private fun earlierChapterOwners(values: Map<String, *>, recents: Sequence<OnlineSong>): Map<String, String> {
+        val slots = mutableSetOf<String>()
+        val bound = mutableSetOf<String>()
+        var conflict = false
+        for ((key, value) in values) {
+            if (key.startsWith(OWNER)) {
+                if (value == "") conflict = true
+                if (value is String && value.startsWith("book:kw:") && value.count { it == ':' } == 3) bound += value
+                continue
+            }
+            val uid = when {
+                key.startsWith(COMPLETED_PREFIX) && value == true -> key.removePrefix(COMPLETED_PREFIX)
+                key.startsWith("kind:") -> {
+                    val id = key.removePrefix("kind:")
+                    val slot = when (storedProgressLong(value)) {
+                        CHAPTER_PROGRESS -> id
+                        LEGACY_MUSIC_PROGRESS -> "chapter:$id"
+                        else -> continue
+                    }
+                    if (slot !in values && "duration:$slot" !in values) continue
+                    id
+                }
+                else -> continue
+            }
+            if ("$OWNER$uid" !in values && alternateChapterUid(uid) != null) slots += uid
+        }
+        if (slots.isEmpty()) return emptyMap()
+        // 孤立的历史归属或损坏的书籍指针不能作为其他章节的归属依据。
+        val prefix = bookKey("kw", "")
+        val singleBook = values.entries.singleOrNull { it.key.startsWith(prefix) }?.let { (key, raw) ->
+            if (raw is String) parseBookPointer(key, raw)?.audioUid?.substringBeforeLast(':') else null
+        }
+        if (bound.any { it.substringBeforeLast(':') != singleBook }) conflict = true
+        val byNumber = mutableMapOf<String, String>()
+        for (song in recents) {
+            if (song.source != "kw" || bookIdentity(song) == null) continue
+            val owner = song.audioUid
+            if (owner.substringBeforeLast(':') != singleBook) conflict = true
+            val number = kuwoChapterNumber(song.songmid) ?: continue
+            val previous = byNumber.putIfAbsent(number, owner)
+            if (previous != null && previous != owner) byNumber[number] = ""
+        }
+        return buildMap {
+            for (uid in slots) {
+                val alias = alternateChapterUid(uid) ?: continue
+                if (alias in slots || "$OWNER$alias" in values) continue
+                val number = kuwoChapterNumber(uid.removePrefix("kw_")) ?: continue
+                val owner = byNumber[number] ?: if (!conflict && singleBook != null) "$singleBook:$number" else continue
+                if (owner.isNotEmpty() && bound.add(owner)) put("$OWNER$uid", owner)
+            }
+        }
+    }
+
+    internal fun migrateLegacyChapters(context: Context, recents: Sequence<OnlineSong> = emptySequence()) = BackupStateLock.write {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val metadata = legacyChapterMetadata(prefs.all)
+        val values = prefs.all
+        val pointers = legacyChapterMetadata(values)
+        val metadata = pointers + earlierChapterOwners(values + pointers, recents)
         if (metadata.isNotEmpty()) prefs.replaceValues(metadata)
     }
 
-    internal fun parseBackup(progress: JSONObject): Map<String, Any> = buildMap {
+    internal fun parseBackup(progress: JSONObject, recents: Sequence<OnlineSong> = emptySequence()): Map<String, Any> = buildMap {
         for (key in progress.keys()) put(key, validatedBackupValue(key, progress.get(key)))
         putAll(legacyChapterMetadata(this))
         // 当前可信指针优先，避免旧版重新导出后残留的历史标记覆盖当前进度。
@@ -558,6 +615,7 @@ internal object BookListeningProgress {
             remove(key)
             if ("$OWNER$uid" !in this && bound.add(song.audioUid)) put("$OWNER$uid", song.audioUid)
         }
+        putAll(earlierChapterOwners(this, recents))
     }
 
     private fun originalUid(owner: String): String {

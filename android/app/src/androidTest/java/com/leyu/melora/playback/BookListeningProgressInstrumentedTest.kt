@@ -113,6 +113,71 @@ class BookListeningProgressInstrumentedTest {
     }
 
     @Test
+    fun upgradingNumericChaptersRestoresOlderSlotsAndDoesNotClaimMusicOrUntypedData() {
+        val last = chapter("kw", "103", "11")
+        val pointer = JSONObject().put("uid", last.uid).put("raw", last.raw).toString()
+        prefs.edit().putString("book:2:kw:11", pointer)
+            .putLong("kind:kw_101", 2L).putBoolean("completed:kw_101", true)
+            .putLong("kind:kw_102", 2L).putLong("kw_102", 27_500L)
+            .putLong("kind:kw_103", 2L).putLong("kw_103", 52_000L)
+            .putLong("kind:kw_104", 1L).putLong("kw_104", 8_000L).putLong("chapter:kw_104", 19_000L)
+            .putLong("kw_105", 7_000L).putLong("kind:kw_106", 1L).putLong("kw_106", 9_000L).commit()
+        fun checkPositions() {
+            fun read(mid: String) = BookListeningProgress.readChapter(context, chapter("kw", mid, "11"))
+            assertTrue(read("101").completed)
+            assertEquals(27_500L, read("MUSIC_102").positionMs)
+            assertEquals(52_000L, read("103").positionMs)
+            assertEquals(19_000L, read("104").positionMs)
+            assertEquals(8_000L, prefs.getLong("kw_104", 0L))
+            assertEquals(0L, read("105").positionMs)
+            assertEquals(0L, read("106").positionMs)
+            assertEquals(0L, BookListeningProgress.readChapter(context, chapter("kw", "102", "22")).positionMs)
+        }
+        BookListeningProgress.migrateLegacyChapters(context)
+        checkPositions()
+        val upgraded = prefs.all
+        BookListeningProgress.migrateLegacyChapters(context)
+        assertEquals(upgraded, prefs.all)
+        val archive = BookListeningProgress.backupSnapshot(context)
+        prefs.edit().clear().commit()
+        BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(archive))
+        checkPositions()
+    }
+
+    @Test
+    fun historicalOwnerWithoutAValidCurrentBookCannotClaimOtherChapters() {
+        val legacy = JSONObject().put("kind:kw_101", 2L).put("kw_101", 20_000L)
+            .put("chapter:owner:kw:11:kw_101", 1L).put("kind:kw_102", 2L).put("kw_102", 25_000L)
+        BookListeningProgress.restoreBackup(context, BookListeningProgress.parseBackup(legacy))
+        assertEquals(20_000L, BookListeningProgress.readChapter(context, chapter("kw", "101", "11")).positionMs)
+        assertEquals(0L, BookListeningProgress.readChapter(context, chapter("kw", "102", "11")).positionMs)
+        assertEquals(25_000L, prefs.getLong("kw_102", 0L))
+    }
+
+    @Test
+    fun multiBookBackupUsesUniqueHistoryOnlyAndKeepsUnresolvedSlotsIntact() {
+        val progress = JSONObject()
+        for (album in listOf("11", "22")) {
+            val last = chapter("kw", "7$album", album)
+            progress.put("book:2:kw:$album", JSONObject().put("uid", last.uid).put("raw", last.raw).toString())
+        }
+        for (mid in 101..103) progress.put("kind:kw_$mid", 2L).put("kw_$mid", 18_000L)
+        val recents = org.json.JSONArray().put(chapter("kw", "MUSIC_101", "22").raw)
+            .put(chapter("kw", "102", "11").raw).put(chapter("kw", "MUSIC_102", "22").raw)
+        val parsed = parseBackupDocument(JSONObject().put("library", JSONObject().put("recents", recents))
+            .put("playbackProgress", progress))
+        BookListeningProgress.restoreBackup(context, requireNotNull(parsed.playbackProgress))
+        fun read(mid: String, album: String) = BookListeningProgress.readChapter(context, chapter("kw", mid, album)).positionMs
+        assertEquals(0L, read("101", "11"))
+        assertEquals(18_000L, read("101", "22"))
+        for (mid in listOf("102", "103")) {
+            assertEquals(0L, read(mid, "11"))
+            assertEquals(0L, read(mid, "22"))
+            assertEquals(18_000L, prefs.getLong("kw_$mid", 0L))
+        }
+    }
+
+    @Test
     fun migrationDoesNotClaimAnAmbiguousLegacyPositionOrOverwriteMusic() {
         val a = chapter("kw", "123", "11")
         val b = chapter("kw", "123", "22")

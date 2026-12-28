@@ -43,6 +43,10 @@ internal data class SoundTuning(
 
         private fun isBaseTone(id: String) = id == AudioEffects.OFF || AudioEffects.tones.any { it.id == id }
 
+        fun fromLegacyPreset(id: String): SoundTuning =
+            if (id == AudioEffects.hall.id) SoundTuning(concert = true)
+            else SoundTuning(tone = AudioEffects.preset(id).id)
+
         fun decode(value: JSONObject): SoundTuning {
             val gains = value.getJSONArray("manual")
             require(gains.length() == GraphicEq.frequencies.size)

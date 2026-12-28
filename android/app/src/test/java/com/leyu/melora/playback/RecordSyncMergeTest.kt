@@ -390,6 +390,23 @@ class RecordSyncMergeTest {
         assertEquals(listOf(42L, 33L), merged.recents.map { it.raw.getLong("playedAt") })
     }
 
+    @Test fun rollbackKeepsRestoredHistoryWhenTheOtherSideInheritedTheClearTime() {
+        val base = rollbackHistory(emptyList(), clearedAt = 22L)
+        val searched = rollbackHistory(emptyList(), clearedAt = 22L).apply { searchHistory = listOf("keyword") }
+        val restored = UserLibrary.decode(JSONObject()
+            .put("recents", JSONArray(listOf(playedSong("old song", 15L))))
+            .put("recentContainers", JSONArray(listOf(container("old list", 16L)))))
+
+        for ((current, returned) in listOf(restored to searched, searched to restored)) {
+            val merged = RecordSyncMerge.mergeRollback(base, current, returned)
+
+            assertEquals(0L, merged.historyClearedAt)
+            assertEquals(listOf("old song"), merged.recents.map { it.songmid })
+            assertEquals(listOf("old list"), merged.recentContainers.map { it.id })
+            assertEquals(listOf("keyword"), merged.searchHistory)
+        }
+    }
+
     @Test fun rollbackCapsLocalAndOnlineRecentHistorySeparatelyByPlayTime() {
         val limit = UserLibrary.MAX_RECENTS
         val saved = (1..limit).flatMap {

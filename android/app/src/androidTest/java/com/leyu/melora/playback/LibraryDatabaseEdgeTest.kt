@@ -32,7 +32,7 @@ class LibraryDatabaseEdgeTest {
         val context = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getFilesDir(): File = directory
         }
-        val journal = directory.resolve("backup-restore")
+        val journal = BackupRestoreTransaction.directory(context)
         try {
             BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
             removeItemData(journal.resolve(LibraryDatabase.NAME))
@@ -54,7 +54,7 @@ class LibraryDatabaseEdgeTest {
         removeGeneration(file)
         removeGeneration(libraryBackup(file))
 
-        val failure = runCatching { LibraryDatabase.verifyRollback(requireNotNull(file.parentFile)) }.exceptionOrNull()
+        val failure = runCatching { LibraryDatabase.rollbackFiles(requireNotNull(file.parentFile)) }.exceptionOrNull()
 
         assertEquals("恢复日志中的用户库损坏", failure?.message)
     }
@@ -72,7 +72,7 @@ class LibraryDatabaseEdgeTest {
                 val failure = runCatching { UserLibrary.reloadAfterRestore() }.exceptionOrNull()
 
                 assertEquals("请使用新版应用读取用户库", failure?.message)
-                val rollback = runCatching { LibraryDatabase.verifyRollback(requireNotNull(file.parentFile)) }
+                val rollback = runCatching { LibraryDatabase.rollbackFiles(requireNotNull(file.parentFile)) }
                 assertEquals("请使用新版应用读取用户库", rollback.exceptionOrNull()?.message)
                 originals.forEach { (slot, bytes) -> assertArrayEquals(slot.name, bytes, slot.readBytes()) }
             }

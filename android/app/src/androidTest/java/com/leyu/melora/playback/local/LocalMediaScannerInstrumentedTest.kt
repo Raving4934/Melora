@@ -130,7 +130,7 @@ class LocalMediaScannerInstrumentedTest {
         val local = song("healthy", "pending")
         seed(listOf(local))
         BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.LIBRARY))
-        val ready = File(context.filesDir, "backup-restore/ready")
+        val ready = BackupRestoreTransaction.directory(context).resolve("ready")
         val marker = ready.readText()
         ready.writeText("broken")
         try {

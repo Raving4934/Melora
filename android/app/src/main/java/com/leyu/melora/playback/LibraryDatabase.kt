@@ -25,10 +25,6 @@ internal object LibraryDatabase {
     private val legacyFiles = listOf(LEGACY, "$LEGACY.bak", "$LEGACY.tmp")
     val files = listOf(NAME, OTHER, "$NAME-journal", "$OTHER-journal")
 
-    // 旧 APK 的恢复日志只管理 JSON，不能用它清除回装前已经提交的 SQLite 槽。
-    fun rollbackFiles(directory: File): List<String> =
-        if (File(directory, NAME).exists() || File(directory, OTHER).exists()) files else legacyFiles
-
     private fun open(file: File, create: Boolean = false): SQLiteDatabase {
         val flags = if (create) SQLiteDatabase.CREATE_IF_NECESSARY else SQLiteDatabase.OPEN_READWRITE
         // 平台默认的损坏处理会删除数据库及关联备份。由 load 核实健康副本后再处理。
@@ -347,16 +343,17 @@ internal object LibraryDatabase {
 
     private fun readable(file: File) = readable(file) { read(file) }
 
-    /** 冷启动回滚发生在用户库绑定之前。损坏的暂存库不能替换活动文件。 */
-    fun verifyRollback(directory: File) {
+    /** 先校验暂存库。旧 APK 的日志只管理 JSON，回滚时应保留已经提交的 SQLite 槽。 */
+    fun rollbackFiles(directory: File, requireDatabase: Boolean = false): List<String> {
         val primary = File(directory, NAME)
         val backup = other(primary)
-        if (!primary.exists() && !backup.exists()) return
+        if (!requireDatabase && !primary.exists() && !backup.exists()) return legacyFiles
         val first = header(primary)
         val second = header(backup)
         check((first != null && readable(primary) != null) || (second != null && readable(backup) != null)) {
             "恢复日志中的用户库损坏"
         }
+        return files
     }
 
     private fun quarantine(file: File) {

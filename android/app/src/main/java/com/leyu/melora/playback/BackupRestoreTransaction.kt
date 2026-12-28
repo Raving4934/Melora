@@ -90,14 +90,16 @@ internal object BackupRestoreTransaction {
         check(_failure.value == null) { "请先完成上一次备份恢复" }
     }
 
-    private fun directory(context: Context) = File(context.filesDir, "backup-restore")
-    fun hasJournal(context: Context): Boolean = directory(context).exists()
+    private const val DIRECTORY = "backup-restore-sqlite"
+    internal fun directory(context: Context) = File(context.filesDir, DIRECTORY)
+    // 旧 APK 只识别旧路径。回装后留下的旧版事务发生得更晚，应当先撤销。
+    private fun journals(context: Context) = listOf(File(context.filesDir, "backup-restore"), directory(context))
+    fun hasJournal(context: Context): Boolean = journals(context).any(File::exists)
     private val allStores = Store.entries.toSet()
 
     fun recover(context: Context) = BackupStateLock.withPlaybackDeferred {
         try {
-            val journal = directory(context)
-            if (journal.exists()) {
+            for (journal in journals(context).filter(File::exists)) {
                 val committed = File(journal, "committed")
                 if (File(journal, "ready").isFile && !(committed.isFile && committed.readText() == "1")) {
                     rollback(context, journal)
@@ -105,7 +107,7 @@ internal object BackupRestoreTransaction {
                 // 先退出活动路径再删除：清理中断不能遗留可回滚已接受新业务的旧 ready 日志。
                 check(retireJournal(context, journal)) { "无法清理恢复日志" }
             }
-            directory(context).parentFile?.listFiles { file -> file.name.startsWith("backup-restore-cleanup-") }
+            context.filesDir.listFiles { file -> file.name.startsWith("backup-restore-cleanup-") }
                 ?.forEach {
                     val _ = runCatching { it.deleteRecursively() }
                 }
@@ -183,8 +185,8 @@ internal object BackupRestoreTransaction {
     /** 先确认当前偏好落盘，再原子改名保留现场；失败仍由原日志保护。 */
     fun retain(context: Context): File = BackupStateLock.withPlaybackDeferred {
         try {
-            val journal = directory(context)
-            check(journal.isDirectory) { "无法保留恢复快照，请释放存储空间后重试" }
+            val journals = journals(context).filter(File::exists)
+            check(journals.isNotEmpty() && journals.all(File::isDirectory)) { "无法保留恢复快照，请释放存储空间后重试" }
             // commit=false 也可能已更新 SharedPreferences 缓存，必须确认当前值均落盘。
             Store.entries.mapNotNull(Store::preferences).forEach { name ->
                 val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -192,11 +194,14 @@ internal object BackupRestoreTransaction {
             }
             MeloraSettings.reloadAfterRestore()
             UserLibrary.reloadAfterRestore()
-            val retained = File(context.filesDir, "backup-restore-retained-${UUID.randomUUID()}")
-            check(journal.renameTo(retained)) { "无法保留恢复快照，请释放存储空间后重试" }
+            val retained = journals.map { journal ->
+                File(context.filesDir, "backup-restore-retained-${UUID.randomUUID()}").also { saved ->
+                    check(journal.renameTo(saved)) { "无法保留恢复快照，请释放存储空间后重试" }
+                }
+            }
             BookListeningProgress.onBackupCommitted()
             _failure.value = null
-            retained
+            retained.last()
         } catch (error: Exception) {
             _failure.value = error
             throw error
@@ -205,7 +210,8 @@ internal object BackupRestoreTransaction {
 
     private fun rollback(context: Context, journal: File) {
         val marker = File(journal, "ready").readText()
-        val legacy = marker == "1"
+        val sqlite = journal.name == DIRECTORY
+        val legacy = !sqlite && marker == "1"
         val stores = if (legacy) allStores else JSONArray(marker).let { array ->
             List(array.length()) { Store.valueOf(array.getString(it)) }.toSet().also {
                 require(it.isNotEmpty() && it.size == array.length()) { "无效恢复日志" }
@@ -214,8 +220,7 @@ internal object BackupRestoreTransaction {
         // 必须一次解析全部偏好，再动用户库/音源。后一个偏好损坏也不能造成半回滚。
         val preferences = decodePreferences(journal, stores, legacy)
         if (Store.LIBRARY in stores) {
-            LibraryDatabase.verifyRollback(journal)
-            for (name in LibraryDatabase.rollbackFiles(journal)) {
+            for (name in LibraryDatabase.rollbackFiles(journal, requireDatabase = sqlite)) {
                 val saved = File(journal, name)
                 val target = File(context.filesDir, name)
                 if (saved.isFile) copyFile(saved, target) else check(!target.exists() || target.delete()) { "无法回滚用户库" }

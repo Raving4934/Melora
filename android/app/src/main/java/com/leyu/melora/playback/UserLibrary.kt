@@ -184,6 +184,12 @@ object UserLibrary {
 
     fun exportSnapshot(): String = synchronized(lock) { buildRoot().toString() }
 
+    // 迁移需要完整历史，不能使用界面裁剪过的 recents。条目发布后只会整批替换。
+    internal fun chapterMigrationHistory(): Sequence<OnlineSong> = synchronized(lock) {
+        check(::file.isInitialized) { "用户库尚未加载，无法迁移听书断点" }
+        recordedRecents.asSequence()
+    }
+
     internal fun localMediaReferences(): List<LocalMediaReference> = synchronized(lock) {
         sequenceOf(favorites.value, recordedRecents).plus(playlists.value.asSequence().map(UserPlaylist::songs))
             .flatten().filter { it.source == LocalSong.SOURCE }

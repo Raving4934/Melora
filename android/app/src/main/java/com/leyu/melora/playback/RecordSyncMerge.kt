@@ -41,8 +41,13 @@ internal object RecordSyncMerge {
         val before = base?.let { UserLibrary.buildRoot(it) } ?: JSONObject()
         val ours = UserLibrary.buildRoot(current)
         val theirs = UserLibrary.buildRoot(returned)
-        val cleared = maxOf(current.historyClearedAt, returned.historyClearedAt)
-        if (cleared > 0L) ours.put(HISTORY_CLEARED_AT, cleared)
+        // 恢复备份可能清零时间点。只有相对回装基线的改动才能覆盖另一侧。
+        val cleared = when (base?.historyClearedAt) {
+            returned.historyClearedAt -> current.historyClearedAt
+            current.historyClearedAt -> returned.historyClearedAt
+            else -> maxOf(current.historyClearedAt, returned.historyClearedAt)
+        }
+        if (cleared > 0L) ours.put(HISTORY_CLEARED_AT, cleared) else ours.remove(HISTORY_CLEARED_AT)
         for (field in libraryFields) {
             val history = historyFields[field]
             fun entries(root: JSONObject) = root.entries(field).filter {

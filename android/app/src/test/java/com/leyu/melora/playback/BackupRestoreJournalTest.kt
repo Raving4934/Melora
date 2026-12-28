@@ -28,7 +28,7 @@ class BackupRestoreJournalTest {
                 return prefs.sharedPreferences
             }
         }
-        val journal = files.resolve("backup-restore")
+        val journal = BackupRestoreTransaction.directory(context)
         try {
             BackupRestoreTransaction.prepare(context, setOf(BackupRestoreTransaction.Store.PROGRESS))
             val snapshot = journal.resolve("preferences.json")

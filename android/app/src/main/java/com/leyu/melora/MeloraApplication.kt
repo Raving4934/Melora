@@ -95,13 +95,6 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
             Log.e(TAG, "启动恢复未完成，已保留现场", error)
             return
         }
-        runStartupStep("听书断点迁移") {
-            val migration = getSharedPreferences("melora-migration", MODE_PRIVATE)
-            if (!migration.getBoolean(KEY_CHAPTER_OWNERS, false)) {
-                BookListeningProgress.migrateLegacyChapters(this)
-                migration.edit { putBoolean(KEY_CHAPTER_OWNERS, true) }
-            }
-        }
         if (startupReady.isCompleted) {
             val warning = BackupManager.syncRestoredRuntime(
                 this, emptySet(), rescanLocalMedia = keepCurrent || scanBefore != LocalScanSettings(),
@@ -129,6 +122,19 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
                         }
                     },
                 ).forEach { it.await() }
+            }
+            runStartupStep("听书断点迁移") {
+                val migration = getSharedPreferences("melora-migration", MODE_PRIVATE)
+                // 同版回装前可能运行过旧 APK，并新增了没有归属的章节。
+                @Suppress("DEPRECATION")
+                val updatedAt = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+                if (migration.getLong(KEY_CHAPTER_OWNERS, -1L) != updatedAt) {
+                    BookListeningProgress.migrateLegacyChapters(this, UserLibrary.chapterMigrationHistory())
+                    migration.edit {
+                        putLong(KEY_CHAPTER_OWNERS, updatedAt)
+                        remove("chapter-progress-owners")
+                    }
+                }
             }
             runStartupStep("歌单更新") { PlaylistAutoUpdate.init(this) }
             runStartupStep("自动备份") { BackupSchedule.load(this) }
@@ -199,7 +205,7 @@ class MeloraApplication : Application(), SingletonImageLoader.Factory {
 
     private companion object {
         const val TAG = "MeloraStartup"
-        const val KEY_CHAPTER_OWNERS = "chapter-progress-owners"
+        const val KEY_CHAPTER_OWNERS = "chapter-owners-updated-at"
         const val KEY_LEGACY_PRESETS_REMOVED = "legacy-preset-sources-removed"
         val LEGACY_PRESET_IDS = listOf("xinghai.js", "yuxi.js")
     }
