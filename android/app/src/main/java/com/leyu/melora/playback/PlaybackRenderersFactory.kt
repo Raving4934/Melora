@@ -31,6 +31,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import com.leyu.melora.playback.local.NativeFlacDecoder
+import com.leyu.melora.playback.local.sourceMimeType
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -70,14 +71,14 @@ internal class PlaybackRenderersFactory(
 
             // 在解封装后接收完整 FLAC 帧。本地、缓存和在线共用同一时间线与输出轨。
             override fun supportsFormat(selector: MediaCodecSelector, format: Format): Int {
-                if (format.sampleMimeType != MimeTypes.AUDIO_FLAC) return super.supportsFormat(selector, format)
+                if (format.sourceMimeType != MimeTypes.AUDIO_FLAC) return super.supportsFormat(selector, format)
                 return RendererCapabilities.create(
                     if (format.cryptoType != C.CRYPTO_TYPE_NONE) C.FORMAT_UNSUPPORTED_DRM else C.FORMAT_HANDLED,
                 )
             }
 
             override fun shouldUseBypass(format: Format) =
-                format.sampleMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format)
+                format.sourceMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format)
 
             override fun onDisabled() {
                 flac?.close()
@@ -98,7 +99,7 @@ internal class PlaybackRenderersFactory(
 
             override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
                 flac?.close()
-                flac = if (format.sampleMimeType == MimeTypes.AUDIO_FLAC) {
+                flac = if (format.sourceMimeType == MimeTypes.AUDIO_FLAC) {
                     try {
                         NativeFlacDecoder(format)
                     } catch (error: IOException) {
@@ -119,13 +120,16 @@ internal class PlaybackRenderersFactory(
                 isDecodeOnlyBuffer: Boolean, isLastBuffer: Boolean, format: Format,
             ): Boolean {
                 val decoder = flac
-                val output = if (decoder == null || isDecodeOnlyBuffer) buffer else try {
-                    decoder.decode(checkNotNull(buffer))
+                // Media3 以帧起点判断是否跳过。覆盖定位点的 FLAC 帧仍有需要播放的尾部。
+                val timeUs = if (decoder != null && isDecodeOnlyBuffer) lastResetPositionUs else bufferPresentationTimeUs
+                val output = if (decoder == null) buffer else try {
+                    decoder.decode(checkNotNull(buffer), timeUs - bufferPresentationTimeUs)
                 } catch (error: IOException) {
                     throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODING_FAILED)
                 }
                 return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, output, bufferIndex,
-                    bufferFlags, sampleCount, bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format)
+                    bufferFlags, sampleCount, timeUs, isDecodeOnlyBuffer && (decoder == null || output?.limit() == 0),
+                    isLastBuffer, format)
             }
 
             override fun handleMessage(messageType: Int, message: Any?) {

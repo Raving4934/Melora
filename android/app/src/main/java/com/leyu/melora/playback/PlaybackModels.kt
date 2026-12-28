@@ -8,6 +8,7 @@ import androidx.media3.common.Player
 import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
+import com.leyu.melora.playback.local.sourceMimeType
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
@@ -393,7 +394,7 @@ data class AudioSpecification(
             if (format.sampleMimeType == com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE) {
                 return AudioSpecification("audio/dsd", format.sampleRate * 8, format.averageBitrate, bitDepth = 1, channelCount = format.channelCount)
             }
-            return AudioSpecification(format.sampleMimeType, format.sampleRate, format.averageBitrate, pcmDepth(format.pcmEncoding), format.channelCount)
+            return AudioSpecification(format.sourceMimeType, format.sampleRate, format.averageBitrate, pcmDepth(format.pcmEncoding), format.channelCount)
         }
 
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

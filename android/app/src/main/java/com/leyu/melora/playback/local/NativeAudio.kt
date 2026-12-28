@@ -165,6 +165,7 @@ private object NativeAudio {
 internal class NativeFlacDecoder(format: Format) : Closeable {
     val pcmFormat: Format
     private val pcm: ByteBuffer
+    private val frameBytes: Int
     private var handle: Long
 
     init {
@@ -193,19 +194,26 @@ internal class NativeFlacDecoder(format: Format) : Closeable {
         pcmFormat = format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).setCodecs(null)
             .setInitializationData(emptyList()).setSampleRate(info.sampleRate).setChannelCount(info.channels)
             .setChannelMask(mask).setPcmEncoding(encoding).build()
-        pcm = ByteBuffer.allocateDirect(info.maxBlockSizeSamples * info.channels * width).order(ByteOrder.nativeOrder())
+        frameBytes = info.channels * width
+        pcm = ByteBuffer.allocateDirect(info.maxBlockSizeSamples * frameBytes).order(ByteOrder.nativeOrder())
         pcm.limit(0)
         handle = NativeAudio.flacOpen(header.copyOfRange(8, 42))
         if (handle == 0L) throw IOException("FLAC 解码器初始化失败")
     }
 
-    fun decode(input: ByteBuffer): ByteBuffer {
-        if (input.hasRemaining()) {
+    fun decode(input: ByteBuffer, trimUs: Long = 0): ByteBuffer {
+        if (!input.hasRemaining()) return pcm
+        // 帧时间戳按微秒取整。只有新包能裁剪，短写重试须保留已消费的位置。
+        val skip = (trimUs * pcmFormat.sampleRate + 500_000) / 1_000_000
+        if (skip >= pcm.capacity() / frameBytes) {
+            pcm.limit(0)
+        } else {
             val size = NativeAudio.flacDecode(handle, input, input.position(), input.remaining(), pcm)
             if (size <= 0) throw IOException("FLAC 帧解码失败 ($size)")
-            pcm.clear().limit(size)
-            input.position(input.limit())
+            val offset = skip.toInt() * frameBytes
+            if (offset >= size) pcm.limit(0) else pcm.limit(size).position(offset)
         }
+        input.position(input.limit())
         return pcm
     }
 

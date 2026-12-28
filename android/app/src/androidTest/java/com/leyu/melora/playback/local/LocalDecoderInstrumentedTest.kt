@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraDataSourceFactory
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.AudioOutputProbe
 import com.leyu.melora.playback.AudioOutputSignal
 import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.DsdToPcmPipeline
@@ -90,7 +91,12 @@ class LocalDecoderInstrumentedTest {
                 assertArrayEquals(expected, actual)
                 assertFalse(decoder.decode(input).hasRemaining())
 
-                decoder.decode(input.apply { position(1) }).get()
+                // 48 kHz 下 250 µs 正好 12 个采样帧，重试不能再次裁剪。
+                val sampleBytes = expected.size / 32
+                decoder.decode(input.apply { position(1) }, 250).get()
+                assertEquals(20 * sampleBytes - 1, decoder.decode(input, 250).remaining())
+                assertEquals(0, decoder.decode(input.apply { position(1) }, 667).limit())
+                assertEquals(sampleBytes, decoder.decode(input.apply { position(1) }, 646).remaining())
                 decoder.flush()
                 assertFalse(pcm.hasRemaining())
                 input.put(packet.size, (packet.last().toInt() xor 1).toByte())
@@ -444,10 +450,17 @@ class LocalDecoderInstrumentedTest {
         play(files.map { fixture("audio/$it") }, listOf("ALAC", null, "WMA", null))
     }
 
+    @Test fun flacSeekInsideFinalBlockWritesOnlyRemainingSamples() {
+        // 1 秒的 48 kHz 单声道静音，最后一个 FLAC 块从 960 ms 开始。
+        val file = fixture("audio/fixture-16.flac")
+        assertEquals(20L * 48 * 2, play(listOf(file), listOf(null), startMs = 980))
+    }
+
     private fun play(
         files: List<File>,
         codecs: List<String?>,
-    ) {
+        startMs: Long = 0,
+    ): Long {
         val items = files.map { file ->
             val uid = "local_" + root.name + file.name
             val raw = JSONObject().put("localUri", Uri.fromFile(file).toString())
@@ -457,12 +470,14 @@ class LocalDecoderInstrumentedTest {
         val done = CountDownLatch(1)
         var failure: PlaybackException? = null
         lateinit var player: ExoPlayer
+        lateinit var probe: AudioOutputProbe
         try {
             instrumentation.runOnMainSync {
                 val effects = PcmEffectsAudioProcessor()
                 val renderers = PlaybackRenderersFactory(context, effects)
+                probe = renderers.outputProbe
                 player = ExoPlayer.Builder(context, renderers)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build()
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory, meloraExtractorsFactory())).build()
                 player.volume = 0f
                 player.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) { failure = error; done.countDown() }
@@ -470,7 +485,7 @@ class LocalDecoderInstrumentedTest {
                         if (playbackState == Player.STATE_ENDED) done.countDown()
                     }
                 })
-                player.setMediaItems(items)
+                player.setMediaItems(items, 0, startMs)
                 player.prepare()
                 player.play()
             }
@@ -480,6 +495,12 @@ class LocalDecoderInstrumentedTest {
                 val result = requireNotNull(TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri))
                 assertEquals(files[index].name, codecs[index], result.decodedSource?.codecLabel)
             }
+            lateinit var sample: androidx.media3.exoplayer.PlayerMessage
+            instrumentation.runOnMainSync {
+                sample = player.createMessage(probe.renderer).setType(AudioOutputProbe.CHECK_OUTPUT).send()
+            }
+            assertTrue(sample.blockUntilDelivered(5_000))
+            return probe.snapshot.writtenBytes
         } finally {
             instrumentation.runOnMainSync { player.release() }
             TrackRegistry.forget(items.map { it.mediaId })

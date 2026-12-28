@@ -2,6 +2,7 @@ package com.leyu.melora.playback.local
 
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
@@ -10,10 +11,14 @@ import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.ForwardingExtractor
+import androidx.media3.extractor.ForwardingExtractorOutput
+import androidx.media3.extractor.ForwardingTrackOutput
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.flac.FlacExtractor
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -33,8 +38,29 @@ internal fun meloraExtractorsFactory(): ExtractorsFactory {
     return ExtractorsFactory {
         val base = defaults.createExtractors()
         Array(base.size + 1) { index ->
-            if (index == 0) MeloraDsdExtractor() else base[index - 1]
+            if (index == 0) return@Array MeloraDsdExtractor()
+            val extractor = base[index - 1]
+            if (extractor is FlacExtractor) SeekableFlacExtractor(extractor) else extractor
         }
+    }
+}
+
+// Media3 的 SampleQueue 对 audio/flac 会整帧丢弃定位点之前的数据。
+// 仅在内部标记裸 FLAC 帧需要预读，让队列保留覆盖定位点的帧交给解码器裁剪。
+private const val MELORA_FLAC_MIME_TYPE = "audio/x-melora-flac"
+internal val Format.sourceMimeType: String?
+    get() = if (sampleMimeType == MELORA_FLAC_MIME_TYPE) MimeTypes.AUDIO_FLAC else sampleMimeType
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class SeekableFlacExtractor(source: FlacExtractor) : ForwardingExtractor(source) {
+    override fun init(output: ExtractorOutput) {
+        super.init(object : ForwardingExtractorOutput(output) {
+            override fun track(id: Int, type: Int) = object : ForwardingTrackOutput(super.track(id, type)) {
+                override fun format(format: Format) {
+                    super.format(format.buildUpon().setSampleMimeType(MELORA_FLAC_MIME_TYPE).build())
+                }
+            }
+        })
     }
 }
 
