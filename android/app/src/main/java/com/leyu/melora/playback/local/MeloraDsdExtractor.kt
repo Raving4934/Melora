@@ -65,9 +65,14 @@ internal val Format.sourceMimeType: String?
     }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun Format.outputFormat(): Format = if (sampleMimeType == MELORA_PCM_MIME_TYPE) {
-    buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).build()
-} else this
+internal fun Format.outputFormat(decodedRate: Int = sampleRate): Format = when {
+    sampleMimeType == MELORA_PCM_MIME_TYPE -> buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).build()
+    // 隐式 SBR 以 AAC 核心采样率记录首尾填充，解码器实际按双倍采样率交付 PCM。
+    sampleMimeType == MimeTypes.AUDIO_AAC && codecs == "mp4a.40.2" && sampleRate > 0 &&
+        decodedRate.toLong() == 2L * sampleRate && maxOf(encoderDelay, encoderPadding) in 1..Int.MAX_VALUE / 2 ->
+        buildUpon().setEncoderDelay(encoderDelay * 2).setEncoderPadding(encoderPadding * 2).build()
+    else -> this
+}
 
 internal data class PcmTrackEnd(val timeUs: Long)
 

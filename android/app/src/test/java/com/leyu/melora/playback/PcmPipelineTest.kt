@@ -14,9 +14,11 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import com.google.common.primitives.ImmutableIntArray
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
 import com.leyu.melora.playback.local.PcmTrackEnd
+import com.leyu.melora.playback.local.outputFormat
 import com.leyu.melora.playback.local.withPcmEnd
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.UsbDirectAudioOutputTest.FakeBridge
@@ -334,6 +336,39 @@ class PcmPipelineTest {
         val original = ByteArray(1200) { (it * 37).toByte() }
         assertArrayEquals(original, render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
             data(original.size).put(original).apply { flip() }, rate = 384_000).array())
+    }
+
+    @Test fun repeatedDecoderConfigPreservesPartialTrimButReplayStartsFresh() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val format = playback.config.format.buildUpon().setEncoderDelay(4096).setEncoderPadding(1152).build()
+            val block = ByteArray(4096) { (it * 17).toByte() }
+            val uid = Any()
+            repeat(2) { pass ->
+                val offset = pass * 1_000_000L
+                playback.sink.setOutputStreamOffsetUs(offset)
+                val config = AudioSink.AudioSinkConfig.Builder(format).setMediaPeriodId(MediaPeriodId(uid, pass.toLong())).build()
+                repeat(4) { frame ->
+                    if (frame < 2) playback.sink.configure(config.buildUpon().build())
+                    playback.write(data(block.size).put(block).apply { flip() }, offset + frame * 2048L * 1_000_000 / 48_000)
+                }
+            }
+            playback.finish()
+            val trimmed = block + block.copyOf(2 * (2048 - 1152))
+            assertArrayEquals(trimmed + trimmed, playback.bytes.toByteArray())
+        }
+    }
+
+    @Test fun implicitSbrUsesDecodedFramesForBothTrimsOnlyAtDoubleRate() {
+        val aac = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("mp4a.40.2")
+            .setSampleRate(24_000).setEncoderDelay(2048).setEncoderPadding(576).build()
+        assertSame(aac, aac.outputFormat())
+        assertSame(aac, aac.outputFormat(44_100))
+        val he = aac.outputFormat(48_000)
+        assertEquals(4096, he.encoderDelay)
+        assertEquals(1152, he.encoderPadding)
+        assertEquals(48_000, 26 * 2048 - he.encoderDelay - he.encoderPadding)
+        val explicit = aac.buildUpon().setCodecs("mp4a.40.5").build()
+        assertSame(explicit, explicit.outputFormat(48_000))
     }
 
     @Test fun pcmEndAccountsForCodecDelayOnceAndPreservesExistingTrims() {

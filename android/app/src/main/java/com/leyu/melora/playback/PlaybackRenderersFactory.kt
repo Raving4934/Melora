@@ -123,7 +123,10 @@ internal class PlaybackRenderersFactory(
                         throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)
                     }
                 } else null
-                super.onOutputFormatChanged(flac?.pcmFormat ?: format.outputFormat(), mediaFormat)
+                val rate = if (mediaFormat?.containsKey(MediaFormat.KEY_SAMPLE_RATE) == true) {
+                    mediaFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                } else format.sampleRate
+                super.onOutputFormatChanged(flac?.pcmFormat ?: format.outputFormat(rate), mediaFormat)
             }
 
             override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {

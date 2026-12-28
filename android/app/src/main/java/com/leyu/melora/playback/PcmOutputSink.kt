@@ -52,7 +52,11 @@ internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
         .setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(sourceEncoding)
         .setSampleRate(if (format.sampleRate % 44_100 == 0) 88_200 else 96_000).build()
     private val channels = mapping?.length() ?: pcm.channelCount
-    val key = config.timeline.mediaItemForPeriod(config.mediaPeriodId?.periodUid)?.signalKey()
+    private val period = config.mediaPeriodId
+    val key = config.timeline.mediaItemForPeriod(period?.periodUid)?.signalKey()
+
+    fun samePcm(other: PlaybackInput): Boolean = period != null && period == other.period &&
+        format.sampleMimeType == MimeTypes.AUDIO_RAW && format == other.format && mapping == other.mapping && key == other.key
 
     fun preferredPcm(wide: Boolean): Format {
         val encoding = when (sourceEncoding) {
@@ -115,7 +119,10 @@ internal class PcmOutputSink(
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offsetUs = outputStreamOffsetUs }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
-        config = PlaybackInput(audioSinkConfig)
+        val next = PlaybackInput(audioSinkConfig)
+        // 同一播放段可能在首帧后再次上报相同格式。重建会丢掉尚未裁完的编码器延迟。
+        if (!newTrack && config?.samePcm(next) == true) return
+        config = next
         newTrack = true
         failedDsd = null
     }
