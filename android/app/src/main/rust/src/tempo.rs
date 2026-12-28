@@ -65,13 +65,13 @@ impl Tempo {
     }
 }
 
-trait Pcm: Copy + Default {
+trait Pcm: Copy + Default + PartialEq {
     const BYTES: usize;
     const INTEGER: bool;
 
     fn decode(bytes: &[u8]) -> Self;
     fn encode(self, bytes: &mut [u8]);
-    fn mean(samples: &[Self], inverse: f32, exact: bool) -> Self;
+    fn mean<const STEP: usize>(samples: &[Self], inverse: f32, exact: bool) -> Self;
     fn distance(left: Self, right: Self) -> f64;
     fn frame_distance(left: &[Self], right: &[Self]) -> f64;
     fn blend(left: Self, right: Self, left_weight: u64, right_weight: u64) -> Self;
@@ -89,9 +89,13 @@ impl Pcm for i16 {
         bytes.copy_from_slice(&self.to_le_bytes());
     }
 
-    fn mean(samples: &[Self], _: f32, _: bool) -> Self {
-        let sum: i32 = samples.iter().map(|&sample| sample as i32).sum();
-        (sum / samples.len() as i32) as Self
+    fn mean<const STEP: usize>(samples: &[Self], _: f32, _: bool) -> Self {
+        let sum: i32 = samples
+            .iter()
+            .step_by(STEP)
+            .map(|&sample| sample as i32)
+            .sum();
+        (sum / (samples.len() / STEP) as i32) as Self
     }
 
     fn distance(left: Self, right: Self) -> f64 {
@@ -122,14 +126,19 @@ impl Pcm for f32 {
         bytes.copy_from_slice(&self.to_le_bytes());
     }
 
-    fn mean(samples: &[Self], inverse: f32, exact: bool) -> Self {
+    fn mean<const STEP: usize>(samples: &[Self], inverse: f32, exact: bool) -> Self {
         if exact {
             let sum = samples
                 .iter()
+                .step_by(STEP)
                 .fold(0.0_f64, |sum, &sample| sum + sample as f64);
-            (sum / samples.len() as f64) as Self
+            (sum / (samples.len() / STEP) as f64) as Self
         } else {
-            samples.iter().fold(0.0_f32, |sum, &sample| sum + sample) * inverse
+            samples
+                .iter()
+                .step_by(STEP)
+                .fold(0.0_f32, |sum, &sample| sum + sample)
+                * inverse
         }
     }
 
@@ -210,31 +219,11 @@ impl<T: Pcm> PitchSearch<T> {
     }
 
     fn find(&mut self, input: &[T], channels: usize) -> usize {
-        let mut score = if self.skip > EXACT_SKIP_LIMIT {
-            self.hierarchical(input, channels)
-        } else if self.skip == 1 && channels == 1 {
-            exact_search(input, self.min, self.max)
-        } else {
-            average(input, self.skip * channels, &mut self.base, true);
-            let coarse = exact_search(&self.base, self.min / self.skip, self.max / self.skip);
-            if self.skip == 1 {
-                coarse
-            } else {
-                let center = coarse.period * self.skip;
-                let radius = 4 * self.skip;
-                let search_input = if channels == 1 {
-                    input
-                } else {
-                    average(input, channels, &mut self.base, true);
-                    &self.base
-                };
-                exact_search(
-                    search_input,
-                    center.saturating_sub(radius).max(self.min),
-                    (center + radius).min(self.max),
-                )
-            }
-        };
+        let mut score = self.search::<1>(input, channels);
+        // 左右相消会让单声道周期搜索失去信息。用左声道重算，淡化仍保留双声道。
+        if channels == 2 && score.max_diff == 0.0 && has_signal(input) {
+            score = self.search::<2>(input, channels);
+        }
         if score.period == 0 {
             score.period = self.min;
         }
@@ -250,11 +239,39 @@ impl<T: Pcm> PitchSearch<T> {
         }
     }
 
-    fn hierarchical(&mut self, input: &[T], channels: usize) -> PitchScore {
+    fn search<const STEP: usize>(&mut self, input: &[T], channels: usize) -> PitchScore {
+        if self.skip > EXACT_SKIP_LIMIT {
+            self.hierarchical::<STEP>(input, channels)
+        } else if self.skip == 1 && channels == 1 {
+            exact_search(input, self.min, self.max)
+        } else {
+            average::<_, STEP>(input, self.skip * channels, &mut self.base, true);
+            let coarse = exact_search(&self.base, self.min / self.skip, self.max / self.skip);
+            if self.skip == 1 {
+                coarse
+            } else {
+                let center = coarse.period * self.skip;
+                let radius = 4 * self.skip;
+                let search_input = if channels == 1 {
+                    input
+                } else {
+                    average::<_, STEP>(input, channels, &mut self.base, true);
+                    &self.base
+                };
+                exact_search(
+                    search_input,
+                    center.saturating_sub(radius).max(self.min),
+                    (center + radius).min(self.max),
+                )
+            }
+        }
+    }
+
+    fn hierarchical<const STEP: usize>(&mut self, input: &[T], channels: usize) -> PitchScore {
         let base_skip = self.base_skip;
         let coarse_skip = base_skip * self.coarse_factor;
-        average(input, channels * base_skip, &mut self.base, false);
-        average(&self.base, self.coarse_factor, &mut self.coarse, false);
+        average::<_, STEP>(input, channels * base_skip, &mut self.base, false);
+        average::<_, 1>(&self.base, self.coarse_factor, &mut self.coarse, false);
 
         let coarse = wide_search(
             &self.coarse,
@@ -263,7 +280,7 @@ impl<T: Pcm> PitchSearch<T> {
         );
         let mut neighborhood_max = coarse.max_diff;
         let (base_center, base_radius) = if self.mid_step > 1 {
-            average(&self.base, self.mid_step, &mut self.mid, false);
+            average::<_, 1>(&self.base, self.mid_step, &mut self.mid, false);
             let mid_skip = base_skip * self.mid_step;
             let center = (coarse.period * self.coarse_factor + self.mid_step / 2) / self.mid_step;
             let radius = (4 * self.coarse_factor).div_ceil(self.mid_step);
@@ -291,6 +308,7 @@ impl<T: Pcm> PitchSearch<T> {
         let center = base.period * base_skip;
         let radius = base_skip + 1;
         let stride = base_skip * channels;
+        let score_channels = channels / STEP;
         let mut best = PitchScore {
             period: self.min,
             min_diff: f64::INFINITY,
@@ -303,9 +321,9 @@ impl<T: Pcm> PitchSearch<T> {
             let difference: f64 = left
                 .chunks(stride)
                 .zip(right.chunks(stride))
-                .map(|(a, b)| T::frame_distance(&a[..channels], &b[..channels]))
+                .map(|(a, b)| T::frame_distance(&a[..score_channels], &b[..score_channels]))
                 .sum();
-            let average = difference / (period.div_ceil(base_skip) * channels) as f64;
+            let average = difference / (period.div_ceil(base_skip) * score_channels) as f64;
             if average < best.min_diff {
                 best.min_diff = average;
                 best.period = period;
@@ -324,11 +342,20 @@ impl<T: Pcm> PitchSearch<T> {
     }
 }
 
-fn average<T: Pcm>(input: &[T], stride: usize, output: &mut [T], exact: bool) {
-    let inverse = 1.0 / stride as f32;
+fn average<T: Pcm, const STEP: usize>(input: &[T], stride: usize, output: &mut [T], exact: bool) {
+    let inverse = STEP as f32 / stride as f32;
     for (samples, result) in input.chunks_exact(stride).zip(output) {
-        *result = T::mean(samples, inverse, exact);
+        *result = T::mean::<STEP>(samples, inverse, exact);
     }
+}
+
+fn has_signal<T: Pcm>(input: &[T]) -> bool {
+    let (blocks, tail) = input.as_chunks::<32>();
+    blocks.iter().any(|block| {
+        block
+            .iter()
+            .fold(false, |found, &x| found | (x != T::default()))
+    }) || tail.iter().any(|&x| x != T::default())
 }
 
 fn pitch_difference<T: Pcm>(samples: &[T], period: usize) -> f64 {
@@ -691,6 +718,77 @@ mod tests {
                 "rate={rate} channels={channels} speed={speed}"
             );
         }
+    }
+
+    #[test]
+    fn stereo_tracks_that_cancel_in_mono_use_one_channel_for_pitch_matching() {
+        for (rate, float) in [
+            (8_000, false),
+            (48_000, false),
+            (48_000, true),
+            (192_000, true),
+        ] {
+            let mut mono = Vec::new();
+            let mut stereo = Vec::new();
+            let sample_bytes = if float { 4 } else { 2 };
+            for frame in 0..rate / 10 + 13 {
+                let t = std::f64::consts::TAU * 997.0 * frame as f64 / rate as f64;
+                if float {
+                    let sample = (t.sin() * 0.4) as f32;
+                    mono.extend_from_slice(&sample.to_le_bytes());
+                    stereo.extend_from_slice(&sample.to_le_bytes());
+                    stereo.extend_from_slice(&(-sample).to_le_bytes());
+                } else {
+                    let sample = (t.sin() * 12_000.0) as i16;
+                    mono.extend_from_slice(&sample.to_le_bytes());
+                    stereo.extend_from_slice(&sample.to_le_bytes());
+                    stereo.extend_from_slice(&(-sample).to_le_bytes());
+                }
+            }
+            for speed in [0.5, 1.5, 2.0] {
+                let mut mono_tempo = Tempo::new(rate, 1, speed, 1.0, rate, float);
+                let mut stereo_tempo = Tempo::new(rate, 2, speed, 1.0, rate, float);
+                let mono = collect(&mut mono_tempo, &mono, 131 * sample_bytes);
+                let stereo = collect(&mut stereo_tempo, &stereo, 73 * 2 * sample_bytes);
+                assert_eq!(mono.len() * 2, stereo.len(), "rate {rate}, speed {speed}");
+                for (index, (sample, pair)) in mono
+                    .chunks_exact(sample_bytes)
+                    .zip(stereo.chunks_exact(2 * sample_bytes))
+                    .enumerate()
+                {
+                    let (left, right) = pair.split_at(sample_bytes);
+                    assert_eq!(left, sample, "left at {index}, rate {rate}, speed {speed}");
+                    if float {
+                        let a = f32::from_le_bytes(left.try_into().unwrap());
+                        let b = f32::from_le_bytes(right.try_into().unwrap());
+                        assert_eq!(a, -b);
+                    } else {
+                        let a = i16::from_le_bytes(left.try_into().unwrap());
+                        let b = i16::from_le_bytes(right.try_into().unwrap());
+                        assert_eq!(a, -b);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stereo_sum_with_a_valid_period_keeps_using_both_channels() {
+        let rate = 48_000;
+        let mut search = PitchSearch::<f32>::new(rate);
+        let input: Vec<_> = (0..2 * search.max)
+            .flat_map(|frame| {
+                let t = std::f64::consts::TAU * frame as f64 / rate as f64;
+                let side = (0.4 * (997.0 * t).sin()) as f32;
+                let mid = (0.0125 * (181.0 * t).sin()) as f32;
+                [side + mid, -0.92 * side + mid]
+            })
+            .collect();
+        let stereo = search.search::<1>(&input, 2);
+        let left = search.search::<2>(&input, 2);
+        assert!(stereo.max_diff > 0.0);
+        assert_ne!(stereo.period, left.period);
+        assert_eq!(search.find(&input, 2), stereo.period);
     }
 
     #[test]
