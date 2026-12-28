@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import com.google.common.primitives.ImmutableIntArray
+import com.leyu.melora.playback.local.AacTrackEnd
 import com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
 import com.leyu.melora.playback.usb.UsbDirectAudioOutputTest.FakeBridge
@@ -336,6 +337,24 @@ class PcmPipelineTest {
         val original = ByteArray(1200) { (it * 37).toByte() }
         assertArrayEquals(original, render(C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT,
             data(original.size).put(original).apply { flip() }, rate = 384_000).array())
+    }
+
+    @Test fun aacTailUsesTheOutputStreamClockAndOriginalBufferPositionAcrossShortWrites() {
+        // 48 kHz 单声道，最后一包从 1,002,666 us 开始。最后一个解码帧只有 896 个采样有效。
+        val packet = ByteArray(2048) { (it * 197).toByte() }
+        for (endUs in listOf(1_021_333L, 1_024_000L)) {
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                val format = playback.config.format.buildUpon().setCustomData(AacTrackEnd(endUs)).build()
+                val offset = 10_000_000L
+                playback.sink.setOutputStreamOffsetUs(offset)
+                playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                val buffer = data(16 + packet.size).apply { position(16); put(packet); position(16) }
+                playback.write(buffer, offset + 1_002_666L)
+                playback.finish()
+                val valid = if (endUs == 1_021_333L) 896 else 1024
+                assertArrayEquals(packet.copyOf(2 * valid), playback.bytes.toByteArray())
+            }
+        }
     }
 
     @Test fun rawPcmIsByteExactAcrossShortWritesAndTrimOnlyRemovesSongPadding() {

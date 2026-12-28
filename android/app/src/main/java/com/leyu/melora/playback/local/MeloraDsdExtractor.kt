@@ -68,15 +68,33 @@ internal fun Format.outputFormat(): Format = if (sampleMimeType == MELORA_PCM_MI
     buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).build()
 } else this
 
+internal data class AacTrackEnd(val timeUs: Long)
+
 @androidx.annotation.OptIn(UnstableApi::class)
 private class SampleAccurateExtractor(source: Extractor) : ForwardingExtractor(source) {
+    private val mp4 = source is Mp4Extractor
+
     override fun init(output: ExtractorOutput) {
         super.init(object : ForwardingExtractorOutput(output) {
             override fun track(id: Int, type: Int): TrackOutput {
                 val target = super.track(id, type)
                 if (type != C.TRACK_TYPE_AUDIO) return target
                 return object : ForwardingTrackOutput(target) {
+                    private var durationUs = C.TIME_UNSET
+
+                    override fun durationUs(durationUs: Long) {
+                        this.durationUs = durationUs
+                        super.durationUs(durationUs)
+                    }
+
                     override fun format(format: Format) {
+                        // MP4 末包可能短于解码帧。时间戳含预热，已标注的尾部填充由原管线处理。
+                        if (mp4 && format.sampleMimeType == MimeTypes.AUDIO_AAC && format.codecs == "mp4a.40.2" &&
+                            durationUs > 0 && format.sampleRate > 0 && format.encoderDelay > 0 &&
+                            format.encoderPadding == 0 && format.customData == null) {
+                            val delayUs = Util.sampleCountToDurationUs(format.encoderDelay.toLong(), format.sampleRate)
+                            return super.format(format.buildUpon().setCustomData(AacTrackEnd(durationUs + delayUs)).build())
+                        }
                         val type = when (format.sampleMimeType) {
                             MimeTypes.AUDIO_FLAC -> MELORA_FLAC_MIME_TYPE
                             MimeTypes.AUDIO_RAW -> MELORA_PCM_MIME_TYPE

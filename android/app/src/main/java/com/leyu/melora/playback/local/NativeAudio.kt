@@ -167,19 +167,20 @@ private object NativeAudio {
 
 // 两端均相对原始包起点取最近采样帧。短写重试只能继续向前，不能重新裁掉一段。
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun ByteBuffer.trimPcm(format: Format, startUs: Long, endUs: Long) {
+internal fun ByteBuffer.trimPcm(format: Format, startUs: Long, endUs: Long, origin: Int = 0) {
     if (startUs <= 0 && endUs == Long.MAX_VALUE) return
     val frameBytes = Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
     val rate = format.sampleRate
-    val durationUs = limit() / frameBytes * 1_000_000L / rate
+    val durationUs = (limit() - origin) / frameBytes * 1_000_000L / rate
+    if (startUs <= 0 && endUs >= durationUs) return
     fun offset(timeUs: Long): Int = when {
-        timeUs <= 0 -> 0
+        timeUs <= 0 -> origin
         timeUs > durationUs -> limit()
-        else -> ((timeUs * rate + 500_000) / 1_000_000).toInt() * frameBytes
+        else -> origin + ((timeUs * rate + 500_000) / 1_000_000).toInt() * frameBytes
     }
     val start = offset(startUs)
     val end = offset(endUs)
-    if (start >= end) limit(0) else limit(end).position(maxOf(position(), start))
+    if (start >= end) limit(origin) else limit(end).position(maxOf(position(), start))
 }
 
 /** Media3 为 FLAC 每次提交一个完整帧。压缩包消费后，短写重试沿用同一个 PCM 缓冲。 */
