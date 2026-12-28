@@ -444,22 +444,6 @@ static int fill_pcm(MeloraAudio *audio)
     return interrupted(audio) ? AVERROR_EXIT : 0;
 }
 
-static void reset_decode(MeloraAudio *audio, AVCodecContext *decoder)
-{
-    avcodec_free_context(&audio->decoder);
-    audio->decoder = decoder;
-    av_packet_unref(audio->packet);
-    av_frame_unref(audio->frame);
-    swr_free(&audio->resampler);
-    av_channel_layout_uninit(&audio->resampler_input_layout);
-    audio->pcm_size = 0;
-    audio->pcm_offset = 0;
-    audio->drain_sent = false;
-    audio->decoder_eof = false;
-    audio->eof = false;
-    audio->failed = false;
-}
-
 static void close_audio(MeloraAudio *audio)
 {
     if (!audio)
@@ -557,6 +541,11 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
 failed:
     close_audio(audio);
     return NULL;
+}
+
+static bool independent_frames(const MeloraAudio *audio)
+{
+    return audio->codec == CODEC_ALAC || audio->codec == CODEC_APE || audio->raw_dsd;
 }
 
 static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll);
@@ -661,16 +650,30 @@ static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
     const int64_t start = audio->stream->start_time != AV_NOPTS_VALUE ? audio->stream->start_time : 0;
     const int64_t timestamp = preroll == 0 ? FFMIN(origin, start) : av_sat_add64(origin,
         av_rescale_q(preroll, output_time_base, audio->stream->time_base));
-    AVCodecContext *decoder = open_decoder(audio->stream, audio->raw_dsd);
-    if (!decoder)
-        return AVERROR_INVALIDDATA;
-
     const int result = av_seek_frame(audio->format, audio->stream->index, timestamp, AVSEEK_FLAG_BACKWARD);
-    if (result < 0) {
-        avcodec_free_context(&decoder);
+    if (result < 0)
         return result;
+
+    // 独立帧可直接清空解码队列。WMA 与 DSD 转 PCM 需要重置跨帧的预测和滤波历史。
+    if (independent_frames(audio)) {
+        avcodec_flush_buffers(audio->decoder);
+    } else {
+        AVCodecContext *decoder = open_decoder(audio->stream, false);
+        if (!decoder)
+            return AVERROR_INVALIDDATA;
+        avcodec_free_context(&audio->decoder);
+        audio->decoder = decoder;
     }
-    reset_decode(audio, decoder);
+    av_packet_unref(audio->packet);
+    av_frame_unref(audio->frame);
+    swr_free(&audio->resampler);
+    av_channel_layout_uninit(&audio->resampler_input_layout);
+    audio->pcm_size = 0;
+    audio->pcm_offset = 0;
+    audio->drain_sent = false;
+    audio->decoder_eof = false;
+    audio->eof = false;
+    audio->failed = false;
     audio->output_cursor = preroll == 0 ? 0 : AV_NOPTS_VALUE;
     audio->seek_target = sample;
     return fill_pcm(audio);
@@ -693,7 +696,7 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_local_NativeAudio_seek(
 
     audio->deadline = av_gettime_relative() + SEEK_TIMEOUT_US;
     // Some ASF indices lead into a packet that still needs audio from an earlier block.
-    const int64_t preroll = FFMAX(0, sample - audio->output_rate / 2);
+    const int64_t preroll = independent_frames(audio) ? sample : FFMAX(0, sample - audio->output_rate / 2);
     int bytes = seek_audio(audio, sample, preroll);
     if (bytes <= 0 && preroll > 0 && !interrupted(audio))
         bytes = seek_audio(audio, sample, FFMAX(0, sample - 4LL * audio->output_rate));

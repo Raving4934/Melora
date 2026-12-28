@@ -140,6 +140,16 @@ class LocalDecoderInstrumentedTest {
             assertArrayEquals("offset=$position", all.copyOfRange(position, minOf(all.size, position + 511)),
                 read(spec.subrange(position.toLong(), 511)))
         }
+        // 同一解码器反复跨越 ALAC 包边界、读到末尾后再回退，不得复用上一段样本。
+        requireNotNull(DecodedAudio.open(context, uri, playback = true)).use { audio ->
+            val chunk = ByteArray(513)
+            for (position in listOf(all.size - 1, 44, 16427, 16428, 16429, 88031, 16427, 45)) {
+                audio.seek(position.toLong())
+                val size = audio.read(chunk, 0, chunk.size)
+                assertEquals(minOf(all.size - position, chunk.size), size)
+                assertArrayEquals(all.copyOfRange(position, position + size), chunk.copyOf(size))
+            }
+        }
         assertThrows(androidx.media3.datasource.DataSourceException::class.java) {
             read(spec.subrange(all.size.toLong() + 1))
         }
