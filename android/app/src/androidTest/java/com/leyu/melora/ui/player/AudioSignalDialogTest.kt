@@ -3,6 +3,7 @@ package com.leyu.melora.ui.player
 import android.bluetooth.BluetoothCodecConfig
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.os.Build
 import androidx.test.filters.SdkSuppress
 import com.leyu.melora.playback.BluetoothPlaybackCodecs
 import androidx.compose.runtime.CompositionLocalProvider
@@ -144,10 +145,13 @@ class AudioSignalDialogTest {
         val bitPerfectLabel = context.getString(R.string.audio_device_mixer_bit_perfect)
         val asyncLabel = context.getString(R.string.audio_usb_sync_async)
 
-        for (type in listOf(
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        )) {
+        val devicesWithHiddenCapabilities = buildList {
+            add(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) add(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE)
+            add(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+            add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        }
+        for (type in devicesWithHiddenCapabilities) {
             val detail = formatAndroidEndpointDetail(
                 context = context,
                 bitDepths = intArrayOf(16),

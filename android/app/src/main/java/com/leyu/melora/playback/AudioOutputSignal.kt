@@ -132,7 +132,7 @@ internal fun formatAndroidEndpointDetail(
     val rates = formatRateSummary(sampleRates)
     // 内置扬声器和模拟耳机的端口规格可能只描述默认混音配置，不能当作设备上限。
     val hideCapabilities = isWiredOutput(deviceType) || deviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
-        deviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && deviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE)
     if (activeUsb != null) {
         val format = activeUsb.format
         val pcm = context.pcmDescription(audioFormatToMedia3Encoding(format.encoding), format.sampleRate, format.channelCount)
