@@ -218,17 +218,18 @@ impl<T: Pcm> PitchSearch<T> {
         }
     }
 
-    fn find(&mut self, input: &[T], channels: usize) -> usize {
+    fn find(&mut self, input: &[T], channels: usize) -> (usize, bool) {
         let mut score = self.search::<1>(input, channels);
         // 左右相消会让单声道周期搜索失去信息。用左声道重算，淡化仍保留双声道。
-        if channels == 2 && score.max_diff == 0.0 && has_signal(input) {
+        let use_left = channels == 2 && score.max_diff == 0.0 && has_signal(input);
+        if use_left {
             score = self.search::<2>(input, channels);
         }
         if score.period == 0 {
             score.period = self.min;
         }
         let previous = std::mem::replace(&mut self.previous, score);
-        if previous.period != 0
+        let period = if previous.period != 0
             && score.min_diff != 0.0
             && !(score.max_diff > score.min_diff * 3.0
                 || score.min_diff * 2.0 <= previous.min_diff * 3.0)
@@ -236,7 +237,8 @@ impl<T: Pcm> PitchSearch<T> {
             previous.period
         } else {
             score.period
-        }
+        };
+        (period, use_left)
     }
 
     fn search<const STEP: usize>(&mut self, input: &[T], channels: usize) -> PitchScore {
@@ -434,6 +436,7 @@ struct Stream<T> {
     old_position: u64,
     new_position: u64,
     copy_frames: usize,
+    copied_before_overlap: Option<usize>,
     rounding_error: f64,
 }
 
@@ -462,6 +465,7 @@ impl<T: Pcm> Stream<T> {
             old_position: 0,
             new_position: 0,
             copy_frames: 0,
+            copied_before_overlap: None,
             rounding_error: 0.0,
         }
     }
@@ -469,28 +473,69 @@ impl<T: Pcm> Stream<T> {
     fn queue(&mut self, input: &[u8]) {
         self.input
             .extend(input.chunks_exact(T::BYTES).map(T::decode));
-        self.process();
+        self.process(None);
     }
 
     fn end(&mut self) {
         let channels = self.channels;
-        let frames = (self.input.len() / channels) as f64;
-        let copied = self.copy_frames as f64;
+        let frames = self.input.len() / channels;
+        let (before, after) = match self.copied_before_overlap {
+            Some(before) => (before, 0),
+            None => (0, self.copy_frames),
+        };
         let pending = (self.interpolation.len() / channels) as f64;
-        let tail = ((frames - copied) / self.stretch + copied + self.rounding_error + pending)
-            / self.ratio as f64
-            + 0.5;
+        let stretched = (frames as f64 + before as f64 - after as f64) / self.stretch
+            + after as f64
+            - before as f64
+            + self.rounding_error;
+        let tail = (stretched + pending) / self.ratio as f64 + 0.5;
         let expected = (self.output.len() / channels) as isize + tail as isize;
         self.rounding_error = 0.0;
         self.input.resize(
             self.input.len() + 4 * self.pitch.max * channels,
             T::default(),
         );
-        self.process();
+        self.process(Some((frames, stretched)));
         self.output.truncate(expected.max(0) as usize * channels);
         self.input.clear();
         self.copy_frames = 0;
+        self.copied_before_overlap = None;
         self.interpolation.clear();
+    }
+
+    fn finish_acceleration(&mut self, start: usize, end: usize, stretched: f64) {
+        let channels = self.channels;
+        let frames = end - start;
+        let real = &self.input[start * channels..end * channels];
+        let count = if self.ratio == 1.0 {
+            stretched.round()
+        } else {
+            stretched.ceil()
+        } as usize;
+        let count = count.min(frames);
+        // 最后一个周期不足时只重定时真实帧，避免回放旧样本或把补零挤进输出。
+        let ticks = count.saturating_sub(1).max(1) as u64;
+        for frame in 0..count {
+            let position = frame as u64 * (frames - 1) as u64;
+            let left = (position / ticks) as usize * channels;
+            let right = (left + channels).min(real.len() - channels);
+            let weight = position % ticks;
+            if weight == 0 {
+                self.output.extend_from_slice(&real[left..left + channels]);
+                continue;
+            }
+            self.output.extend(
+                real[left..left + channels]
+                    .iter()
+                    .zip(&real[right..right + channels])
+                    .map(|(&a, &b)| T::blend(a, b, ticks - weight, weight)),
+            );
+        }
+        if self.ratio != 1.0 && frames > 0 {
+            // 最后一帧只用作插值右端点，最终输出仍按原时钟裁剪。
+            self.output
+                .extend_from_slice(&real[real.len() - channels..]);
+        }
     }
 
     fn flush(&mut self) {
@@ -500,6 +545,7 @@ impl<T: Pcm> Stream<T> {
         self.old_position = 0;
         self.new_position = 0;
         self.copy_frames = 0;
+        self.copied_before_overlap = None;
         self.rounding_error = 0.0;
         self.pitch.previous = PitchScore::default();
     }
@@ -523,10 +569,10 @@ impl<T: Pcm> Stream<T> {
         bytes
     }
 
-    fn process(&mut self) {
+    fn process(&mut self, end: Option<(usize, f64)>) {
         let output_start = self.output.len();
         if self.stretch > 1.00001_f32 as f64 || self.stretch < 0.99999_f32 as f64 {
-            self.change_speed();
+            self.change_speed(end, output_start);
         } else {
             self.output.append(&mut self.input);
         }
@@ -535,15 +581,26 @@ impl<T: Pcm> Stream<T> {
         }
     }
 
-    fn change_speed(&mut self) {
+    fn change_speed(&mut self, end: Option<(usize, f64)>, output_start: usize) {
         let channels = self.channels;
+        if let Some((frames, stretched)) = end {
+            if self.copied_before_overlap.is_some() {
+                self.finish_acceleration(0, frames, stretched);
+                return;
+            }
+        }
         let input_frames = self.input.len() / channels;
         let window = 2 * self.pitch.max;
         let mut frame = 0;
         while input_frames - frame >= window {
             let start = frame * channels;
             if self.copy_frames != 0 {
-                let count = window.min(self.copy_frames);
+                let mut count = window.min(self.copy_frames);
+                if let Some(copied) = &mut self.copied_before_overlap {
+                    // 为尚未形成完整周期的尾段保留一个搜索窗。
+                    count = count.min(input_frames - frame - window + 1);
+                    *copied += count;
+                }
                 self.output
                     .extend_from_slice(&self.input[start..start + count * channels]);
                 frame += count;
@@ -551,7 +608,7 @@ impl<T: Pcm> Stream<T> {
                 continue;
             }
 
-            let period = self
+            let (period, use_left) = self
                 .pitch
                 .find(&self.input[start..start + window * channels], channels);
             let next = start + period * channels;
@@ -559,8 +616,35 @@ impl<T: Pcm> Stream<T> {
                 let overlap = if self.stretch >= 2.0 {
                     self.round_frames(period as f64 / (self.stretch - 1.0))
                 } else {
-                    self.copy_frames = self
+                    let error = self.rounding_error;
+                    let copy = self
                         .round_frames(period as f64 * (2.0 - self.stretch) / (self.stretch - 1.0));
+                    let copied = self.copied_before_overlap.unwrap_or(0);
+                    if use_left {
+                        // 已见真实输入必须足以承担整周期删帧。把超出搜索窗的复制放在淡化前。
+                        let before = copy.saturating_sub(window - 2 * period);
+                        if copied < before {
+                            if let Some((frames, stretched)) = end {
+                                let produced = (self.output.len() - output_start) / channels;
+                                let remaining = stretched - produced as f64;
+                                let available = frames.saturating_sub(frame);
+                                if available >= 2 * period
+                                    && remaining <= available as f64
+                                    && remaining + period as f64 > available as f64
+                                {
+                                    self.finish_acceleration(frame, frames, remaining);
+                                    return;
+                                }
+                            } else {
+                                self.rounding_error = error;
+                                self.copied_before_overlap = Some(copied);
+                                self.copy_frames = before - copied;
+                                continue;
+                            }
+                        }
+                    }
+                    self.copy_frames = copy.saturating_sub(copied);
+                    self.copied_before_overlap = copied.checked_sub(copy).filter(|&left| left > 0);
                     period
                 };
                 mix_frames(
@@ -773,6 +857,87 @@ mod tests {
     }
 
     #[test]
+    fn long_stereo_periods_leave_real_frames_for_a_short_acceleration_tail() {
+        let rate = 48_000;
+        for (frames, output_rate, pitch) in [
+            (1_320, rate, 1.0),
+            (1_478, rate, 1.0),
+            (4_800, rate, 1.0),
+            (23_507, rate, 1.0),
+            (4_800, 44_100, 1.0),
+            (4_800, rate, 1.05),
+        ] {
+            let mut input = Vec::new();
+            for frame in 0..frames {
+                let phase = std::f64::consts::TAU * (frame as f64 / 600.0 + 0.125);
+                let sample = (phase.sin() * 0.5) as f32;
+                input.extend_from_slice(&sample.to_le_bytes());
+                input.extend_from_slice(&(-sample).to_le_bytes());
+            }
+            let speed = 1.1;
+            let mut tempo = Tempo::new(rate, 2, speed, pitch, output_rate, true);
+            let output = collect(&mut tempo, &input, 73 * 8);
+            let expected =
+                (frames as f64 / speed as f64 * output_rate as f64 / rate as f64).round() as usize;
+            assert!(
+                (output.len() / 8).abs_diff(expected)
+                    <= usize::from(output_rate != rate || pitch != 1.0)
+            );
+            assert!(output
+                .chunks_exact(8)
+                .rev()
+                .take(12)
+                .all(|pair| f32::from_le_bytes(pair[..4].try_into().unwrap()) != 0.0));
+            if pitch == 1.0 && output_rate == rate {
+                assert_eq!(&output[output.len() - 8..], &input[input.len() - 8..]);
+            }
+            tempo.flush();
+            tempo.queue(&input[..input.len().min(1_478 * 8)]);
+            tempo.flush();
+            assert_eq!(output, collect(&mut tempo, &input, input.len()));
+        }
+    }
+
+    #[test]
+    fn acceleration_tail_does_not_replay_a_transient_into_real_silence() {
+        let rate = 48_000;
+        let input: Vec<_> = (0..4_800)
+            .flat_map(|frame| {
+                let phase = std::f64::consts::TAU * (frame as f64 / 600.0 + 0.125);
+                let left = match frame {
+                    4_500..=4_507 => 0.95_f32,
+                    4_580.. => 0.0,
+                    _ => (phase.sin() * 0.5) as f32,
+                };
+                [left.to_le_bytes(), (-left).to_le_bytes()]
+                    .into_iter()
+                    .flatten()
+            })
+            .collect();
+        let mut tempo = Tempo::new(rate, 2, 1.1, 1.0, rate, true);
+        let output = collect(&mut tempo, &input, 97 * 8);
+        let left: Vec<_> = output
+            .chunks_exact(8)
+            .map(|frame| f32::from_le_bytes(frame[..4].try_into().unwrap()))
+            .collect();
+        let peaks: Vec<_> = left
+            .iter()
+            .enumerate()
+            .filter(|&(_, &x)| x > 0.6)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!peaks.is_empty() && peaks.len() <= 8);
+        assert!(peaks.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert!(
+            left.iter()
+                .rev()
+                .take_while(|&&sample| sample == 0.0)
+                .count()
+                >= 100
+        );
+    }
+
+    #[test]
     fn stereo_sum_with_a_valid_period_keeps_using_both_channels() {
         let rate = 48_000;
         let mut search = PitchSearch::<f32>::new(rate);
@@ -788,7 +953,7 @@ mod tests {
         let left = search.search::<2>(&input, 2);
         assert!(stereo.max_diff > 0.0);
         assert_ne!(stereo.period, left.period);
-        assert_eq!(search.find(&input, 2), stereo.period);
+        assert_eq!(search.find(&input, 2), (stereo.period, false));
     }
 
     #[test]
