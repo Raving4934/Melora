@@ -92,3 +92,14 @@ JNIEXPORT jint JNICALL JNI_DSP(processEffects)(JNIEnv *env, jobject self, jlong 
 JNIEXPORT void JNICALL JNI_DSP(releaseEffects)(JNIEnv *env, jobject self, jlong handle) {
     if (handle) effects_release((Effects *)handle);
 }
+
+extern int32_t index_boundary(const uint8_t *, size_t, int32_t);
+
+JNIEXPORT jint JNICALL JNI_DSP(indexBoundary)(JNIEnv *env, jobject self, jbyteArray input, jint size, jint depth) {
+    if (size <= 0 || size > (*env)->GetArrayLength(env, input)) return -1;
+    jbyte *bytes = (*env)->GetByteArrayElements(env, input, NULL);
+    if (!bytes) return -1;
+    const jint index = index_boundary((const uint8_t *)bytes, size, depth);
+    (*env)->ReleaseByteArrayElements(env, input, bytes, JNI_ABORT);
+    return index;
+}

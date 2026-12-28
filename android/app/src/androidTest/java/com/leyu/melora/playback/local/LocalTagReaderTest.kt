@@ -91,6 +91,24 @@ class LocalTagReaderTest {
         filesRoot.deleteRecursively()
     }
 
+    @Test fun legacyIndexKeepsAndroidJsonRulesAcrossBatches() {
+        val index = File.createTempFile("legacy-index", ".json", filesRoot)
+        try {
+            val comment = "/*" + "],}".repeat(12_000) + "*/"
+            val row = """{id:'old',uri:'file:a',title:'It\'s [a],b'}"""
+            val body = """{songs:[];other:[{songs:[1]}];'so\u006egs'=>[$comment$row;,# ]
+                {id:second,uri:'file:b'},];extra:[]}"""
+            index.writeText("\uFEFF$body")
+            val songs = LocalMediaStore.readIndex(index)
+            assertEquals(listOf("old", "second"), songs.map { it.id })
+            assertEquals("It's [a],b", songs.first().title)
+            index.writeText("{songs:[$row],songs:{}}")
+            assertTrue(LocalMediaStore.readIndex(index).isEmpty())
+        } finally {
+            index.delete()
+        }
+    }
+
     @Test fun editAndRescanMp3() = editAndRescan("fixture-128.mp3", "audio/mpeg")
     @Test fun editAndRescanFlac() = editAndRescan("fixture-24.flac", "audio/flac")
     @Test fun editAndRescanAac() = editAndRescan("fixture-lyrics.m4a", "audio/mp4")

@@ -36,6 +36,26 @@ class LocalMediaTest {
         MeloraSettings.localAutoFillInfo.value = false
     }
 
+    @Test fun localIndexReadsLargeRowsInOrderAndRejectsTruncatedBatches() {
+        val file = Files.createTempFile("local-index", ".json").toFile()
+        try {
+            val large = localSong("wide", title = """汉字😀}],"\[""".repeat(8_000))
+            val songs = List(480) { localSong("id$it") } + large + localSong("id0")
+            val rows = songs.joinToString(",") { it.toJson().toString() }
+            val document = """{"unused":[{"id":"skip","uri":"skip"}],"so\u006egs":[null,7,[$rows],$rows],"more":[]}"""
+            file.writeText(document)
+            assertEquals(songs, LocalMediaStore.readIndex(file))
+            file.writeText(document.dropLast(1))
+            assertTrue(LocalMediaStore.readIndex(file).isEmpty())
+            file.writeText("""{"songs":[$rows,{"id":"bad"}""")
+            assertTrue(LocalMediaStore.readIndex(file).isEmpty())
+            file.writeText("""{"songs":[$rows]}""")
+            assertEquals(songs, LocalMediaStore.readIndex(file))
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     fun localIndexWriteFailureKeepsPublishedAndPersistedSnapshot() {
         val root = Files.createTempDirectory("local-index-commit").toFile()

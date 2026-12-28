@@ -168,3 +168,63 @@ unsafe extern "C" fn effects_process(
 unsafe extern "C" fn effects_release(state: *mut Effects) {
     drop(Box::from_raw(state));
 }
+
+// 只找根对象的数组边界，字段、数字和宽松 JSON 语法仍由 Android 解析。
+// depth 0 为文档开头，1 为根字段，2 为数组批次。没有完整边界时保留输入等待续读。
+#[no_mangle]
+unsafe extern "C" fn index_boundary(input: *const u8, size: usize, depth: i32) -> i32 {
+    let bytes = std::slice::from_raw_parts(input, size);
+    let mut level = depth;
+    let mut split = -1;
+    // 数组批次首字节是为 JSONArray 保留的左括号，已经计入层级。
+    let mut i = usize::from(depth == 2);
+    while i < bytes.len() {
+        let pos = i;
+        let ch = bytes[i];
+        i += 1;
+        match ch {
+            b'"' | b'\'' => {
+                while i < bytes.len() {
+                    let c = bytes[i];
+                    i += 1;
+                    if c == ch {
+                        break;
+                    }
+                    if c == b'\\' {
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if bytes.get(i) == Some(&b'*') => {
+                i += 1;
+                while i + 1 < bytes.len() && !bytes[i..].starts_with(b"*/") {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'#' | b'/' => {
+                while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+                    i += 1;
+                }
+            }
+            b'[' | b'}' if level == 1 => return pos as i32,
+            b']' if level == 2 && depth == 2 => return pos as i32,
+            b'{' | b'[' => level += 1,
+            b'}' | b']' => level -= 1,
+            b',' | b';' if level == 2 && depth == 2 => split = pos as i32,
+            b':' | b'=' if bytes.get(i) == Some(&b'>') => i += 1,
+            // 无引号字面量中允许撇号，不能把它当成下一段字符串。
+            c if !delimiter(c) => {
+                while i < bytes.len() && !delimiter(bytes[i]) {
+                    i += 1;
+                }
+            }
+            _ => (),
+        }
+    }
+    split
+}
+
+fn delimiter(ch: u8) -> bool {
+    b"{}[]/\\:,=;# \t\x0c\r\n".contains(&ch)
+}

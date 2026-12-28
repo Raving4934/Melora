@@ -5,6 +5,7 @@ import android.util.Log
 import android.net.Uri
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DeletedLocalFiles
+import com.leyu.melora.playback.NativeDsp
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -388,14 +389,52 @@ object LocalMediaStore {
         return PreparedIndex(unique, idIndex, uriIndex, titleIndex)
     }
 
-    private fun readIndex(file: File): List<LocalSong> {
+    // 根对象仅保留数组序号，让 JSONObject 裁决转义键、重复键和非数组覆盖。
+    // 完整校验根对象后才发布歌曲，截断文件不能留下已读的前几批。
+    internal fun readIndex(file: File): List<LocalSong> {
         if (!file.isFile) return emptyList()
         return runCatching {
-            val array = JSONObject(file.readBytes().decodeToString()).optJSONArray("songs") ?: JSONArray()
-            buildList {
-                for (index in 0 until array.length()) {
-                    LocalSong.fromJson(array.optJSONObject(index) ?: continue)?.let(::add)
+            file.inputStream().use { input ->
+                val root = StringBuilder()
+                val arrays = ArrayList<ArrayList<LocalSong>>()
+                var buffer = ByteArray(32 * 1024)
+                var size = 0
+                var depth = 0
+                while (true) {
+                    if (size == buffer.size) buffer = buffer.copyOf(size * 2)
+                    val read = input.read(buffer, size, buffer.size - size)
+                    if (read > 0) size += read
+                    val end = NativeDsp.indexBoundary(buffer, size, depth)
+                    if (end < 0) {
+                        if (read < 0) break
+                        continue
+                    }
+                    val separator = buffer[end].toInt().toChar()
+                    if (depth == 2) {
+                        buffer[end] = ']'.code.toByte()
+                        val batch = JSONArray(buffer.decodeToString(0, end + 1))
+                        val songs = arrays.last()
+                        for (i in 0 until batch.length()) {
+                            LocalSong.fromJson(batch.optJSONObject(i) ?: continue)?.let(songs::add)
+                        }
+                        if (separator == ']') depth = 1
+                    } else {
+                        root.append(buffer.decodeToString(0, end))
+                        if (separator == '}') {
+                            val key = JSONObject(root.append('}').toString()).optJSONArray("songs")
+                            return@use if (key == null) emptyList() else arrays[key.getInt(0)]
+                        }
+                        root.append('[').append(arrays.size).append(']')
+                        arrays.add(ArrayList())
+                        depth = 2
+                    }
+                    // 原地复用数组分隔符作为下一批的左括号，避免复制整批 UTF-16 字符串。
+                    val consumed = if (depth == 2) end else end + 1
+                    buffer.copyInto(buffer, 0, consumed, size)
+                    size -= consumed
+                    if (depth == 2) buffer[0] = '['.code.toByte()
                 }
+                emptyList()
             }
         }.getOrElse { emptyList() }
     }

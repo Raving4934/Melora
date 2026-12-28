@@ -188,6 +188,7 @@ internal class PcmPipeline(
 internal object NativeDsp {
     init { System.loadLibrary("melora_dsp") }
 
+    external fun indexBoundary(input: ByteArray, size: Int, depth: Int): Int
     external fun pack(input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer, capacity: Int, width: Int): Int
     external fun create(rate: Int, channels: Int, speed: Float, pitch: Float, outputRate: Int, floats: Boolean): Long
     external fun createResampler(step: Int, phases: Int, channels: Int, symmetric: Boolean): Long
