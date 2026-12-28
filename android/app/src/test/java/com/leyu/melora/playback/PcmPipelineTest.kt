@@ -381,6 +381,12 @@ class PcmPipelineTest {
         val aac = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("mp4a.40.2")
             .setSampleRate(48_000).setEncoderDelay(1024).build()
         assertEquals(PcmTrackEnd(1_021_333), aac.withPcmEnd(1_000_000).customData)
+        val edited = aac.buildUpon().setSampleRate(96_000).setEncoderDelay(0).build()
+        assertEquals(PcmTrackEnd(1_099_000), edited.withPcmEnd(1_099_000).customData)
+        val padded = edited.buildUpon().setEncoderPadding(992).build()
+        assertSame(padded, padded.withPcmEnd(1_099_000))
+        val he = edited.buildUpon().setCodecs("mp4a.40.5").build()
+        assertSame(he, he.withPcmEnd(1_099_000))
         assertSame(opus, opus.withPcmEnd(C.TIME_UNSET))
         assertSame(opus, opus.withPcmEnd(6_500))
         for (other in listOf(opus.buildUpon().setInitializationData(listOf(ByteArray(11))).build(),

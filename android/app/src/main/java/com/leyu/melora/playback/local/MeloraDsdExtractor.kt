@@ -154,9 +154,9 @@ internal data class PcmTrackEnd(val timeUs: Long, val preSkipUs: Long = 0)
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun Format.withPcmEnd(durationUs: Long): Format {
     if (durationUs <= 0 || customData != null || encoderPadding != 0) return this
-    // 以解码包时间戳为基准。MP4 的时间戳含预热；Ogg 末页的计数和包时间戳都含预跳过帧。
+    // MP4 若已通过编辑列表跳过首包，延迟为零，仍须按音轨时长裁尾。Ogg 计数和包时间戳均含预跳过帧。
     val end = when {
-        sampleMimeType == MimeTypes.AUDIO_AAC && codecs == "mp4a.40.2" && sampleRate > 0 && encoderDelay > 0 ->
+        sampleMimeType == MimeTypes.AUDIO_AAC && codecs == "mp4a.40.2" && sampleRate > 0 && encoderDelay >= 0 ->
             PcmTrackEnd(durationUs + Util.sampleCountToDurationUs(encoderDelay.toLong(), sampleRate))
         encoderDelay != 0 -> return this
         sampleMimeType == MimeTypes.AUDIO_OPUS -> {
