@@ -531,6 +531,10 @@ class LocalDecoderInstrumentedTest {
         play(files.map { fixture("audio/$it") }, listOf("ALAC", null, "WMA", null))
     }
 
+    @Test fun opusEosWritesOnlyAudibleFrames() {
+        assertEquals(24_000L, play(listOf(fixture("audio/fixture-lyrics.opus")), listOf(null)))
+    }
+
     @Test fun flacClipWritesOnlySamplesBetweenCueBoundaries() {
         assertClipBoundaries(fixture("audio/fixture-16.flac"))
     }

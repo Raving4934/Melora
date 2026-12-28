@@ -167,8 +167,9 @@ internal class PcmOutputSink(
                 // MediaCodec 输出可能带非零偏移。只在首次写入时裁剪，短写续传沿用同一个 limit。
                 val end = format.customData as? PcmTrackEnd
                 if (end != null && offsetUs != C.TIME_UNSET) {
-                    val remainingUs = end.timeUs - (presentationTimeUs - offsetUs)
-                    if (remainingUs > 0) buffer.trimPcm(format, 0, remainingUs, buffer.position())
+                    // Opus 首包已经去掉预跳过帧，后续包仍用原时间戳。末点及之后的整包也要丢弃。
+                    val packetUs = maxOf(presentationTimeUs - offsetUs, end.preSkipUs)
+                    buffer.trimPcm(format, 0, end.timeUs - packetUs, buffer.position())
                 }
                 val frames = buffer.remaining() / Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
                 presentationTimeUs + Util.sampleCountToDurationUs(frames.toLong(), format.sampleRate)

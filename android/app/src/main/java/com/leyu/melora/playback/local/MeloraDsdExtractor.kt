@@ -74,25 +74,26 @@ internal fun Format.outputFormat(decodedRate: Int = sampleRate): Format = when {
     else -> this
 }
 
-internal data class PcmTrackEnd(val timeUs: Long)
+internal data class PcmTrackEnd(val timeUs: Long, val preSkipUs: Long = 0)
 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun Format.withPcmEnd(durationUs: Long): Format {
     if (durationUs <= 0 || customData != null || encoderPadding != 0) return this
-    // MP4 的解码时间戳含预热，Opus 则已从输出时间戳扣除末页计数中的预跳过帧。
+    // 以解码包时间戳为基准。MP4 的时间戳含预热；Ogg 末页的计数和包时间戳都含预跳过帧。
     val end = when {
         sampleMimeType == MimeTypes.AUDIO_AAC && codecs == "mp4a.40.2" && sampleRate > 0 && encoderDelay > 0 ->
-            durationUs + Util.sampleCountToDurationUs(encoderDelay.toLong(), sampleRate)
+            PcmTrackEnd(durationUs + Util.sampleCountToDurationUs(encoderDelay.toLong(), sampleRate))
         encoderDelay != 0 -> return this
         sampleMimeType == MimeTypes.AUDIO_OPUS -> {
             val header = initializationData.firstOrNull() ?: return this
             if (header.size < 12) return this
-            durationUs - Util.sampleCountToDurationUs(OpusUtil.getPreSkipSamples(header).toLong(), OpusUtil.SAMPLE_RATE)
+            val skipUs = Util.sampleCountToDurationUs(OpusUtil.getPreSkipSamples(header).toLong(), OpusUtil.SAMPLE_RATE)
+            PcmTrackEnd(durationUs, skipUs)
         }
-        sampleMimeType == MimeTypes.AUDIO_VORBIS -> durationUs
+        sampleMimeType == MimeTypes.AUDIO_VORBIS -> PcmTrackEnd(durationUs)
         else -> return this
     }
-    return if (end > 0) buildUpon().setCustomData(PcmTrackEnd(end)).build() else this
+    return if (end.timeUs > end.preSkipUs) buildUpon().setCustomData(end).build() else this
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

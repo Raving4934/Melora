@@ -187,7 +187,8 @@ class PcmOutputInstrumentedTest {
             C.ENCODING_PCM_24BIT to pcm24,
             C.ENCODING_PCM_FLOAT to ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
                 .putFloat(0x400001 / 8_388_608f).putFloat(-0x400001 / 8_388_608f).array(),
-            C.ENCODING_PCM_16BIT to byteArrayOf(-1, 0x3f, 1, -0x40),
+            // 仅在回退到 PCM16 时按最近整数舍入，两个样本分别为 +16384、-16384。
+            C.ENCODING_PCM_16BIT to byteArrayOf(0, 0x40, 0, -0x40),
         )
         for ((index, result) in expected.withIndex()) {
             val (encoding, samples) = result

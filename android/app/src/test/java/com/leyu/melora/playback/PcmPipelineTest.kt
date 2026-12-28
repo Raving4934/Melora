@@ -376,7 +376,7 @@ class PcmPipelineTest {
         val opus = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_OPUS).setSampleRate(48_000)
             .setInitializationData(listOf(header)).build()
         val vorbis = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_VORBIS).setSampleRate(44_100).build()
-        assertEquals(PcmTrackEnd(1_000_000), opus.withPcmEnd(1_006_500).customData)
+        assertEquals(PcmTrackEnd(1_006_500, 6_500), opus.withPcmEnd(1_006_500).customData)
         assertEquals(PcmTrackEnd(1_000_000), vorbis.withPcmEnd(1_000_000).customData)
         val aac = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).setCodecs("mp4a.40.2")
             .setSampleRate(48_000).setEncoderDelay(1024).build()
@@ -389,10 +389,32 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun opusTailKeepsPacketTimesAfterShortFirstPacketAndSkipsWholeTrailingPackets() {
+        // 20 ms 一包，解码器已在首包移除 312 帧，第二包时间戳仍然是 20 ms。
+        val pcm = ByteArray((648 + 2 * 960) * 2) { (it * 137).toByte() }
+        val offset = 10_000_000L
+        for (valid in listOf(1, 648, 649, 960, 1_607, 1_608, 1_609, 2_568)) {
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                val end = PcmTrackEnd((valid + 312L) * 1_000_000 / 48_000, 6_500)
+                val format = playback.config.format.buildUpon().setCustomData(end).build()
+                playback.sink.setOutputStreamOffsetUs(offset)
+                playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                var start = 0
+                for ((i, frames) in listOf(648, 960, 960).withIndex()) {
+                    val packet = data(16 + frames * 2).apply { position(16); put(pcm, start, frames * 2); position(16) }
+                    playback.write(packet, offset + i * 20_000L)
+                    start += frames * 2
+                }
+                playback.finish()
+                assertArrayEquals("valid=$valid", pcm.copyOf(2 * valid), playback.bytes.toByteArray())
+            }
+        }
+    }
+
     @Test fun aacTailUsesTheOutputStreamClockAndOriginalBufferPositionAcrossShortWrites() {
         // 48 kHz 单声道，最后一包从 1,002,666 us 开始。最后一个解码帧只有 896 个采样有效。
         val packet = ByteArray(2048) { (it * 197).toByte() }
-        for (endUs in listOf(1_021_333L, 1_024_000L)) {
+        for ((endUs, valid) in listOf(1_000_000L to 0, 1_002_666L to 0, 1_021_333L to 896, 1_024_000L to 1024)) {
             RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
                 val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(endUs)).build()
                 val offset = 10_000_000L
@@ -401,7 +423,6 @@ class PcmPipelineTest {
                 val buffer = data(16 + packet.size).apply { position(16); put(packet); position(16) }
                 playback.write(buffer, offset + 1_002_666L)
                 playback.finish()
-                val valid = if (endUs == 1_021_333L) 896 else 1024
                 assertArrayEquals(packet.copyOf(2 * valid), playback.bytes.toByteArray())
             }
         }
