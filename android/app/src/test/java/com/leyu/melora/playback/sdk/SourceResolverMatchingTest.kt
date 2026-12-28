@@ -471,14 +471,22 @@ class SourceResolverMatchingTest {
         val first = local.copyRaw(source = "kw")
         val next = local.copyRaw(source = "kg")
         val wrong = OnlineLyric("[00:00.000]<0,400>另一个版本", source = first.source, song = first)
-        suspend fun resolve(text: String) = SourceResolver.lyric(local, preferWordTimings = true,
-            localLines = listOf(LyricLine(0, text)), search = { source, _ ->
+        val loaded = ConcurrentLinkedQueue<String>()
+        suspend fun resolve(text: String?, force: Boolean = false) = SourceResolver.lyric(local, preferWordTimings = true,
+            force = force, localLines = text?.let { listOf(LyricLine(0, it)) }.orEmpty(), search = { source, _ ->
                 listOf(first, next).filter { it.source == source }
-            }) { if (it == first) wrong else timedLyric(next) }
+            }) {
+                loaded += it.source
+                if (it == first) wrong else timedLyric(next)
+            }
 
+        assertEquals(timedLyric(next), resolve("海边的风"))
+        assertEquals(wrong, resolve(null, force = true))
+        loaded.clear()
         assertEquals(timedLyric(next), resolve("海边的风"))
         // 没有任何一条能补本地时，保留首份有效候选供手选；不改动本地原文。
         assertEquals(wrong, resolve("我的原文"))
+        assertTrue(loaded.isEmpty())
     }
 
     @Test

@@ -83,13 +83,17 @@ object LyricRepository {
             return@flow
         }
         val identity = matchedVersion(app, local)
-        val version = identity.forWordPreference(preferWords)
+        val baseVersion = identity.forWordPreference(preferWords)
+        val localLines = localLyric?.lines.orEmpty()
+        val version = baseVersion.forLyricAlignment(localLines)
         val directory = cacheDirectory(app)
         val snapshot = cache.peek(directory, track.audioUid, version)
-        // 离线切换偏好时保留同一文件的可用歌词，旧策略的缓存不能阻止本次匹配。
-        val cached = snapshot?.lyric ?: if (local != null && localLyric == null) {
-            cache.peek(directory, track.audioUid, identity.forWordPreference(!preferWords))?.lyric
-        } else null
+        // 同一文件的旧缓存可先补齐能对齐的句子，只有当前正文的快照可以结束查询。
+        val cached = snapshot?.lyric ?: when {
+            version != baseVersion -> cache.peek(directory, track.audioUid, baseVersion)?.lyric
+            local != null && localLyric == null -> cache.peek(directory, track.audioUid, identity.forWordPreference(!preferWords))?.lyric
+            else -> null
+        }
         val initial = localLyric.withTimingsFrom(cached)
         if (initial != null) emit(initial)
         if (song.deferLocalLookup(app, LocalFillFields.LYRICS, missing = localLyric == null)) {
@@ -98,7 +102,7 @@ object LyricRepository {
         }
         if (snapshot?.fresh == true) return@flow
         val matched = loadCandidate(app, track, local, version, preferWords, force = false,
-            background = background || localLyric != null, localLines = localLyric?.lines.orEmpty())
+            background = background || localLyric != null, localLines = localLines)
         val resolved = localLyric.withTimingsFrom(matched ?: cached)
         if (resolved != null || initial == null) emit(resolved)
     }.flowOn(Dispatchers.IO).distinctUntilChanged()
@@ -201,6 +205,19 @@ internal inline fun LyricChoice.selectLocal(
     if (current.needsLyrics(preferWords)) current = current.withTimingsFrom(embedded())
     if (current.needsLyrics(preferWords)) current = current.withTimingsFrom(library())
     return current
+}
+
+/** 有缺行的本地正文决定自动候选的选择；手选和旧缓存继续使用原始文件版本。 */
+internal fun String.forLyricAlignment(lines: List<LyricLine>): String {
+    if (lines.isEmpty()) return this
+    val alignmentKey = buildString {
+        for (line in lines) {
+            append(line.startMs).append(':').append(line.endMs).append(':')
+            append(line.isBackground).append(':').append(line.words.isNotEmpty()).append(':')
+            append(line.text.length).append(':').append(line.text)
+        }
+    }.sha256Hex()
+    return "$this\u0000aligned:$alignmentKey"
 }
 
 internal fun PlayerLyric?.needsLyrics(preferWords: Boolean) = this == null ||

@@ -46,6 +46,39 @@ class LyricCacheStoreTest {
         assertEquals(LyricChoice(LyricSourceMode.Matched, selected), LyricChoiceStore(choices).read("a"))
     }
 
+    @Test fun manualRefreshDoesNotReplaceAutomaticTimingAndNewSidecarIsMatchedAgain() = runBlocking {
+        val uid = "local_a"
+        val fileVersion = "same-audio-file"
+        val local = lyric(uid)
+        val aligned = wordLyric(uid)
+        val unrelated = lyric(uid, "另一版歌词").let { original ->
+            original.copy(lines = listOf(original.lines.single().copy(
+                endMs = 600L, words = listOf(LyricWord("另一版歌词", 0L, 600L)),
+            )))
+        }
+        val version = fileVersion.forLyricAlignment(local.lines)
+        val cache = LyricCacheStore()
+
+        assertEquals(aligned, cache.load(root, uid, version) { aligned })
+        assertEquals(unrelated, cache.load(root, uid, fileVersion, force = true) { unrelated })
+
+        val restarted = LyricCacheStore()
+        val cached = restarted.peek(root, uid, version)
+        assertEquals(aligned, cached?.lyric)
+        assertEquals(true, cached?.fresh)
+        assertEquals(aligned.lines, local.withTimingsFrom(cached?.lyric)?.lines)
+        assertEquals(unrelated, restarted.peek(root, uid, fileVersion)?.lyric)
+        val selected = LyricChoiceStore(File(root, "choices")).write(uid, LyricSourceMode.Matched, unrelated)
+        assertEquals(unrelated, selected.selectLocal(true, { local }, { aligned }, { null }))
+        assertEquals(local, local.withTimingsFrom(unrelated))
+
+        val adjusted = local.lines.map { it.copy(startMs = it.startMs + 500L) }
+        assertNull(restarted.peek(root, uid, fileVersion.forLyricAlignment(adjusted)))
+        assertNull(restarted.peek(root, uid, fileVersion.forLyricAlignment(unrelated.lines)))
+        assertNull(restarted.peek(root, "local_other", version))
+        assertEquals(fileVersion, fileVersion.forLyricAlignment(emptyList()))
+    }
+
     @Test fun pinnedCandidateIsIndependentOfSimulatedPlaybackAndRechecking() {
         val store = LyricChoiceStore(root)
         val base = wordLyric("a")

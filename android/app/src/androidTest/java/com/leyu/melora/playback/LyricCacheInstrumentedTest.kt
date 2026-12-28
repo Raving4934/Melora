@@ -98,6 +98,48 @@ class LyricCacheInstrumentedTest {
         }
     }
 
+    @Test fun manualCandidateDoesNotBlockAutomaticTimingForTheCurrentSidecar() = runBlocking {
+        val audio = File(context.filesDir, "candidate.mp3")
+        instrumentation.context.assets.open("audio/fixture-128.mp3").use { input -> audio.outputStream().use(input::copyTo) }
+        val sidecar = File(context.filesDir, "candidate.lrc").apply { writeText("[00:01.000]海边的风") }
+        val first = OnlineSong(JSONObject().put("source", "kw").put("songmid", "candidate-fixture")
+            .put("name", "逐字歌词回归").put("singer", "测试歌手").put("interval", "03:30"))
+        val next = OnlineSong(JSONObject(first.raw.toString()).put("source", "kg"))
+        val firstText = "山里的雨"
+        OnlineCache.put(SourceResolver.LYRIC_LOOKUP_PREFIX + first.audioUid,
+            OnlineLyric("[00:01.000]<0,400>$firstText", source = first.source, song = first))
+        OnlineCache.put(SourceResolver.LYRIC_LOOKUP_PREFIX + next.audioUid,
+            OnlineLyric("[00:01.000]<0,650>海边的风", source = next.source, song = next))
+        PlatformSource.musicIds.filterNot { it == first.source }.forEach { source ->
+            OnlineCache.put(SourceResolver.matchingCacheKey(first, source), listOf(next).filter { it.source == source })
+        }
+
+        val track = UiTrack.fromOnline(first)
+        val local = LocalPlaybackFile(Uri.fromFile(audio).toString(), null)
+        val preference = MeloraSettings.localFillWordLyrics.value
+        try {
+            MeloraSettings.localFillWordLyrics.value = true
+            val manual = requireNotNull(LyricRepository.candidate(context, track, local))
+            assertEquals(firstText, manual.lines.single().text)
+            assertEquals(1_400L, manual.lines.single().words.single().endMs)
+
+            val automatic = requireNotNull(LyricRepository.observe(context, track, local).toList().last())
+            assertEquals("海边的风", automatic.lines.single().text)
+            assertEquals(1_650L, automatic.lines.single().words.single().endMs)
+
+            LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Matched, manual)
+            assertEquals(manual, LyricRepository.observe(context, track, local).first())
+            LyricRepository.chooseSource(context, track.audioUid, LyricSourceMode.Auto)
+
+            sidecar.writeText("[00:01.000]$firstText")
+            val updated = requireNotNull(LyricRepository.observe(context, track, local).toList().last())
+            assertEquals(firstText, updated.lines.single().text)
+            assertEquals(1_400L, updated.lines.single().words.single().endMs)
+        } finally {
+            MeloraSettings.localFillWordLyrics.value = preference
+        }
+    }
+
     @Test fun physicalMp3TagChangeIsSeenWithoutRescanningLibrary() = checkPhysicalTags("fixture-128.mp3", ".mp3")
     @Test fun physicalFlacTagChangeIsSeenWithoutRescanningLibrary() = checkPhysicalTags("fixture-16.flac", ".flac")
 
