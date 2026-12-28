@@ -29,6 +29,7 @@ internal class ResolutionMediaServer : Closeable {
     val url = "http://127.0.0.1:${server.localPort}"
     val requests = CopyOnWriteArrayList<String>()
     val prefixRequests = CopyOnWriteArrayList<String>()
+    val rangeRequests = CopyOnWriteArrayList<String>()
     private val worker = thread(isDaemon = true, name = "resolution-media-fixture") {
         while (!server.isClosed) {
             try {
@@ -39,10 +40,11 @@ internal class ResolutionMediaServer : Closeable {
                     val headers = generateSequence(reader::readLine).takeWhile(String::isNotEmpty).toList()
                     val (method, path) = line.split(' ', limit = 3)
                     requests += "$method $path"
-                    val range = headers.any {
-                        it.equals("Range: bytes=0-${AUDIO_PREFIX_PROBE_BYTES - 1}", ignoreCase = true)
-                    }
-                    if (range) {
+                    val range = headers.firstOrNull { it.startsWith("Range: bytes=", ignoreCase = true) }
+                        ?.substringAfter('=')
+                    if (range != null) rangeRequests += "$path $range"
+                    val start = range?.substringBefore('-')?.toInt() ?: 0
+                    if (range == "0-${AUDIO_PREFIX_PROBE_BYTES - 1}") {
                         prefixRequests += path
                         if (path.startsWith("/verified-slow-probe-") || path.startsWith("/chapter-slow-probe-")) {
                             Thread.sleep(1_000)
@@ -66,23 +68,35 @@ internal class ResolutionMediaServer : Closeable {
                         path.startsWith("/missing-chapter-") -> "404 Not Found"
                         path.startsWith("/expired-chapter-") -> "410 Gone"
                         path == "/expired-playback-link.flac" -> "403 Forbidden"
+                        path == "/verified-partial.flac" && start > 0 -> "403 Forbidden"
                         path.startsWith("/temporary-error-") -> "503 Service Unavailable"
                         method == "HEAD" && path.startsWith("/get-only-") -> "405 Method Not Allowed"
-                        range && path.startsWith("/range-forbidden-") -> "403 Forbidden"
-                        range && path.startsWith("/range-unavailable-") -> "416 Range Not Satisfiable"
-                        range && mime.startsWith("audio/") && body.isNotEmpty() -> "206 Partial Content"
+                        range != null && path.startsWith("/range-forbidden-") -> "403 Forbidden"
+                        range != null && (path.startsWith("/range-unavailable-") || start >= body.size) -> "416 Range Not Satisfiable"
+                        range != null && mime.startsWith("audio/") -> "206 Partial Content"
                         else -> "200 OK"
                     }
                     val length = when {
-                        status.startsWith("206") -> minOf(body.size, AUDIO_PREFIX_PROBE_BYTES)
+                        status.startsWith("206") -> minOf(body.lastIndex, range!!.substringAfter('-').toIntOrNull() ?: body.lastIndex) - start + 1
                         status.startsWith("200") -> body.size
                         else -> 0
                     }
-                    val contentRange = if (status.startsWith("206")) "Content-Range: bytes 0-${length - 1}/${body.size}\r\n" else ""
+                    val contentRange = if (status.startsWith("206")) "Content-Range: bytes $start-${start + length - 1}/${body.size}\r\n" else ""
                     val output = peer.getOutputStream()
                     output.write(("HTTP/1.1 $status\r\nContent-Type: $mime\r\n" +
                         "${contentRange}Content-Length: $length\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                    if (method != "HEAD") output.write(body, 0, length)
+                    if (method == "HEAD" || length == 0) return@use
+                    if (path == "/verified-drop.flac" && range == null) {
+                        output.write(body, 0, 131_072)
+                    } else if (path == "/verified-hold.flac" && range == null) {
+                        // 缓冲足以进入 READY，余下正文悬挂，直到拖动取消旧连接。
+                        output.write(body, 0, 170_000)
+                        output.flush()
+                        peer.soTimeout = 6_000
+                        peer.getInputStream().read()
+                    } else {
+                        output.write(body, if (status.startsWith("206")) start else 0, length)
+                    }
                 }
             } catch (_: IOException) {
                 // 竞速结束可能先取消客户端；下一条连接仍要正常服务。

@@ -159,6 +159,7 @@ object PlaybackController {
     private val recentPlaybackTracker = RecentPlaybackTracker()
     private val rebufferRecovery = RebufferRecovery()
     private var recoveryJob: Job? = null
+    private var waitingForNetwork = false
     internal var recoveryGeneration = 0L
         private set
     private var queueLoadJob: Job? = null
@@ -380,14 +381,15 @@ object PlaybackController {
                     positionDiscontinuity = true
                     if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                         bookQueue?.cancelAdvance()
-                        interruptRecovery()
+                        if (!waitingForNetwork || oldPosition.mediaItemIndex != newPosition.mediaItemIndex) interruptRecovery()
                     }
                 }
 
                 override fun onEvents(eventsPlayer: Player, events: Player.Events) {
                     if (controller !== player || !player.isConnected) return
                     bookQueue?.check()
-                    if (recoveryJob != null && !player.isRecoverableBuffering) {
+                    if ((recoveryJob != null && !player.isRecoverableBuffering) ||
+                        (waitingForNetwork && (!player.playWhenReady || player.playerError == null))) {
                         interruptRecovery()
                     }
                     if (player.playbackState == Player.STATE_READY &&
@@ -586,7 +588,7 @@ object PlaybackController {
         val playbackState = player.playbackState
         AudioCacheStore.protectPlayingResource(resolution?.cacheResource?.key
             ?.takeIf { playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY })
-        val buffering = playbackState == Player.STATE_BUFFERING
+        val buffering = playbackState == Player.STATE_BUFFERING || (waitingForNetwork && playWhenReady)
         val isPlayingIntent = playWhenReady && (playbackState == Player.STATE_READY || buffering)
         val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
         val failed = sameTrack && player.playerError != null && !playWhenReady
@@ -681,6 +683,7 @@ object PlaybackController {
 
     private fun interruptRecovery() {
         recoveryGeneration++
+        waitingForNetwork = false
         recoveryJob?.cancel()
         recoveryJob = null
         rebufferRecovery.interrupted()
@@ -918,11 +921,14 @@ object PlaybackController {
     internal fun onAudioOutputProgress(slot: PlaybackSlotKey) {
         if (controller?.currentMediaItem?.playbackSlotKey() == slot) {
             consecutiveErrors = 0
-            errorRecovery.onOutputProgress()
+            errorRecovery.onOutputProgress(SystemClock.elapsedRealtime())
         }
     }
 
-    private fun handlePlayerError(error: PlaybackException) {
+    internal fun handlePlayerError(
+        error: PlaybackException,
+        isConnected: (Context) -> Boolean = NetworkState::isConnected,
+    ) {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
         val expectedIndex = player.currentMediaItemIndex
@@ -981,6 +987,25 @@ object PlaybackController {
                     prepare("本地文件无法播放，正在尝试其它可用资源…")
                 }
                 return@launch
+            }
+            // 连接中断不代表资源失效。仅在当前失败项仍有播放意图时等待，禁止恢复旧队列或覆盖暂停。
+            if (context != null && error.needsPlaybackNetwork(resolution) && !isConnected(context)) {
+                val deadline = SystemClock.elapsedRealtime() + 30_000L
+                showMessage("网络已断开，正在等待恢复…", Kind.Recovery)
+                waitingForNetwork = true
+                try {
+                    do {
+                        delay(1000)
+                        if (!isCurrent() || !player.playWhenReady || player.playbackState != Player.STATE_IDLE ||
+                            player.playerError?.timestampMs != error.timestampMs) return@launch
+                        if (SystemClock.elapsedRealtime() >= deadline) {
+                            return@launch player.pauseAfterFailure("网络未恢复，点击播放重试")
+                        }
+                    } while (!isConnected(context))
+                } finally {
+                    if (generation == recoveryGeneration) waitingForNetwork = false
+                }
+                return@launch prepare("网络已恢复，正在继续播放…")
             }
             if (resolution != null) {
                 error.retryNetworkSource(slot, resolution)?.let { return@launch prepare(it) }
@@ -1909,7 +1934,8 @@ object PlaybackController {
     }
 
     fun seekTo(positionMs: Long, play: Boolean = false) {
-        interruptRecovery()
+        // 等待网络时同曲定位仍由当前窗口接管，恢复时使用播放器最新位置。
+        if (!waitingForNetwork) interruptRecovery()
         val player = controller ?: return
         if (play) cancelPendingPlayback() else bookQueue?.cancelAdvance()
         // 新队列先发布下标，单参数定位命令此时可能还不可用。按当前槽定位也能区分同曲的多次出现。
@@ -1917,7 +1943,7 @@ object PlaybackController {
             player.seekTo(player.currentMediaItemIndex, positionMs)
         }
         // 播放出错后仍可能保留播放意图，但处于 IDLE 时仅定位不会重新准备。
-        if (play && (player.playbackState == Player.STATE_IDLE || !player.playWhenReady)) {
+        if (play && !waitingForNetwork && (player.playbackState == Player.STATE_IDLE || !player.playWhenReady)) {
             if (player.playerError != null) { errorRecovery.reset(); consecutiveErrors = 0 }
             player.prepareAndPlay()
         }

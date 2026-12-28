@@ -73,7 +73,14 @@ internal class PlaybackDataDiagnostics(
     override fun open(dataSpec: DataSpec): Long = try {
         openAttempt(dataSpec)
     } catch (error: HttpDataSource.InvalidResponseCodeException) {
+        reopenExpired(error)
+    }
+
+    // 部分缓存会在 read 中首次请求网络。只从已交付字节的末尾续读，保留原请求的截止位置。
+    private fun reopenExpired(error: HttpDataSource.InvalidResponseCodeException): Long {
         if (!error.indicatesExpiredPlaybackUrl()) throw error
+        val current = attempt ?: throw error
+        val dataSpec = current.spec.subrange(current.readBytes)
         try {
             close()
         } catch (closeError: IOException) {
@@ -81,7 +88,7 @@ internal class PlaybackDataDiagnostics(
             throw error
         }
         if (!refresh(dataSpec)) throw error
-        openAttempt(dataSpec)
+        return openAttempt(dataSpec)
     }
 
     private fun openAttempt(dataSpec: DataSpec): Long {
@@ -105,6 +112,13 @@ internal class PlaybackDataDiagnostics(
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = try {
+        readAttempt(buffer, offset, length)
+    } catch (error: HttpDataSource.InvalidResponseCodeException) {
+        reopenExpired(error)
+        readAttempt(buffer, offset, length)
+    }
+
+    private fun readAttempt(buffer: ByteArray, offset: Int, length: Int): Int = try {
         upstream.read(buffer, offset, length).also { count ->
             val current = attempt
             if (current != null) {

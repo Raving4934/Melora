@@ -104,9 +104,8 @@ class PlaybackPauseInstrumentedTest {
             onMain { PlaybackController.toggle() }
             await { !player.playWhenReady }
             onMain {
-                PlaybackController.javaClass.getDeclaredMethod("handlePlayerError", PlaybackException::class.java)
-                    .apply { isAccessible = true }.invoke(PlaybackController,
-                        PlaybackException("delayed test timeout", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+                PlaybackController.handlePlayerError(
+                    PlaybackException("delayed test timeout", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
                 assertFalse(controller.playWhenReady)
                 assertEquals("pause-fixture", controller.currentMediaItem?.mediaId)
             }

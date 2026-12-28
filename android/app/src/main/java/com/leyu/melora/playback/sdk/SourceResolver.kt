@@ -406,7 +406,7 @@ object SourceResolver {
                         } finally { search.cancel() }
                     }
                         ?: candidate("128k", MediaEvidence.UNCHECKED)
-                        ?: error("各档播放音质均不可用，请检查网络或音源")
+                        ?: throw PlaybackUnavailable()
                 } else chain()
             } finally {
                 probes.values.forEach { it.cancel() }
@@ -420,6 +420,7 @@ object SourceResolver {
         return resolved
     }
 
+    internal class PlaybackUnavailable : IllegalStateException("各档播放音质均不可用，请检查网络或音源")
     internal class DownloadUnavailable(message: String) : IllegalStateException(message)
 
     /** 共用音质阶梯。播放在预算内给后续档位留出时间；下载与补齐保留逐档完整尝试。 */
@@ -448,7 +449,7 @@ object SourceResolver {
         }
         if (purpose == Purpose.REBUFFER) throw IllegalStateException("同音质备用资源不可用")
         if (purpose == Purpose.DOWNLOAD) throw DownloadUnavailable("各档下载音质均不可用，请检查网络或音源")
-        throw IllegalStateException("各档播放音质均不可用，请检查网络或音源")
+        throw PlaybackUnavailable()
     }
 
     internal fun qualityAttempts(preferred: String): List<String> {

@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
@@ -293,7 +295,15 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         val track = TrackRegistry.get(uid) ?: throw IOException("曲目信息缺失")
         val slot = TrackRegistry.slot(uid, uri) ?: throw IOException("播放条目已失效")
         val next = slot.beginPeriod(period)
-        return select(slot, uri, track, period, next).also { slot.publish(period, it) }
+        val resolution = try {
+            select(slot, uri, track, period, next)
+        } catch (failure: SourceResolver.PlaybackUnavailable) {
+            // 断网时可能连首个播放地址都没有解析到，此时播放槽还没有资源标识。
+            if (NetworkState.isConnected(appContext)) throw failure
+            throw DataSourceException(failure, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+        }
+        slot.publish(period, resolution)
+        return resolution
     }
 
     private fun select(

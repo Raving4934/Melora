@@ -26,6 +26,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
+import java.nio.channels.spi.AbstractInterruptibleChannel
 import java.util.PriorityQueue
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
@@ -486,6 +487,8 @@ object AudioCacheStore {
         return object : DataSource by source {
             private var release: (() -> Unit)? = null
 
+            override fun getResponseHeaders() = source.responseHeaders
+
             override fun open(dataSpec: DataSpec): Long {
                 release = dataSpec.key?.let(::retainResource)
                 return source.open(dataSpec)
@@ -508,18 +511,24 @@ object AudioCacheStore {
         tagDownloadFailures: Boolean = false,
         transfer: Job? = null,
     ): DataSource.Factory {
-        val calls = if (transfer == null) mediaHttpClient else Call.Factory { request ->
-            mediaHttpClient.newCall(request).also { call -> transfer.invokeOnCompletion { call.cancel() } }
-        }
-        val http = OkHttpDataSource.Factory(calls)
-            .setUserAgent(USER_AGENT)
-            .setContentTypePredicate { !isNonAudioResponseContentType(it) }
         // 所有媒体网络读取走同一个边界：完整缓存被清理/淘汰后也不能绕过脚本使用历史直链。
         return DataSource.Factory {
-            val upstream = http.createDataSource()
+            var playbackRead: PlaybackRead? = null
+            val calls = Call.Factory { request ->
+                mediaHttpClient.newCall(request).also { call ->
+                    if (transfer != null) transfer.invokeOnCompletion { call.cancel() }
+                    else playbackRead = PlaybackRead(call)
+                }
+            }
+            val upstream = OkHttpDataSource.Factory(calls)
+                .setUserAgent(USER_AGENT)
+                .setContentTypePredicate { !isNonAudioResponseContentType(it) }
+                .createDataSource()
             object : DataSource by upstream {
                 private var resourceId: String? = null
                 private var requestUrl: String? = null
+
+                override fun getResponseHeaders() = upstream.responseHeaders
 
                 override fun open(dataSpec: DataSpec): Long {
                     if (!com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context)) {
@@ -537,12 +546,33 @@ object AudioCacheStore {
                 }
 
                 override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    playbackRead?.let { return it.read(upstream, buffer, offset, length) }
                     if (!tagDownloadFailures) return upstream.read(buffer, offset, length)
                     return try { upstream.read(buffer, offset, length) }
                     catch (failure: IOException) {
                         throw DownloadHttpTransferFailure(requireNotNull(resourceId), failure, requestUrl)
                     }
                 }
+
+                override fun close() {
+                    playbackRead = null
+                    upstream.close()
+                }
+            }
+        }
+    }
+
+    // Media3 取消加载时会中断读取线程。响应头到达后，阻塞的正文读取也须立即释放对应的连接。
+    private class PlaybackRead(private val call: Call) : AbstractInterruptibleChannel() {
+        override fun implCloseChannel() = call.cancel()
+
+        fun read(source: DataSource, buffer: ByteArray, offset: Int, length: Int): Int {
+            var completed = false
+            begin()
+            try {
+                return source.read(buffer, offset, length).also { completed = it > 0 }
+            } finally {
+                end(completed)
             }
         }
     }

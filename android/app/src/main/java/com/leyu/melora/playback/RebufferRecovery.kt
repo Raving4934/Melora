@@ -106,6 +106,7 @@ internal class RebufferRecovery {
 
 /** 同曲错误恢复只尝试不同的失败资源；时间窗口仅限制再次发起，不中断已经正常出声的歌曲。 */
 internal class PlaybackErrorRecovery {
+    private companion object { const val WINDOW_MS = 30_000L }
     private val localFailures = mutableSetOf<String>()
     private val networkFailures = mutableSetOf<String>()
     private val expiredUrls = mutableSetOf<String>()
@@ -126,7 +127,12 @@ internal class PlaybackErrorRecovery {
         true
     }
 
-    fun onOutputProgress() { outputRestarted = false }
+    fun onOutputProgress(nowMs: Long) {
+        outputRestarted = false
+        // 只有窗口过后仍在稳定出声，才把下一次故障当成新的一轮。单纯等待不能刷新额度。
+        val started = startedAtMs ?: return
+        if (nowMs - started > WINDOW_MS) reset()
+    }
 
     fun allowLocalRetry(uri: String, nowMs: Long): Boolean =
         withinWindow(nowMs) && localFailures.size < 2 && localFailures.add(uri)
@@ -139,7 +145,7 @@ internal class PlaybackErrorRecovery {
 
     private fun withinWindow(nowMs: Long): Boolean {
         val started = startedAtMs ?: nowMs.also { startedAtMs = it }
-        return nowMs - started in 0L..30_000L
+        return nowMs - started in 0L..WINDOW_MS
     }
 }
 
@@ -150,6 +156,14 @@ internal fun PlaybackException.isOutputFailure() =
 
 internal fun PlaybackException.rejectsAudioFile() =
     errorCode == ERROR_CODE_AUDIO_PREVIEW || errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+
+internal fun PlaybackException.needsPlaybackNetwork(resolution: TrackRegistry.Resolution?): Boolean =
+    resolution?.fromCompleteCache != true && when (errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> true
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> resolution?.resourceId?.startsWith("lx:") == true
+        else -> false
+    }
 
 /** 时间线窗口区分相同曲目的不同队列位置；展示元数据不参与播放身份。 */
 internal class PlaybackWindow(val uid: Any, val item: MediaItem) {

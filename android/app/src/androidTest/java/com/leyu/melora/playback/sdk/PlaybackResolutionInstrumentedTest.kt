@@ -19,6 +19,7 @@ import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceInputStream
@@ -743,8 +744,135 @@ class PlaybackResolutionInstrumentedTest {
         }
     }
 
-    @Test fun stalePlaybackLinkRefreshesTheSameFileAndItsCompletedCacheStillPlaysOffline() = runBlocking<Unit> {
-        val chapter = chapterSong("stable-playback-link")
+    private fun disconnectedContext() = object : ContextWrapper(context) {
+        override fun getApplicationContext(): Context = this
+        override fun getSystemService(name: String): Any? =
+            if (name == Context.CONNECTIVITY_SERVICE) null else super.getSystemService(name)
+    }
+
+    @Test fun offlineResolutionFailureIsDistinguishableFromDisabledScripts() = runBlocking<Unit> {
+        val chapter = candidateHealthSong("offline-lookup")
+        val script = store.import("offline-lookup.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['128k']}}});
+            lx.on('request', () => Promise.reject('offline fixture'));
+        """.trimIndent())
+        suspend fun failure(enabled: Boolean): PlaybackException {
+            store.setEnabled(script.id, enabled)
+            LxScriptPool.reload(context)
+            val uri = TrackRegistry.songUri(chapter.audioUid)
+            val source = AudioCacheStore.playbackDataSourceFactory(disconnectedContext())
+            return withContext(Dispatchers.Main) {
+                val player = ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(source)).build()
+                try {
+                    TrackRegistry.register(UiTrack.fromOnline(chapter))
+                    player.setMediaItem(MediaItem.Builder().setMediaId(chapter.audioUid).setUri(uri).build())
+                    player.prepare()
+                    withTimeout(8_000) {
+                        while (player.playerError == null) delay(25)
+                        checkNotNull(player.playerError)
+                    }
+                } finally {
+                    player.release()
+                    TrackRegistry.forget(listOf(chapter.audioUid))
+                }
+            }
+        }
+        withPlaybackSettings(allowSwitch = false, quality = "128k") {
+            assertNotEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, failure(false).errorCode)
+            val error = failure(true)
+            assertEquals(error.cause.toString(), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, error.errorCode)
+        }
+    }
+
+    @Test fun networkQualityChangeKeepsOpenFileAndAppliesToNextPlaybackPeriod() = runBlocking<Unit> {
+        store.import("handoff.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['flac24bit', '128k']}}});
+            lx.on('request', ({info}) => '${media.url}' +
+                (info.type === 'flac24bit' ? '/verified-handoff.flac' : '/song.mp3'));
+        """.trimIndent())
+        store.setEnabled("handoff.js", true)
+        LxScriptPool.reload(context)
+        val chapter = chapterSong("handoff")
+        TrackRegistry.register(UiTrack.fromOnline(chapter))
+        val uri = TrackRegistry.songUri(chapter.audioUid)
+        try {
+            withPlaybackSettings(allowSwitch = false) {
+                val factory = AudioCacheStore.playbackDataSourceFactory(context)
+                fun read(source: DataSource, start: Long) =
+                    DataSourceInputStream(source, DataSpec(uri).subrange(start, 4096)).use { it.readBytes() }
+                val playing = factory.createDataSource()
+                val first = read(playing, 0)
+                // 模拟网络切换后的有效偏好，保持测试设备的实际连接。
+                MeloraSettings.playQualityWifi.value = "128k"
+                MeloraSettings.playQualityMobile.value = "128k"
+                val rest = read(playing, 4096)
+                val next = read(factory.createDataSource(), 0)
+                fun prefix(file: String, size: Int) = InstrumentationRegistry.getInstrumentation().context.assets
+                    .open("audio/$file").use { it.readBytes().copyOf(size) }
+                assertArrayEquals(prefix("scheduling-12s-24.flac", 8192), first + rest)
+                assertArrayEquals(prefix("scheduling-12s.mp3", 4096), next)
+            }
+        } finally {
+            TrackRegistry.forget(listOf(chapter.audioUid))
+        }
+    }
+
+    @Test fun interruptedResponseReusesCachedPrefixWithoutRefetchingTheWholeFile() = runBlocking<Unit> {
+        preparePlaybackHealthSources(withBackup = false)
+        withPlaybackSettings(allowSwitch = false) {
+            val factory = AudioCacheStore.playbackDataSourceFactory(context)
+            withPreparedHealthPlayer(candidateHealthSong("verified-drop"), factory) { fixture ->
+                withContext(Dispatchers.Main) {
+                    withTimeout(6000) {
+                        while (fixture.player.bufferedPosition < 11_950) {
+                            assertNull(fixture.player.playerError)
+                            delay(25)
+                        }
+                    }
+                }
+                val data = DataSourceInputStream(factory.createDataSource(), DataSpec(fixture.uri)).use { it.readBytes() }
+                val expected = InstrumentationRegistry.getInstrumentation().context.assets
+                    .open("audio/scheduling-12s-24.flac").use { it.readBytes() }
+                assertArrayEquals(expected, data)
+                assertEquals(listOf("GET /verified-drop.flac", "GET /verified-drop.flac"), media.requests.toList())
+                assertEquals("/verified-drop.flac 131072-${expected.lastIndex}", media.rangeRequests.single())
+            }
+        }
+    }
+
+    @Test fun seekPastStalledBodyDoesNotWaitForOldSocketOrUndoPause() = runBlocking<Unit> {
+        preparePlaybackHealthSources(withBackup = false)
+        withPlaybackSettings(allowSwitch = false) {
+            withPreparedHealthPlayer(candidateHealthSong("verified-hold"), AudioCacheStore.playbackDataSourceFactory(context)) { fixture ->
+                withContext(Dispatchers.Main) {
+                    val player = fixture.player
+                    assertTrue(player.isCurrentMediaItemSeekable)
+                    // 冷启动时 READY 可能比第一份缓冲位置早到，确认实际有部分缓存再开始计时。
+                    withTimeout(1_000) {
+                        while (player.bufferedPosition == 0L) {
+                            assertNull(player.playerError)
+                            delay(25)
+                        }
+                    }
+                    assertTrue(player.isLoading && player.bufferedPosition in 1..7_999)
+                    player.play()
+                    player.seekTo(8_000)
+                    player.seekTo(10_000)
+                    player.pause()
+                    withTimeout(3_000) {
+                        while (player.playbackState != Player.STATE_READY || player.currentPosition < 9_950) {
+                            assertNull(player.playerError)
+                            delay(25)
+                        }
+                    }
+                    assertFalse(player.playWhenReady)
+                    assertTrue(media.rangeRequests.any { it.startsWith("/verified-hold.flac ") && !it.endsWith(" 0-") })
+                }
+            }
+        }
+    }
+
+    private suspend fun installExpiringLink(first: String): String {
         val script = store.import("stable-playback-link.js", """
             // @name stable playback link
             // @version 1
@@ -753,12 +881,51 @@ class PlaybackResolutionInstrumentedTest {
             }}});
             let count = 0;
             lx.on('request', ({info}) => Promise.resolve({
-                url: '${media.url}' + (++count === 1 ? '/expired-playback-link.flac' : '/verified-fresh-playback-link.flac'),
+                url: '${media.url}' + (++count === 1 ? '/$first.flac' : '/verified-fresh-playback-link.flac'),
                 type: info.type, resourceId: 'same-physical-fixture'
             }));
         """.trimIndent())
         store.setEnabled(script.id, true)
         LxScriptPool.reload(context)
+        return script.id
+    }
+
+    @Test fun expiredAfterCachedPrefixResumesAtFirstMissingByteAndKeepsRangeEnd() = runBlocking<Unit> {
+        installExpiringLink("verified-partial")
+        val chapter = chapterSong("partial-link")
+        TrackRegistry.register(UiTrack.fromOnline(chapter))
+        val uri = TrackRegistry.songUri(chapter.audioUid)
+        try {
+            withPlaybackSettings(allowSwitch = false, quality = "flac24bit") {
+                val factory = AudioCacheStore.playbackDataSourceFactory(context)
+                val expected = InstrumentationRegistry.getInstrumentation().context.assets
+                    .open("audio/scheduling-12s-24.flac").use { it.readBytes() }
+                fun read(start: Int, end: Int) {
+                    val spec = DataSpec(uri).subrange(start.toLong(), (end - start).toLong())
+                    val source = factory.createDataSource()
+                    val data = DataSourceInputStream(source, spec).use { input ->
+                        input.open()
+                        if (start == 0) assertEquals("bytes 0-65535/${expected.size}",
+                            source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Range", true) }?.value?.single())
+                        input.readBytes()
+                    }
+                    assertArrayEquals(expected.copyOfRange(start, end), data)
+                }
+                read(0, 65_536)
+                val key = checkNotNull(TrackRegistry.resolved(chapter.audioUid, uri)?.cacheResource?.key)
+                read(8192, 98_304)
+                assertEquals(key, TrackRegistry.resolved(chapter.audioUid, uri)?.cacheResource?.key)
+                assertEquals(listOf("/verified-partial.flac 0-65535", "/verified-partial.flac 65536-98303",
+                    "/verified-fresh-playback-link.flac 65536-98303"), media.rangeRequests.toList())
+            }
+        } finally {
+            TrackRegistry.forget(listOf(chapter.audioUid))
+        }
+    }
+
+    @Test fun stalePlaybackLinkRefreshesTheSameFileAndItsCompletedCacheStillPlaysOffline() = runBlocking<Unit> {
+        val chapter = chapterSong("stable-playback-link")
+        val scriptId = installExpiringLink("expired-playback-link")
         TrackRegistry.register(UiTrack.fromOnline(chapter))
         val uri = TrackRegistry.songUri(chapter.audioUid)
 
@@ -782,7 +949,7 @@ class PlaybackResolutionInstrumentedTest {
                 assertEquals(listOf("GET /expired-playback-link.flac", "GET /verified-fresh-playback-link.flac"),
                     media.requests.toList())
 
-                store.setEnabled(script.id, false)
+                store.setEnabled(scriptId, false)
                 LxScriptPool.reload(context)
                 // 分别核实当前缓存和仅凭磁盘索引重开的缓存，禁用音源后不应再访问网络。
                 repeat(2) { pass ->
@@ -932,12 +1099,7 @@ class PlaybackResolutionInstrumentedTest {
         assertEquals(resource.key, downloaded.resourceKey)
         assertEquals("128k", SourceResolver.observedQuality(original.resourceId))
 
-        val offline = object : ContextWrapper(context) {
-            override fun getApplicationContext(): Context = this
-            override fun getSystemService(name: String): Any? =
-                if (name == Context.CONNECTIVITY_SERVICE) null else super.getSystemService(name)
-        }
-        val offlineExport = AudioCacheStore.openForDownload(offline, song, "flac24bit", allowSwitch = false)
+        val offlineExport = AudioCacheStore.openForDownload(disconnectedContext(), song, "flac24bit", allowSwitch = false)
         offlineExport.stream.use { assertArrayEquals(bytes, it.readBytes()) }
         assertTrue(offlineExport.completeCacheHit)
         assertEquals("128k", offlineExport.actualQuality)

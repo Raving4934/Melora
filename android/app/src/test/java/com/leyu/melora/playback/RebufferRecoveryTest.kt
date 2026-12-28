@@ -225,6 +225,19 @@ class RebufferRecoveryTest {
         assertNotNull(errors.networkRetry("B", null, 40_002, true))
     }
 
+    @Test fun sustainedOutputBeyondTheWindowMakesLaterFailuresIndependent() {
+        val errors = PlaybackErrorRecovery()
+        assertNotNull(errors.networkRetry("A", null, 1000, true))
+        errors.onOutputProgress(2500)
+        assertNull(errors.networkRetry("A", null, 3000, true))
+        assertNotNull(errors.networkRetry("B", null, 4000, true))
+        errors.onOutputProgress(29_000)
+        assertNull(errors.networkRetry("C", null, 30_000, true))
+        errors.onOutputProgress(32_000)
+        assertEquals(TrackRegistry.NextSource.Retry(setOf("C"), emptySet()),
+            errors.networkRetry("C", null, 40_000, true))
+    }
+
     @Test fun localBackupsCannotExhaustNetworkRetriesButShareTheTimeLimit() {
         val errors = PlaybackErrorRecovery()
         assertTrue(errors.allowLocalRetry("file:///higher-quality.flac", 0))

@@ -342,8 +342,7 @@ class AudioOutputRecoveryInstrumentedTest {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                PlaybackController.javaClass.getDeclaredMethod("handlePlayerError", PlaybackException::class.java)
-                    .apply { isAccessible = true }.invoke(PlaybackController, error)
+                PlaybackController.handlePlayerError(error)
             }
         }
         try {
