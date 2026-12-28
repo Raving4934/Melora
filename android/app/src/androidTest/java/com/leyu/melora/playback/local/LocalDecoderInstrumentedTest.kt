@@ -509,7 +509,7 @@ class LocalDecoderInstrumentedTest {
                     publish = { sig -> sig?.let(seenSignals::add) },
                 )
                 player = ExoPlayer.Builder(context, renderers)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory, meloraExtractorsFactory()))
+                    .setMediaSourceFactory(playbackSources(factory))
                     .build()
                 player.volume = 0f
                 player.addListener(object : Player.Listener {
@@ -632,6 +632,18 @@ class LocalDecoderInstrumentedTest {
         val clips = listOf(CueTrack(1, 0, 400), CueTrack(2, 400, 413), CueTrack(3, 413, null))
         assertEquals(1_146L, play(listOf(file), listOf("MP3"), clips = listOf(clips[1])))
         assertEquals(88_200L, play(clips.map { file }, clips.map { "MP3" }, clips = clips))
+    }
+
+    @Test fun mp3SeekMatchesTheAudibleFrameCountBeforeAndAfterPreparation() {
+        val file = fixture("audio/fixture-128.mp3")
+        for (ready in listOf(false, true)) {
+            for (ms in listOf(48L, 310L, 999L)) {
+                val frames = 44_100 - (ms * 44_100 + 500) / 1_000
+                assertEquals("ready=$ready seek=$ms", 2 * frames,
+                    play(listOf(file), listOf(null), startMs = ms, seekWhenReady = ready))
+            }
+        }
+        assertEquals(3L * 44_100, play(listOf(file, file), listOf(null, null), startMs = 500))
     }
 
     @Test fun mp3UsesOriginalXingTrimWhenSwitchingTracks() {
@@ -774,7 +786,7 @@ class LocalDecoderInstrumentedTest {
                     }.toTypedArray()
                 }
                 player = ExoPlayer.Builder(context, measuring)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(factory, meloraExtractorsFactory())).build()
+                    .setMediaSourceFactory(playbackSources(factory)).build()
                 player.volume = 0f
                 player.addAnalyticsListener(object : AnalyticsListener {
                     override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {

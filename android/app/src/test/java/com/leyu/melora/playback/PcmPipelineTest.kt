@@ -390,7 +390,7 @@ class PcmPipelineTest {
     }
 
     @Test fun opusMatchesQueuedPacketsAcrossDecoderClocksAndSkippedInput() {
-        val opus = OpusOutputTimeline()
+        val opus = DecoderOutputTimeline()
         RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             fun match(decodedUs: Long): Long {
                 opus.prepare(decodedUs, 6_500, false, null, playback.sink)
@@ -407,6 +407,31 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun mp3PrerollTrimsOnceAndDoesNotLeakIntoTheNextStream() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val format = playback.config.format.buildUpon().setEncoderDelay(576).build()
+            playback.sink.configure(playback.config)
+            val clock = DecoderOutputTimeline()
+            clock.reset(48_000)
+            val lead = data(1152 * 2)
+            clock.prepareMp3(36_000, 0, format, true, lead, playback.sink)
+            assertTrue(clock.skip)
+            assertFalse(lead.hasRemaining())
+            clock.processed()
+
+            val packet = data(1152 * 2).apply { position(16) }
+            repeat(2) {
+                clock.prepareMp3(59_000, 0, format, false, packet, playback.sink)
+                assertFalse(clock.skip)
+                assertEquals(48_000L, clock.outputUs)
+                assertEquals(16 + 48 * 2, packet.position())
+            }
+            clock.reset(48_000)
+            clock.prepareMp3(100_000, 100_000, format, false, packet, playback.sink)
+            assertEquals(100_000L, clock.outputUs)
+        }
+    }
+
     @Test fun opusSeekKeepsExactSamplesAcrossClocksAndShortWrites() {
         val offset = 10_000_000L
         val pcm = ByteArray((648 + 960) * 2) { (it * 137).toByte() }
@@ -418,7 +443,7 @@ class PcmPipelineTest {
                     playback.sink.setVolume(0f)
                     playback.sink.setOutputStreamOffsetUs(offset)
                     playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
-                    val opus = OpusOutputTimeline()
+                    val opus = DecoderOutputTimeline()
                     opus.reset(offset + seekUs)
                     opus.queue(offset + 980_000)
                     opus.queue(offset + 1_000_000)
@@ -454,7 +479,7 @@ class PcmPipelineTest {
     }
 
     @Test fun opusResetDiscardsPendingPacketAndRestartsTheFirstPacketClock() {
-        val opus = OpusOutputTimeline()
+        val opus = DecoderOutputTimeline()
         RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(393_500, 2_500)).build()
             playback.sink.setOutputStreamOffsetUs(0)

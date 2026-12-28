@@ -1,12 +1,23 @@
 package com.leyu.melora.playback.local
 
+import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.DataReader
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.container.OpusUtil
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaPeriod
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.SampleStream
+import androidx.media3.exoplayer.source.WrappingMediaSource
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
@@ -15,6 +26,7 @@ import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractor
 import androidx.media3.extractor.ForwardingExtractorOutput
 import androidx.media3.extractor.ForwardingTrackOutput
+import androidx.media3.extractor.IndexSeekMap
 import androidx.media3.extractor.MpegAudioUtil
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
@@ -27,6 +39,7 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.ogg.OggExtractor
 import androidx.media3.extractor.wav.WavExtractor
+import com.leyu.melora.playback.TrackRegistry
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -40,15 +53,79 @@ internal fun isValidDsdByteRate(byteRate: Int): Boolean {
     return multiple in 8..128 && Integer.bitCount(multiple) == 1
 }
 
+// 预热位置必须同时作用于首次选轨、缓冲内拖动与重新打开文件。播放器时钟始终使用用户目标。
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun meloraExtractorsFactory(): ExtractorsFactory {
-    val defaults = DefaultExtractorsFactory()
-    return ExtractorsFactory {
+internal fun playbackSources(data: DataSource.Factory): MediaSource.Factory {
+    val sources = DefaultMediaSourceFactory(data, PlaybackExtractors())
+    return object : MediaSource.Factory by sources {
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource =
+            object : WrappingMediaSource(sources.createMediaSource(mediaItem)) {
+                override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long) =
+                    AudioPeriod(super.createPeriod(id, allocator, startPositionUs))
+
+                override fun releasePeriod(mediaPeriod: MediaPeriod) = super.releasePeriod((mediaPeriod as AudioPeriod).source)
+            }
+    }
+}
+
+internal object IndexedMp3
+
+@androidx.annotation.OptIn(UnstableApi::class, androidx.media3.common.util.ExperimentalApi::class)
+private class AudioPeriod(val source: MediaPeriod) : MediaPeriod by source, MediaPeriod.Callback {
+    private lateinit var callback: MediaPeriod.Callback
+    private var mp3 = false
+
+    override fun prepare(callback: MediaPeriod.Callback, positionUs: Long) {
+        this.callback = callback
+        source.prepare(this, positionUs)
+    }
+
+    override fun onPrepared(mediaPeriod: MediaPeriod) = callback.onPrepared(this)
+    override fun onContinueLoadingRequested(source: MediaPeriod) = callback.onContinueLoadingRequested(this)
+    override fun setUsesStreamPrerollFlags() = source.setUsesStreamPrerollFlags()
+    override fun setEndPositionUs(endPositionUs: Long) = source.setEndPositionUs(endPositionUs)
+
+    override fun selectTracks(
+        selections: Array<out ExoTrackSelection?>, mayRetainStreamFlags: BooleanArray,
+        streams: Array<out SampleStream?>, streamResetFlags: BooleanArray, positionUs: Long,
+    ): Long {
+        mp3 = selections.any { it?.selectedFormat?.customData === IndexedMp3 }
+        return locate(positionUs) { source.selectTracks(selections, mayRetainStreamFlags, streams, streamResetFlags, it) }
+    }
+
+    override fun seekToUs(positionUs: Long) = locate(positionUs, source::seekToUs)
+
+    private inline fun locate(positionUs: Long, load: (Long) -> Long): Long {
+        if (!mp3 || positionUs <= 0) return load(positionUs)
+        // Layer III 需要恢复位储存器及合成滤波器状态。队列还会丢掉跨越预热起点的整包。
+        val start = (positionUs - 250_000L).coerceAtLeast(0)
+        val actual = load(start)
+        return if (actual == start) positionUs else actual
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class PlaybackExtractors : ExtractorsFactory {
+    private val defaults = DefaultExtractorsFactory()
+
+    override fun createExtractors() = build(false)
+
+    override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> {
+        // 线上地址和缓存沿用源定位表，不能为一次拖动下载整个前缀。
+        val local = when (uri.scheme) {
+            "file", "content" -> true
+            "melora" -> uri.lastPathSegment?.let { TrackRegistry.resolved(it, uri)?.localUri } != null
+            else -> false
+        }
+        return build(local)
+    }
+
+    private fun build(local: Boolean): Array<Extractor> {
         val base = defaults.createExtractors()
-        Array(base.size + 1) { index ->
+        return Array(base.size + 1) { index ->
             if (index == 0) return@Array MeloraDsdExtractor()
             when (val extractor = base[index - 1]) {
-                is Mp3Extractor -> GaplessMp3Extractor(extractor)
+                is Mp3Extractor -> GaplessMp3Extractor(extractor, local)
                 is WavExtractor, is FlacExtractor, is OggExtractor, is MatroskaExtractor, is Mp4Extractor, is FragmentedMp4Extractor ->
                     SampleAccurateExtractor(extractor)
                 else -> extractor
@@ -99,13 +176,83 @@ internal fun Format.withPcmEnd(durationUs: Long): Format {
     return if (end.timeUs > end.preSkipUs) buildUpon().setCustomData(end).build() else this
 }
 
-// Media3 1.11.2 会按编码器名称再补偿平台已处理的 529 帧（androidx/media#3425）。
-// 仅对首帧探测副本隐藏该名称，让时长、定位表与裁剪共用原始值。文件、ID3 和解码输入保持原样。
+/** Xing 表只能估算字节位置。本地按实际包建立当前播放期的稀疏索引，未走过的区间只跳读，不送解码。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class GaplessMp3Extractor(source: Mp3Extractor) : ForwardingExtractor(source) {
+private class GaplessMp3Extractor(source: Mp3Extractor, private val local: Boolean) : ForwardingExtractor(source) {
     private var readingHeader = true
+    private var index: IndexSeekMap? = null
+    private var anchorUs = C.TIME_UNSET
+    private var correctionUs = 0L
+    private var discardUntilUs = 0L
+    private var discard = false
+    private var nextRead = 0L
 
+    override fun init(output: ExtractorOutput) {
+        if (!local) return super.init(output)
+        super.init(object : ForwardingExtractorOutput(output) {
+            override fun seekMap(seekMap: SeekMap) {
+                if (!seekMap.isSeekable) return super.seekMap(seekMap)
+                val first = seekMap.getSeekPoints(0).first.position
+                val map = index ?: IndexSeekMap(longArrayOf(first), longArrayOf(0L), seekMap.durationUs)
+                map.durationUs = seekMap.durationUs
+                index = map
+                super.seekMap(map)
+            }
+
+            override fun track(id: Int, type: Int): TrackOutput {
+                val target = super.track(id, type)
+                return if (type == C.TRACK_TYPE_AUDIO) Frames(target) else target
+            }
+        })
+    }
+
+    private inner class Frames(output: TrackOutput) : ForwardingTrackOutput(output) {
+        private var endPosition = 0L
+
+        override fun format(format: Format) {
+            val mp3 = index != null && format.sampleMimeType == MimeTypes.AUDIO_MPEG
+            super.format(if (mp3) format.buildUpon().setCustomData(IndexedMp3).build() else format)
+        }
+
+        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean): Int {
+            val stream = input as ExtractorInput
+            val count = if (discard) stream.skip(length) else super.sampleData(input, length, allowEndOfInput)
+            endPosition = stream.position
+            return count
+        }
+
+        override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
+            // 重开后的首个时间戳来自 Xing 反查，以锚点校准，后续包仍按解封装器的累计样本数计时。
+            if (anchorUs != C.TIME_UNSET) {
+                correctionUs = anchorUs - timeUs
+                anchorUs = C.TIME_UNSET
+            }
+            val time = timeUs + correctionUs
+            val map = index
+            if (map != null && !map.isTimeUsInIndex(time, C.MICROS_PER_SECOND)) {
+                map.addSeekPoint(time, endPosition - size)
+            }
+            if (!discard) super.sampleMetadata(time, flags, size, offset, cryptoData)
+            if (time >= discardUntilUs) discard = false
+        }
+    }
+
+    override fun seek(position: Long, timeUs: Long) {
+        nextRead = position
+        anchorUs = index?.getTimeUs(position) ?: C.TIME_UNSET
+        discardUntilUs = timeUs - 100_000L
+        discard = anchorUs != C.TIME_UNSET && anchorUs < discardUntilUs
+        super.seek(position, timeUs)
+    }
+
+    // Media3 1.11.2 对部分编码器重复补偿 529 帧（androidx/media#3425），仅修改首帧探测副本。
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+        // 建索引时按 8 KiB 预读，余下 1 KiB 时续读。复用解封装器的缓冲，不改变实际读取位置。
+        if (discard && input.position >= nextRead && input.length - input.position >= 8192) {
+            input.advancePeekPosition(8192)
+            input.resetPeekPosition()
+            nextRead = input.position + 7168
+        }
         if (!readingHeader) return super.read(input, seekPosition)
         val headerInput = object : ExtractorInput by input {
             override fun peekFully(target: ByteArray, offset: Int, length: Int) {

@@ -14,6 +14,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.LongArrayQueue
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -32,6 +33,7 @@ import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
+import com.leyu.melora.playback.local.IndexedMp3
 import com.leyu.melora.playback.local.NativeFlacDecoder
 import com.leyu.melora.playback.local.PcmTrackEnd
 import com.leyu.melora.playback.local.outputFormat
@@ -43,9 +45,9 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** 用入队时间对齐 Opus 解码时钟。一次输出可能需要多次写入，直到 Media3 确认处理完才换包。 */
+/** 定位时按解码时钟裁掉预热采样。一次输出可能需要多次写入，直到 Media3 确认处理完才换包。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class OpusOutputTimeline {
+internal class DecoderOutputTimeline {
     private val times = LongArrayQueue()
     private var firstInputUs = C.TIME_UNSET
     private var seekUs = C.TIME_UNSET
@@ -78,6 +80,26 @@ internal class OpusOutputTimeline {
         val startUs = if (matched) maxOf(firstInputUs, packetUs - preSkipUs) else decodedUs
         // 恰好从目标包开始解码时无需裁首，但末点仍按含预跳过帧的 Ogg 时间计算。
         if (seekUs >= startUs) outputUs = seekUs + preSkipUs
+        trim(startUs, buffer, sink)
+    }
+
+    fun prepareMp3(
+        decodedUs: Long, offsetUs: Long, format: Format, decodeOnly: Boolean, buffer: ByteBuffer?, sink: PcmOutputSink,
+    ) {
+        if (packetUs != C.TIME_UNSET) return
+        packetUs = decodedUs
+        outputUs = decodedUs
+        skip = decodeOnly
+        // 前一轨的定位不能改变下一轨的首包和自然起播裁剪。
+        if (seekUs <= offsetUs) return
+        // 从非零位置开始时，输出管线不再裁 encoderDelay。预热包和这段延迟只在这里扣除一次。
+        val startUs = decodedUs - Util.sampleCountToDurationUs(format.encoderDelay.toLong(), format.sampleRate)
+        outputUs = maxOf(startUs, seekUs)
+        trim(startUs, buffer, sink)
+        if (!skip) seekUs = C.TIME_UNSET
+    }
+
+    private fun trim(startUs: Long, buffer: ByteBuffer?, sink: PcmOutputSink) {
         if (seekUs > startUs) {
             sink.trimSeekPrefix(checkNotNull(buffer), seekUs - startUs)
             // 输出短写时即使输入已耗尽，仍要让 sink 写完暂存的 PCM。
@@ -126,7 +148,7 @@ internal class PlaybackRenderersFactory(
             context, audioCodecFactory, mediaCodecSelector, enableDecoderFallback,
             eventHandler, eventListener, audioSink,
         ) {
-            private val opus = OpusOutputTimeline()
+            private val decoded = DecoderOutputTimeline()
             private var flac: NativeFlacDecoder? = null
             private var clipStartUs = C.TIME_UNSET
             private var clipEndUs = C.TIME_UNSET
@@ -148,7 +170,7 @@ internal class PlaybackRenderersFactory(
                 format.sourceMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format.outputFormat())
 
             override fun onDisabled() {
-                opus.reset()
+                decoded.reset()
                 flac?.close()
                 flac = null
                 // 停用和跳转都会触发 flush，停用时需要一并释放设备路由。
@@ -189,19 +211,19 @@ internal class PlaybackRenderersFactory(
             }
 
             override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
-                opus.reset(if (positionUs > streamOffsetUs) positionUs else C.TIME_UNSET)
+                decoded.reset(if (positionUs > streamOffsetUs) positionUs else C.TIME_UNSET)
                 flac?.flush()
                 super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
             }
 
             override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
                 super.onQueueInputBuffer(buffer)
-                if (codecInputFormat?.sampleMimeType == MimeTypes.AUDIO_OPUS) opus.queue(buffer.timeUs)
+                if (codecInputFormat?.sampleMimeType == MimeTypes.AUDIO_OPUS) decoded.queue(buffer.timeUs)
             }
 
             override fun onProcessedOutputBuffer(presentationTimeUs: Long) {
-                super.onProcessedOutputBuffer(maxOf(presentationTimeUs, opus.packetUs))
-                opus.processed()
+                super.onProcessedOutputBuffer(maxOf(presentationTimeUs, decoded.packetUs))
+                decoded.processed()
             }
 
             override fun processOutputBuffer(
@@ -209,11 +231,16 @@ internal class PlaybackRenderersFactory(
                 bufferIndex: Int, bufferFlags: Int, sampleCount: Int, bufferPresentationTimeUs: Long,
                 isDecodeOnlyBuffer: Boolean, isLastBuffer: Boolean, format: Format,
             ): Boolean {
-                if (format.sampleMimeType == MimeTypes.AUDIO_OPUS) {
-                    val preSkipUs = (format.customData as? PcmTrackEnd)?.preSkipUs ?: 0L
-                    opus.prepare(bufferPresentationTimeUs, preSkipUs, isDecodeOnlyBuffer, buffer, audioSink as PcmOutputSink)
+                if (format.customData === IndexedMp3 || format.sampleMimeType == MimeTypes.AUDIO_OPUS) {
+                    val sink = audioSink as PcmOutputSink
+                    if (format.customData === IndexedMp3) {
+                        decoded.prepareMp3(bufferPresentationTimeUs, outputStreamOffsetUs, format, isDecodeOnlyBuffer, buffer, sink)
+                    } else {
+                        val preSkipUs = (format.customData as? PcmTrackEnd)?.preSkipUs ?: 0L
+                        decoded.prepare(bufferPresentationTimeUs, preSkipUs, isDecodeOnlyBuffer, buffer, sink)
+                    }
                     return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex,
-                        bufferFlags, sampleCount, opus.outputUs, opus.skip, isLastBuffer, format)
+                        bufferFlags, sampleCount, decoded.outputUs, decoded.skip, isLastBuffer, format)
                 }
                 val decoder = flac
                 val pcm = decoder != null || (codec == null && format.sourceMimeType == MimeTypes.AUDIO_RAW)

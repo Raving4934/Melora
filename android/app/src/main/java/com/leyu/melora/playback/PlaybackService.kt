@@ -16,7 +16,6 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -31,7 +30,7 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicInteger
 import com.leyu.melora.MainActivity
 import com.leyu.melora.R
-import com.leyu.melora.playback.local.meloraExtractorsFactory
+import com.leyu.melora.playback.local.playbackSources
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import kotlinx.coroutines.CoroutineScope
@@ -105,7 +104,7 @@ class PlaybackService : MediaSessionService() {
             // 接收解码就绪的即时唤醒；renderer同时保留10ms进度采样，避免逐字歌词抢跑/回退。
             .experimentalSetDynamicSchedulingEnabled(true)
             .setLoadControl(playbackLoadControl())
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory, meloraExtractorsFactory()))
+            .setMediaSourceFactory(playbackSources(cacheDataSourceFactory))
             .setHandleAudioBecomingNoisy(true)
             .build()
         usbExclusiveWatch = UsbExclusiveAudio.attach(this, player) { interrupted ->
