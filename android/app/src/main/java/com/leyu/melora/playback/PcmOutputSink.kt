@@ -77,6 +77,13 @@ internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
     }
 }
 
+// 交接与建轨共用候选顺序。705.6/768 kHz 先折半到同族可处理档。
+private fun androidPcmRates(sourceRate: Int): IntArray {
+    if (sourceRate < 352_800) return intArrayOf(sourceRate)
+    val rate = if (sourceRate > PCM_PROCESSING_RATES.last) sourceRate / 2 else sourceRate
+    return intArrayOf(rate, rate / 2, rate / 4, rate / 8)
+}
+
 /** 仅海信有线高采样率输出需要在播放线程分阶段释放。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class WiredTrackRelease(
@@ -89,9 +96,9 @@ internal class WiredTrackRelease(
     private var deferred: AudioOutput? = null
     private var readyAtMs = 0L
 
-    fun ready(rate: Int, nowMs: Long): Boolean {
+    fun ready(androidRate: Int?, nowMs: Long): Boolean {
         if (waiting == null && nowMs >= readyAtMs) return true
-        if (target(rate)) return false
+        if (androidRate != null && androidPcmRates(androidRate).any(target)) return false
         // 切出有线高采样率时只等常规释放回调，不延长交接。
         close()
         return waiting == null
@@ -323,7 +330,7 @@ internal class PcmOutputSink(
         if (!continuous) processors.onDiscontinuity()
         val pcm = request.preferredPcm(Build.VERSION.SDK_INT >= 31 || session != null)
         val target = if (carrier == null) pcm else request.format
-        if (!readyForOutput(target, carrier, changeOutput, usb.generation)) return false
+        if (!readyForOutput(target, carrier, changeOutput, usb)) return false
 
         // stop() 会同步发布旧曲的输出信息。旧流排空后再切换曲目标识和处理链。
         route.configure(request, speed.speed, bypass, decision, usb.generation)
@@ -345,7 +352,7 @@ internal class PcmOutputSink(
         return true
     }
 
-    private fun readyForOutput(format: Format, carrier: DsdCarrier?, reopen: Boolean, generation: Long): Boolean {
+    private fun readyForOutput(format: Format, carrier: DsdCarrier?, reopen: Boolean, usb: UsbExclusiveAudio.Snapshot): Boolean {
         val previous = stream
         if (previous?.finishFlush() == false) return false
         if (previous != null && (reopen || previous.stopped || !previous.matches(format, carrier))) {
@@ -354,8 +361,9 @@ internal class PcmOutputSink(
             releaseStream()
         }
         // 海信需等待旧轨释放。排空期间更换了设备则在下一轮重新协商。
-        return wiredRelease?.ready(format.sampleRate, clock.elapsedRealtime()) != false &&
-            generation == UsbExclusiveAudio.state.value.generation
+        val androidRate = if (usb.activeSession == null) format.sampleRate else null
+        return wiredRelease?.ready(androidRate, clock.elapsedRealtime()) != false &&
+            usb.generation == UsbExclusiveAudio.state.value.generation
     }
 
     private fun openOutput(session: UsbAudioDeviceSession?, input: PlaybackInput, pcm: Format, carrier: DsdCarrier?): Stream? {
@@ -409,12 +417,7 @@ internal class PcmOutputSink(
             C.ENCODING_PCM_FLOAT -> listOf(C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
             else -> listOf(preferred.pcmEncoding, C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_16BIT)
         }
-        // 705.6/768 kHz 先折半到同族可处理档，再逐档尝试所有字宽。
-        val sourceRate = preferred.sampleRate
-        val rate = if (sourceRate > PCM_PROCESSING_RATES.last) sourceRate / 2 else sourceRate
-        val rates = if (sourceRate >= 352_800)
-            intArrayOf(rate, rate / 2, rate / 4, rate / 8) else intArrayOf(rate)
-        for (sampleRate in rates) for (encoding in encodings) {
+        for (sampleRate in androidPcmRates(preferred.sampleRate)) for (encoding in encodings) {
             val format = preferred.buildUpon().setSampleRate(sampleRate).setPcmEncoding(encoding).build()
             val spec = AudioOutputProvider.FormatConfig.Builder(format).setAudioAttributes(attributes)
                 .setAudioSessionId(sessionId).setEnableHighResolutionPcmOutput(true).build()

@@ -380,7 +380,7 @@ internal class PlaybackRenderersFactory(
             }
         }
         val wiredRelease = if (route.hasHisenseHifi) {
-            WiredTrackRelease(route::waitsForWiredRelease, route::wiredHifiConnected) { task, delay ->
+            WiredTrackRelease(route::waitsForWiredRelease, route::prefersWiredHifi) { task, delay ->
                 playbackHandler.postDelayed(task, delay)
             }
         } else null

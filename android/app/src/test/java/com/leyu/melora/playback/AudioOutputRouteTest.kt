@@ -63,28 +63,50 @@ class AudioOutputRouteTest {
         assertTrue(route.bluetoothOutput.value)
     }
 
+    @Test fun wiredHandoffUsesTheActualRouteWhileSeveralDevicesRemainConnected() {
+        val speaker = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        for (jack in listOf(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET)) {
+            for (other in listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE)) {
+                val route = AndroidTrackRoute()
+                val both = listOf(speaker, other, jack)
+                assertFalse(route.prefersWired(both))
+                assertTrue(route.prefersWired(listOf(speaker, jack)))
+                route.observe(null, jack)
+                assertTrue(route.prefersWired(both))
+                assertFalse(route.prefersWired(listOf(speaker, other)))
+                route.observe(if (other == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) null else 7, other)
+                assertFalse(route.prefersWired(both))
+                assertTrue(route.prefersWired(listOf(speaker, jack)))
+                route.observe(null, speaker)
+                assertFalse(route.prefersWired(listOf(speaker, jack)))
+                route.reset()
+                assertFalse(route.prefersWired(both))
+            }
+        }
+    }
+
     @Test fun onlyChangedActualUsbRouteRequiresAnotherConfiguration() {
         val route = AndroidTrackRoute()
         route.configure()
-        route.observe(null, wired = false)
+        route.observe(null, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
         assertFalse(route.changed)
 
-        route.observe(7, wired = false)
+        route.observe(7, AudioDeviceInfo.TYPE_USB_DEVICE)
         assertTrue(route.changed)
         route.configure()
-        route.observe(7, wired = false)
+        route.observe(7, AudioDeviceInfo.TYPE_USB_DEVICE)
         assertFalse(route.changed)
 
-        route.observe(null, wired = false)
+        route.observe(null, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
         assertTrue(route.changed)
-        route.observe(7, wired = false)
+        route.observe(7, AudioDeviceInfo.TYPE_USB_DEVICE)
         assertFalse(route.changed)
 
-        route.observe(null, wired = true)
+        route.observe(null, AudioDeviceInfo.TYPE_WIRED_HEADSET)
         assertTrue(route.wired == true)
         route.reset()
         assertNull(route.wired)
-        route.observe(8, wired = false)
+        route.observe(8, AudioDeviceInfo.TYPE_USB_HEADSET)
         assertFalse(route.changed)
     }
 
@@ -94,22 +116,22 @@ class AudioOutputRouteTest {
         UsbDirectOutput.added(device)
         try {
             val first = checkNotNull(UsbDirectOutput.connection(device))
-            route.observe(device.id, wired = false, connection = first)
+            route.observe(device.id, device.type, first)
             route.configure()
-            route.observe(device.id, wired = false, connection = first)
+            route.observe(device.id, device.type, first)
             assertFalse(route.changed)
 
             UsbDirectOutput.removed(device.id)
-            route.observe(device.id, wired = false)
+            route.observe(device.id, device.type)
             assertFalse(route.changed)
             UsbDirectOutput.added(device.copy())
             val reconnected = checkNotNull(UsbDirectOutput.connection(device))
-            route.observe(device.id, wired = false, connection = reconnected)
+            route.observe(device.id, device.type, reconnected)
             assertTrue(route.changed)
 
             route.configure()
             UsbDirectOutput.added(device.copy())
-            route.observe(device.id, wired = false, connection = UsbDirectOutput.connection(device))
+            route.observe(device.id, device.type, UsbDirectOutput.connection(device))
             assertFalse(route.changed)
         } finally {
             UsbDirectOutput.removed(device.id)

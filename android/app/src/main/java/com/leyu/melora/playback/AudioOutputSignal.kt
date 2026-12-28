@@ -318,7 +318,9 @@ private fun AudioTrack.outputSignal(
     )
 }
 
-internal fun AudioDeviceInfo.isUsbOutput() =
+internal fun AudioDeviceInfo.isUsbOutput() = isUsbOutputDevice(type)
+
+private fun isUsbOutputDevice(type: Int) =
     type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET
 
 private fun isWiredOutput(type: Int?) =
@@ -338,20 +340,26 @@ private fun AudioDeviceInfo.label(context: Context): String {
 
 /** 记录 AudioTrack 实际输出。新建音轨时的系统偏好不能替代观察结果。 */
 internal class AndroidTrackRoute {
-    private class Observation(val deviceId: Int?, val connection: UsbDirectOutput.Endpoint?)
+    private class Observation(val usbId: Int?, val type: Int?, val connection: UsbDirectOutput.Endpoint?)
 
     private var observed: Observation? = null
     private var configured: Observation? = null
-    val changed get() = observed?.deviceId != configured?.deviceId ||
+    val changed get() = observed?.usbId != configured?.usbId ||
         observed?.connection?.let { it !== configured?.connection } == true
-    var wired: Boolean? = null
-        private set
+    val wired get() = observed?.type?.let(::isWiredOutput)
 
-    fun observe(deviceId: Int?, wired: Boolean, connection: UsbDirectOutput.Endpoint? = null) {
-        this.wired = wired
-        val routed = Observation(deviceId, connection)
+    fun observe(usbId: Int?, type: Int?, connection: UsbDirectOutput.Endpoint? = null) {
+        val routed = Observation(usbId, type, connection)
         if (observed == null) configured = routed
         observed = routed
+    }
+
+    // 已连接不等于正在输出。上次实际路由仍可用时沿用它，拔出后才重新推断。
+    fun prefersWired(types: List<Int>): Boolean {
+        if (types.none(::isWiredOutput)) return false
+        val last = observed?.type
+        if (last != null && last in types) return isWiredOutput(last)
+        return types.none { isUsbOutputDevice(it) || isBluetoothAudioOutputDevice(it) }
     }
 
     fun configure() { configured = observed }
@@ -359,7 +367,6 @@ internal class AndroidTrackRoute {
     fun reset() {
         observed = null
         configured = null
-        wired = null
     }
 }
 
@@ -376,20 +383,13 @@ internal class PcmOutputRoute(
 
     fun prefersWiredHifi(rate: Int): Boolean {
         if (!supportsWiredHifi(rate)) return false
-        return androidRoute.wired ?: wiredHifiConnected(rate)
-    }
-
-    // 旧轨卸载后保留的是上一次路由，等待下一轨前需核对耳机是否仍在。
-    fun wiredHifiConnected(rate: Int): Boolean {
-        if (!supportsWiredHifi(rate)) return false
         val devices = context.getSystemService(AudioManager::class.java)?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             ?: return false
-        return devices.any { isWiredOutput(it.type) } &&
-            devices.none { it.isUsbOutput() || isBluetoothAudioOutputDevice(it.type) }
+        return androidRoute.prefersWired(devices.map { it.type })
     }
 
     fun waitsForWiredRelease(): Boolean = (handle as? AudioTrackHandle)?.let {
-        usesWiredBuffer || prefersWiredHifi(it.sampleRate)
+        usesWiredBuffer || (supportsWiredHifi(it.sampleRate) && androidRoute.wired == true)
     } == true
 
     private fun wiredBufferChanged(): Boolean {
@@ -502,7 +502,7 @@ internal class PcmOutputRoute(
         val device = liveDevices.singleOrNull()
         val liveUsb = device?.takeIf { it.isUsbOutput() }
         if (liveDevices.isNotEmpty()) {
-            androidRoute.observe(liveUsb?.id, isWiredOutput(device?.type), liveUsb?.let(mixer::observedConnection))
+            androidRoute.observe(liveUsb?.id, device?.type, liveUsb?.let(mixer::observedConnection))
             lastRoutes = liveDevices
         }
         val displayDevices = if (value.playState == AudioTrack.PLAYSTATE_PAUSED) lastRoutes else liveDevices

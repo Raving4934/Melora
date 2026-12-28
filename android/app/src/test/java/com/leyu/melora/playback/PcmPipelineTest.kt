@@ -1050,6 +1050,48 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun wiredHandoffProtectsLowerRateCandidatesBeforeNegotiatingOutput() {
+        for ((source, accepted) in listOf(
+            352_800 to 176_400, 384_000 to 192_000, 705_600 to 88_200, 768_000 to 96_000,
+        )) {
+            val pending = ArrayDeque<Runnable>()
+            val wired = WiredTrackRelease({ true }, { it == accepted }) { task, delay ->
+                assertEquals(90L, delay)
+                pending.add(task)
+            }
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF), wired).use { playback ->
+                val sink = playback.sink
+                fun configure(rate: Int) {
+                    val format = playback.config.format.buildUpon().setSampleRate(rate).build()
+                    sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                }
+                configure(192_000)
+                sink.play()
+                playback.write(data(400), 0)
+                sink.pause()
+                sink.releaseStream()
+                sink.flush()
+                configure(source)
+                playback.maxOutputRate = accepted
+                sink.play()
+                val next = data(8_192)
+                assertFalse(sink.handleBuffer(next, 0, 1))
+                assertEquals(0, playback.releases)
+                playback.nowMs = 90
+                pending.removeFirst().run()
+                playback.released.removeFirst().onReleased()
+                playback.nowMs = 121
+                assertFalse(sink.handleBuffer(next, 0, 1))
+                assertEquals(0, next.position())
+                playback.nowMs++
+                playback.write(next, 0)
+                playback.finish()
+                assertEquals(400 + 8_192 / (source / accepted), playback.bytes.size())
+                assertEquals(1, playback.releases)
+            }
+        }
+    }
+
     @Test fun wiredShutdownReleasesOnceEvenIfThePendingTaskRunsLate() {
         val pending = ArrayDeque<Runnable>()
         val playback = wiredSink(pending)
@@ -1082,18 +1124,22 @@ class PcmPipelineTest {
     }
 
     @Test fun leavingWiredHifiWaitsOnlyForTheRegularReleaseCallback() {
-        val pending = ArrayDeque<Runnable>()
-        val wired = WiredTrackRelease({ true }, { it == 96_000 }) { task, _ -> pending.add(task) }
-        RecordingSink(AudioEffects.preset(AudioEffects.OFF), wired).use { playback ->
-            playback.write(data(400), 0)
-            playback.sink.releaseStream()
-            assertFalse(wired.ready(96_000, 0))
-            assertEquals(0, playback.releases)
-            assertFalse(wired.ready(48_000, 0))
-            playback.released.removeFirst().onReleased()
-            assertTrue(wired.ready(48_000, 0))
-            pending.removeFirst().run()
-            assertEquals(1, playback.releases)
+        // 常规采样率或 USB 独占接管（不再申请 Android 音轨）。
+        for (rate in listOf(44_100, 48_000, null)) {
+            val pending = ArrayDeque<Runnable>()
+            val wired = WiredTrackRelease({ true }, { it == 96_000 }) { task, _ -> pending.add(task) }
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF), wired).use { playback ->
+                playback.write(data(400), 0)
+                playback.sink.releaseStream()
+                assertFalse(wired.ready(96_000, 0))
+                assertEquals(0, playback.releases)
+                assertFalse(wired.ready(rate, 0))
+                assertEquals(1, playback.releases)
+                playback.released.removeFirst().onReleased()
+                assertTrue(wired.ready(rate, 0))
+                pending.removeFirst().run()
+                assertEquals(1, playback.releases)
+            }
         }
     }
 
@@ -1155,6 +1201,7 @@ class PcmPipelineTest {
         val bytes = ByteArrayOutputStream()
         var nextOutput: AudioOutput? = null
         var outputRate: Int? = null
+        var maxOutputRate = Int.MAX_VALUE
         var stalledWriteBytes: Int? = null
         var failRelease = false
         var plays = 0
@@ -1174,12 +1221,14 @@ class PcmPipelineTest {
             override fun removeListener(listener: AudioOutputProvider.Listener) = Unit
             override fun release() { providerReleased = true }
 
-            override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig) =
-                AudioOutputProvider.OutputConfig.Builder()
+            override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
+                if (spec.format.sampleRate > maxOutputRate) throw AudioOutputProvider.ConfigurationException("unsupported rate")
+                return AudioOutputProvider.OutputConfig.Builder()
                     .setEncoding(spec.format.pcmEncoding).setSampleRate(outputRate ?: spec.format.sampleRate)
                     .setChannelMask(Util.getAudioTrackChannelConfig(spec.format))
                     .setBufferSize(8_192).setAudioSessionId(spec.audioSessionId)
                     .setAudioAttributes(spec.audioAttributes).build()
+            }
 
             override fun getAudioOutput(config: AudioOutputProvider.OutputConfig) =
                 nextOutput?.also { nextOutput = null } ?: recordingOutput(config)
