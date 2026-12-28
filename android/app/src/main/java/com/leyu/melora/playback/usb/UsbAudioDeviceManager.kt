@@ -14,7 +14,6 @@ import java.io.Closeable
 
 internal object UsbAudioDeviceManager {
     private const val TAG = "MeloraUsbAudio"
-    private const val EBUSY = 16
     private const val AUDIO_STREAMING = 2
     const val ACTION_USB_PERMISSION = "com.leyu.melora.action.USB_AUDIO_PERMISSION"
 
@@ -116,20 +115,15 @@ internal object UsbAudioDeviceManager {
         (uacVersion == 2 || sampleRates.isNotEmpty()) &&
             (isIntegerPcm || formatFlags == UsbFormatFlags.RAW_DATA && channels == 2 && subslotSize == 4 && bitResolution == 32)
 
-    // 接管中断与正常退出按相同顺序释放已接管的接口，再请求内核重绑。
+    // 先释放播放接口，最后交还控制接口。Android 在 releaseInterface 中重连内核驱动。
     fun releaseConnection(connection: UsbDeviceConnection, claimed: List<UsbInterface>) {
         try {
-            val fd = connection.fileDescriptor
             for (usbIf in claimed.asReversed()) {
                 try {
-                    connection.releaseInterface(usbIf)
+                    if (!connection.releaseInterface(usbIf)) Log.w(TAG, "无法交还 USB 接口 if=${usbIf.id}")
                 } catch (error: RuntimeException) {
                     Log.w(TAG, "释放 USB 接口失败 if=${usbIf.id}", error)
                 }
-            }
-            for (usbIf in claimed) {
-                val rc = NativeUsbAudio.nativeRebindKernelDriver(fd, usbIf.id)
-                if (rc != 0 && rc != -EBUSY) Log.w(TAG, "重绑内核驱动失败 if=${usbIf.id} rc=$rc")
             }
         } finally {
             connection.close()

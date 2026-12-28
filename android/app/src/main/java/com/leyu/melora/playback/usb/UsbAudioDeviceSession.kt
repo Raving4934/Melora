@@ -247,19 +247,20 @@ internal class UsbAudioDeviceSession internal constructor(
     internal fun closeStream(stream: UsbAudioStream) {
         if (activeStream !== stream) return
         activeStream = null
-        stream.releaseNative(::closeConnection)
+        stream.releaseNative {
+            // 接口控制超时或内核未交还请求时，只关闭连接，避免重绑再次阻塞播放线程。
+            beginClose()
+            closed = true
+            UsbExclusiveAudio.onStreamFailure(this)
+            connection.close()
+        }
     }
 
     @Synchronized
     override fun close() {
         beginClose()
         activeStream?.close()
-        closeConnection()
-    }
-
-    private fun closeConnection() {
         if (closed) return
-        beginClose()
         closed = true
         UsbAudioDeviceManager.releaseConnection(connection, claimedInterfaces)
     }

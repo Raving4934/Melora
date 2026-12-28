@@ -34,8 +34,6 @@ internal object NativeUsbAudio {
         mutedChannels: Int,
     ): Int
 
-    external fun nativeRebindKernelDriver(fd: Int, iface: Int): Int
-
     external fun nativeOpenStream(
         fd: Int,
         uacVersion: Int,
@@ -67,7 +65,7 @@ internal object NativeUsbAudio {
     external fun nativeSignalEndOfStream(handle: Long)
     external fun nativeFlush(handle: Long)
     external fun nativeGetStats(handle: Long, out: LongArray): Boolean
-    // false 表示仍有内核持有的请求，必须关闭连接后才能释放。
+    // 接口未归零或请求仍由内核持有时返回 false，关闭连接后再释放。
     external fun nativeCloseStream(handle: Long, connectionClosed: Boolean): Boolean
 
     fun parseDescriptor(rawDesc: ByteArray): UsbAudioDescriptor? {

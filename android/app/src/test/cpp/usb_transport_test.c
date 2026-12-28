@@ -27,6 +27,7 @@ typedef enum {
     INTERRUPTED,
     START_FAIL,
     ALT_FAIL,
+    ALT_TIMEOUT,
     OUT_RESUBMIT_FAIL,
     OUT_PACKET_FAIL,
     OUT_SHORT,
@@ -169,16 +170,18 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
     va_end(args);
 
     switch (request) {
-        case USBDEVFS_SETINTERFACE:
-            usb.active_alt = ((struct usbdevfs_setinterface *)data)->altsetting;
+        case USBDEVFS_SETINTERFACE: {
+            const int alt = ((struct usbdevfs_setinterface *)data)->altsetting;
+            if ((alt && usb.scenario == ALT_FAIL) || usb.scenario == ALT_TIMEOUT) {
+                errno = usb.scenario == ALT_FAIL ? EINVAL : ETIMEDOUT;
+                return -1;
+            }
+            usb.active_alt = alt;
             if (!usb.active_alt) return 0;
             if (usb.rate_on_alt) usb.rate = usb.rate_on_alt;
             usb.alt_starts++;
-            if (usb.scenario == ALT_FAIL || (usb.scenario == FLUSH_RESTART_FAIL && usb.alt_starts == 2)) {
-                errno = EINVAL;
-                return -1;
-            }
             return 0;
+        }
         case USBDEVFS_CONTROL: {
             struct usbdevfs_ctrltransfer *ctl = data;
             if (ctl->bRequestType == REQ_TYPE_CLASS_EP_OUT || ctl->bRequestType == REQ_TYPE_CLASS_EP_IN) {
@@ -220,12 +223,14 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
             return ctl->wLength;
         }
         case USBDEVFS_SUBMITURB:
+            assert(usb.active_alt);
             if (usb.scenario == INTERRUPTED && !usb.interrupted) {
                 usb.interrupted = true;
                 errno = EINTR;
                 return -1;
             }
-            if ((usb.scenario == START_FAIL && usb.submits == 3) ||
+            if ((usb.scenario == FLUSH_RESTART_FAIL && usb.cancels) ||
+                (usb.scenario == START_FAIL && usb.submits == 3) ||
                 (usb.scenario == OUT_RESUBMIT_FAIL && usb.submits == OUT_URB_COUNT)) {
                 errno = ENOSPC;
                 return -1;
@@ -256,7 +261,7 @@ static int usb_ioctl(int fd, unsigned long request, ...) {
                 const bool canceled = urb->status == -ENOENT;
                 const bool held = (usb.scenario == HOLD_UNTIL_PAUSED ||
                     usb.scenario == FLUSH_RESTART_FAIL ||
-                    (usb.scenario == FLUSH_CLEARS_QUEUE && usb.alt_starts == 1) ||
+                    (usb.scenario == FLUSH_CLEARS_QUEUE && !usb.cancels) ||
                     (usb.scenario == HOLD_AFTER_DSD_CARRY && atomic_load(&usb.carry_seen))) &&
                     atomic_load(&usb.stream->io_request) != IO_DRAIN;
                 if (!canceled && (held || usb.scenario == PULL_DEVICE ||
@@ -411,6 +416,7 @@ static void pcm_pause_and_wrap(int rate, int subslot) {
     USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
     uint64_t paused_at = atomic_load(&usb.stream->frames_played);
     assert(paused_at > 0 && paused_at < frames && usb.cancels == 0 && usb.queued == 0);
+    assert(usb.active_alt && usb.alt_starts == 1);
 
     usb.scenario = RUN;
     assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
@@ -425,7 +431,7 @@ static void pcm_pause_and_wrap(int rate, int subslot) {
     USB_NATIVE(nativeSignalEndOfStream)(NULL, NULL, handle);
     wait_for_playout(frames);
     assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
-    assert(usb.queued == 0 && usb.bytes == input.length);
+    assert(!usb.active_alt && usb.alt_starts == 1 && usb.queued == 0 && usb.bytes == input.length);
     free(input.data);
     printf("PCM %d/%d: paused at %llu frames, played all %llu frames byte-exact\n",
         rate, subslot * 8, (unsigned long long)paused_at, (unsigned long long)frames);
@@ -443,12 +449,12 @@ static void dsd_pause_and_eos(void) {
     while (!atomic_load(&usb.carry_seen) && now_ms() < deadline) usleep(1000);
     assert(atomic_load(&usb.carry_seen));
     USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
-    assert(usb.stream->dsd_packer.carry_frames == 1 && usb.queued == 0);
+    assert(!usb.active_alt && usb.stream->dsd_packer.carry_frames == 1 && usb.queued == 0);
     USB_NATIVE(nativeSignalEndOfStream)(NULL, NULL, handle);
     usb.scenario = RUN;
     assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
     wait_for_playout(2049);
-    assert(atomic_load(&usb.stream->frames_written) == 2049);
+    assert(usb.alt_starts == 2 && atomic_load(&usb.stream->frames_written) == 2049);
     assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
     puts("DoP: retained the partial frame on pause, resumed and completed padded EOS");
 }
@@ -466,9 +472,27 @@ static void flush_restarts_with_empty_queue(void) {
     for (size_t i = 0; i < sizeof(data); i++) data[i] = sample_byte(i);
     assert(write_stream(handle, &input, 0) == (int)sizeof(data));
     wait_for_playout(sizeof(data) / 4u);
+    USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
+    USB_NATIVE(nativeFlush)(NULL, NULL, handle);
+    assert(usb.active_alt && usb.alt_starts == 1 && usb.queued == 0);
     assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
-    assert(usb.queued == 0 && usb.bytes == sizeof(data));
-    puts("USB flush: restarted and played only the post-seek samples");
+    assert(!usb.active_alt && usb.bytes == sizeof(data));
+    puts("USB flush: retained PCM interface, played only post-seek samples, released on paused close");
+}
+
+static void interface_timeout(bool on_close) {
+    const jlong handle = open_stream(HOLD_UNTIL_PAUSED, 48000, 2, DSD_OUT_PCM_FALLBACK);
+    if (on_close) {
+        assert(USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+        USB_NATIVE(nativePauseStream)(NULL, NULL, handle);
+    }
+    usb.scenario = ALT_TIMEOUT;
+    if (!on_close) assert(!USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+    assert(!USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
+    assert(atomic_load(&usb.stream->last_errno) == ETIMEDOUT && !usb.queued);
+    assert(!USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+    assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_TRUE));
+    printf("PCM %s timeout: connection closed before release\n", on_close ? "paused close" : "start");
 }
 
 static void transport_failure(const char *case_name, Scenario scenario, int expected_error, bool pause) {
@@ -504,6 +528,7 @@ static void transport_failure(const char *case_name, Scenario scenario, int expe
     } else {
         assert(closed && usb.queued == 0);
     }
+    assert(!usb.active_alt);
     printf("%s: errno=%d, writes rejected, URB cleanup verified\n", case_name, expected_error);
 }
 
@@ -801,6 +826,8 @@ int main(void) {
     pcm_pause_and_wrap(384000, 4);
     dsd_pause_and_eos();
     flush_restarts_with_empty_queue();
+    interface_timeout(false);
+    interface_timeout(true);
 
     const jlong interrupted = open_stream(INTERRUPTED, 48000, 2, DSD_OUT_PCM_FALLBACK);
     assert(USB_NATIVE(nativeStartStream)(NULL, NULL, interrupted));
@@ -812,7 +839,7 @@ int main(void) {
     transport_failure("OUT resubmit failure", OUT_RESUBMIT_FAIL, ENOSPC, false);
     transport_failure("OUT packet failure", OUT_PACKET_FAIL, EXDEV, false);
     transport_failure("Short OUT packet", OUT_SHORT, EIO, false);
-    transport_failure("Flush restart failure", FLUSH_RESTART_FAIL, EINVAL, false);
+    transport_failure("Flush restart failure", FLUSH_RESTART_FAIL, ENOSPC, false);
     transport_failure("Device removed", PULL_DEVICE, ENODEV, false);
     transport_failure("No OUT completions with feedback", FEEDBACK_ONLY, ETIMEDOUT, false);
     transport_failure("Pause drain deadline", FEEDBACK_ONLY, ETIMEDOUT, true);

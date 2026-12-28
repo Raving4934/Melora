@@ -83,21 +83,20 @@ static void write_u32_le(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-static int usb_ctrl(int fd, uint8_t req_type, uint8_t req, uint16_t val, uint16_t idx, void *data, uint16_t len, uint32_t timeout_ms) {
-    struct usbdevfs_ctrltransfer ct;
-    memset(&ct, 0, sizeof(ct));
-    ct.bRequestType = req_type;
-    ct.bRequest = req;
-    ct.wValue = val;
-    ct.wIndex = idx;
-    ct.wLength = len;
-    ct.timeout = timeout_ms;
-    ct.data = data;
+static int usbfs_ioctl(int fd, unsigned long op, void *arg) {
     int rc;
     do {
-        rc = ioctl(fd, USBDEVFS_CONTROL, &ct);
+        rc = ioctl(fd, op, arg);
     } while (rc < 0 && errno == EINTR);
     return rc;
+}
+
+static int usb_ctrl(int fd, uint8_t req_type, uint8_t req, uint16_t val, uint16_t idx, void *data, uint16_t len, uint32_t timeout_ms) {
+    struct usbdevfs_ctrltransfer ct = {
+        .bRequestType = req_type, .bRequest = req, .wValue = val, .wIndex = idx,
+        .wLength = len, .timeout = timeout_ms, .data = data,
+    };
+    return usbfs_ioctl(fd, USBDEVFS_CONTROL, &ct);
 }
 
 static uint16_t entity_index(int ac_iface, int entity) {
@@ -124,14 +123,8 @@ static uint32_t read_sample_rate(int fd, int uac_version, uint16_t index) {
 }
 
 static int usb_set_interface(int fd, uint32_t iface, uint32_t alt) {
-    struct usbdevfs_setinterface si;
-    si.interface = iface;
-    si.altsetting = alt;
-    int rc;
-    do {
-        rc = ioctl(fd, USBDEVFS_SETINTERFACE, &si);
-    } while (rc < 0 && errno == EINTR);
-    return rc;
+    struct usbdevfs_setinterface si = { .interface = iface, .altsetting = alt };
+    return usbfs_ioctl(fd, USBDEVFS_SETINTERFACE, &si);
 }
 
 static int get_bus_speed(int fd) {
@@ -197,6 +190,7 @@ typedef struct {
     UrbSlot out_slots[OUT_URB_COUNT];
     UrbSlot fb_slots[FB_URB_COUNT];
 
+    enum { ALT_IDLE, ALT_STREAMING, ALT_UNCONFIRMED } alt_state;
     bool running;
     pthread_t io_thread;
     _Atomic UsbIoRequest io_request;
@@ -340,14 +334,6 @@ static bool fail_stream(UsbAudioStream *st, int error, const char *operation) {
     return false;
 }
 
-static int urb_ioctl(UsbAudioStream *st, unsigned long op, void *arg) {
-    int rc;
-    do {
-        rc = ioctl(st->fd, op, arg);
-    } while (rc < 0 && errno == EINTR);
-    return rc;
-}
-
 static void scale_pcm(uint8_t *buf, size_t len, int subslot, int32_t gain) {
     if (gain == 0) {
         memset(buf, 0, len);
@@ -403,7 +389,7 @@ static bool submit_next(UsbAudioStream *st, UrbSlot *slot, bool feedback) {
     }
     // A layout change can invalidate a filled packet, even during initial priming.
     if (atomic_load(&st->aborted)) return false;
-    if (urb_ioctl(st, USBDEVFS_SUBMITURB, slot->urb) < 0) {
+    if (usbfs_ioctl(st->fd, USBDEVFS_SUBMITURB, slot->urb) < 0) {
         const int error = errno;
         atomic_fetch_add(&st->urb_errors, 1);
         return fail_stream(st, error, "SUBMITURB");
@@ -417,11 +403,20 @@ static int cancel_slots(UsbAudioStream *st, UrbSlot *slots, int count) {
     for (int i = 0; i < count; i++) {
         if (!slots[i].in_flight) continue;
         pending++;
-        if (urb_ioctl(st, USBDEVFS_DISCARDURB, slots[i].urb) < 0 && errno != EINVAL) {
+        if (usbfs_ioctl(st->fd, USBDEVFS_DISCARDURB, slots[i].urb) < 0 && errno != EINVAL) {
             fail_stream(st, errno, "DISCARDURB");
         }
     }
     return pending;
+}
+
+static bool select_alt(UsbAudioStream *st, bool streaming) {
+    if (usb_set_interface(st->fd, st->as_iface, streaming ? st->alt_setting : 0) < 0) {
+        if (!streaming || errno == ETIMEDOUT) st->alt_state = ALT_UNCONFIRMED;
+        return fail_stream(st, errno, streaming ? "SET_INTERFACE(alt)" : "SET_INTERFACE(0)");
+    }
+    st->alt_state = streaming ? ALT_STREAMING : ALT_IDLE;
+    return true;
 }
 
 static void end_transfers(UsbAudioStream *st) {
@@ -429,16 +424,18 @@ static void end_transfers(UsbAudioStream *st) {
     // already be queued. Always reap those completions before reusing the fd.
     int pending = cancel_slots(st, st->out_slots, OUT_URB_COUNT);
     pending += cancel_slots(st, st->fb_slots, FB_URB_COUNT);
-    if (usb_set_interface(st->fd, (uint32_t)st->as_iface, 0) < 0) {
-        fail_stream(st, errno, "SET_INTERFACE(0)");
-    }
     while (pending-- > 0) {
         struct usbdevfs_urb *completed = NULL;
-        if (urb_ioctl(st, USBDEVFS_REAPURBNDELAY, &completed) < 0) {
+        if (usbfs_ioctl(st->fd, USBDEVFS_REAPURBNDELAY, &completed) < 0) {
             fail_stream(st, errno, "REAP canceled URB");
             break;
         }
         ((UrbSlot *)completed->usercontext)->in_flight = false;
+    }
+    // 同一 PCM 流暂停和定位只回收传输，避免 DAC 在连续切换接口时超时。
+    // IO 线程退出后，控制线程通过 pthread_join 接管接口状态。
+    if (st->dsd_mode != DSD_OUT_PCM_FALLBACK || atomic_load(&st->last_errno) || atomic_load(&st->aborted)) {
+        select_alt(st, false);
     }
 }
 
@@ -478,7 +475,7 @@ static void *io_thread_main(void *arg) {
         }
 
         struct usbdevfs_urb *completed = NULL;
-        if (urb_ioctl(st, USBDEVFS_REAPURBNDELAY, &completed) < 0) {
+        if (usbfs_ioctl(st->fd, USBDEVFS_REAPURBNDELAY, &completed) < 0) {
             if (errno != EAGAIN) {
                 fail_stream(st, errno, "REAPURBNDELAY");
                 break;
@@ -523,12 +520,11 @@ static void *io_thread_main(void *arg) {
 static bool start_locked(UsbAudioStream *st, useconds_t settle_time) {
     if (atomic_load(&st->last_errno) || atomic_load(&st->aborted)) return false;
     if (st->running) return true;
-    if (usb_set_interface(st->fd, (uint32_t)st->as_iface, (uint32_t)st->alt_setting) < 0) {
-        return fail_stream(st, errno, "SET_INTERFACE(alt)");
+    if (st->alt_state == ALT_IDLE) {
+        if (!select_alt(st, true)) return false;
+        usleep(settle_time);
     }
-    usleep(settle_time);
-    // Verify the selected source and direct carrier after SET_INTERFACE.
-    // Start, resume and an in-place flush all pass here before queuing a packet.
+    // 即使复用接口，启动前仍须确认时钟源和直通载波。
     bool ready = !atomic_load(&st->aborted);
     if (ready && !clock_selected(st->fd, st->selector_index, st->selector_pins)) {
         ready = fail_stream(st, EIO, "USB clock source changed");
@@ -786,19 +782,6 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeCl
         if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, &unmute, 1, 500) == 1) muted_channels &= ~mask;
     }
     return muted_channels;
-}
-
-JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeRebindKernelDriver(
-    JNIEnv *env, jobject thiz, jint fd, jint iface) {
-    (void)env;
-    (void)thiz;
-    struct usbdevfs_ioctl cmd = {
-        .ifno = iface,
-        .ioctl_code = USBDEVFS_CONNECT,
-        .data = NULL,
-    };
-    int rc = ioctl(fd, USBDEVFS_IOCTL, &cmd);
-    return rc < 0 ? -errno : 0;
 }
 
 static size_t round_up_pow2_clamped(int requested) {
@@ -1110,8 +1093,10 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
     pthread_mutex_unlock(&st->state_lock);
 
     if (!connection_closed) {
-        // The owner must close the usbfs connection before freeing pointers
-        // that the kernel has not returned. It then calls close again.
+        // 暂停时 IO 线程已退出。若之前归零失败，不在同一连接上重复控制请求。
+        if (st->alt_state == ALT_UNCONFIRMED) return JNI_FALSE;
+        if (st->alt_state == ALT_STREAMING && !select_alt(st, false)) return JNI_FALSE;
+        // 内核仍持有缓冲区时，先关闭连接再释放内存。
         for (int i = 0; i < OUT_URB_COUNT; i++) if (st->out_slots[i].in_flight) return JNI_FALSE;
         for (int i = 0; i < FB_URB_COUNT; i++) if (st->fb_slots[i].in_flight) return JNI_FALSE;
     }
