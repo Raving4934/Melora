@@ -648,7 +648,11 @@ static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
     const int64_t origin = audio->origin_pts != AV_NOPTS_VALUE ? audio->origin_pts : 0;
     const AVRational output_time_base = {1, audio->output_rate};
     const int64_t start = audio->stream->start_time != AV_NOPTS_VALUE ? audio->stream->start_time : 0;
-    const int64_t timestamp = preroll == 0 ? FFMIN(origin, start) : av_sat_add64(origin,
+    // WMA Lossless 的首个 PCM 帧可能等到下一个 ASF 包才返回。用流起点查索引，
+    // 否则首帧的滞后时间会把短距离跳转推到目标之后。
+    const int64_t anchor = audio->codec == CODEC_WMA_LOSSLESS && audio->stream->start_time != AV_NOPTS_VALUE
+        ? start : origin;
+    const int64_t timestamp = preroll == 0 ? FFMIN(origin, start) : av_sat_add64(anchor,
         av_rescale_q(preroll, output_time_base, audio->stream->time_base));
     const int result = av_seek_frame(audio->format, audio->stream->index, timestamp, AVSEEK_FLAG_BACKWARD);
     if (result < 0)
