@@ -78,6 +78,7 @@ typedef struct MeloraAudio {
     int64_t output_cursor;
     int64_t seek_target;
     int64_t ape_packet_end;
+    int64_t opus_eos_offset;
     bool drain_sent;
     bool decoder_eof;
     bool eof;
@@ -272,7 +273,7 @@ static int64_t aac_gapless_frames(const MeloraAudio *audio, int64_t frames)
 
 // 串接的 Ogg 可能复用同一个 AVStream，但末页的采样位置只属于最后一段。
 // 只接受首尾同一条逻辑流的分轨。用独立的短读检查末页，不改变解码器的读取位置。
-static int64_t opus_frames(const MeloraAudio *audio)
+static int64_t opus_frames(MeloraAudio *audio)
 {
     enum { HEADER = 27, MAX_PAGE = HEADER + 255 + 255 * 255 };
     const AVStream *stream = audio->stream;
@@ -312,6 +313,7 @@ static int64_t opus_frames(const MeloraAudio *audio)
             const uint64_t end = AV_RL64(page + 6);
             if (AV_RL32(page + 14) != AV_RL32(first + 14) || end > INT64_MAX || (int64_t)end <= origin)
                 break;
+            audio->opus_eos_offset = audio->length - bytes;
             const int64_t span = (int64_t)end - origin;
             if (stream->duration == (int64_t)end || stream->duration == span)
                 frames = span - skip;
@@ -322,7 +324,7 @@ static int64_t opus_frames(const MeloraAudio *audio)
     return frames;
 }
 
-static int64_t duration_frames(const MeloraAudio *audio)
+static int64_t duration_frames(MeloraAudio *audio)
 {
     if (audio->codec == CODEC_OPUS)
         return opus_frames(audio);
@@ -780,8 +782,18 @@ static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
         ? start : origin;
     // AAC 的首个有效包依赖编辑列表零点之前的预热包，向前一个时间刻度再向下找整包。
     const int64_t first = av_sat_sub64(FFMIN(origin, start), audio->codec == CODEC_AAC ? 1 : 0);
-    const int64_t timestamp = preroll == 0 ? first : av_sat_add64(anchor,
+    int64_t timestamp = preroll == 0 ? first : av_sat_add64(anchor,
         av_rescale_q(preroll, output_time_base, audio->stream->time_base));
+    // Ogg 末页的 granule 已扣除尾填充。复用句柄时若命中末页索引，必须从更早一页开始解码。
+    if (audio->codec == CODEC_OPUS && preroll > 0) {
+        int i = av_index_search_timestamp(audio->stream, timestamp, AVSEEK_FLAG_BACKWARD);
+        while (i >= 0) {
+            const AVIndexEntry *entry = avformat_index_get_entry(audio->stream, i--);
+            if (entry->pos < audio->opus_eos_offset)
+                break;
+            timestamp = av_sat_sub64(entry->timestamp, 1);
+        }
+    }
     const int result = av_seek_frame(audio->format, audio->stream->index, timestamp, AVSEEK_FLAG_BACKWARD);
     if (result < 0)
         return result;

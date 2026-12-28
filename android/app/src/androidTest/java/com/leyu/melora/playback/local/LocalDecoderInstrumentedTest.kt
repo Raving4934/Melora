@@ -37,6 +37,7 @@ import com.leyu.melora.playback.PlaybackRenderersFactory
 import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -192,6 +193,47 @@ class LocalDecoderInstrumentedTest {
         file.writeBytes(original)
         assertArrayEquals(expected, read(range, source))
         assertArrayEquals(original.copyOfRange(44, 555), read(fallbackSpec.subrange(44, 511), fallback))
+    }
+
+    @Test fun opusSeekAfterReadingToEndKeepsTheLastPageAligned() {
+        // 将单页夹具的 13 个 20 ms 包扩展为三页，末页仍按原值裁尾。
+        val file = fixture("audio/fixture-lyrics.opus")
+        val page = OggPage()
+        val input = DataInputStream(file.readBytes().inputStream())
+        file.outputStream().use { out ->
+            repeat(2) {
+                check(page.read(input))
+                out.write(page.bytes, 0, page.size)
+            }
+            check(page.read(input) && page.last && page.segmentCount == 13)
+            val header = OGG_PAGE_HEADER_BYTES
+            val payload = page.size - page.payloadOffset
+            val block = ByteBuffer.allocate(header + 4 * (page.size - header)).order(ByteOrder.LITTLE_ENDIAN)
+            block.put(page.bytes, 0, header).put(header - 1, (4 * page.segmentCount).toByte())
+            repeat(4) { block.put(page.bytes, header, page.segmentCount) }
+            repeat(4) { block.put(page.bytes, page.payloadOffset, payload) }
+            val samples = page.segmentCount * 960L
+            val padding = samples - page.granule
+            repeat(3) { index ->
+                val last = index == 2
+                val granule = (index + 1) * 4 * samples - if (last) padding else 0L
+                block.put(5, (if (last) OGG_PAGE_LAST else 0).toByte()).putLong(6, granule).putInt(18, index + 2)
+                block.putInt(22, oggChecksum(block.array(), block.capacity()))
+                out.write(block.array())
+            }
+        }
+        requireNotNull(DecodedAudio.open(context, Uri.fromFile(file), playback = true, cue = true)).use { audio ->
+            val all = ByteArray(audio.length.toInt())
+            assertEquals(44, audio.read(all, 0, all.size))
+            assertEquals(all.size - 44, audio.read(all, 44, all.size - 44))
+            val chunk = ByteArray(4096)
+            for (offset in listOf(44 + (all.size - 44) / 2, all.size - 10_000, all.size - 14)) {
+                audio.seek(offset.toLong())
+                val size = audio.read(chunk, 0, chunk.size)
+                val expected = all.copyOfRange(offset, minOf(all.size, offset + chunk.size))
+                assertArrayEquals(expected, chunk.copyOf(size))
+            }
+        }
     }
 
     @Test fun alacRangeIsSampleAccurateIncludingUnalignedOffsetsAndEndOfInput() {

@@ -306,7 +306,7 @@ private val oggChecksumTables = Array(4) { offset ->
     }
 }
 
-private fun oggChecksum(bytes: ByteArray, size: Int): Int {
+internal fun oggChecksum(bytes: ByteArray, size: Int): Int {
     val tables = oggChecksumTables
     var crc = 0
     // 校验字段占第 22..25 字节，按零计入。余数一起在头部处理，后续每组正好 4 字节。
