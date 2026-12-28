@@ -810,6 +810,31 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun stalledAndroidOutputReleasesTempoTailWithoutConsumingTheNextInput() {
+        for (mode in listOf("end", "track", "speed")) RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val sink = playback.sink
+            sink.setPlaybackParameters(PlaybackParameters(1.5f))
+            playback.write(data(12_007 * 2), 0)
+            playback.stalled = true
+            if (mode == "end") {
+                sink.playToEndOfStream()
+                assertTrue(sink.isEnded)
+            } else {
+                if (mode == "track") sink.configure(playback.config)
+                else sink.setPlaybackParameters(PlaybackParameters.DEFAULT)
+                val next = data(9_600)
+                assertFalse(sink.handleBuffer(next, 250_145L, 1))
+                assertEquals(0, next.position())
+                playback.stalled = false
+                playback.bytes.reset()
+                playback.write(next, 250_145L)
+                playback.finish()
+                assertEquals(if (mode == "track") 6_400 else 9_600, playback.bytes.size())
+            }
+            assertEquals(mode, 1, playback.releases)
+        }
+    }
+
     @Test fun closedUsbDoesNotHoldSonicTailOrBlockTheNextStream() {
         for (failFirst in listOf(false, true)) RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             val bridge = FakeBridge(sampleRate = 48_000).apply { maxAcceptBytes = Int.MAX_VALUE }
@@ -944,6 +969,7 @@ class PcmPipelineTest {
         val bytes = ByteArrayOutputStream()
         var nextOutput: AudioOutput? = null
         var outputRate: Int? = null
+        var stalled = false
         var failRelease = false
         var releases = 0
         var providerReleased = false
@@ -968,6 +994,7 @@ class PcmPipelineTest {
 
             private fun recordingOutput(config: AudioOutputProvider.OutputConfig) = object : AudioOutput {
                 override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+                    if (stalled) return false
                     val chunk = ByteArray(minOf(146, buffer.remaining()))
                     buffer.get(chunk)
                     bytes.write(chunk)
@@ -979,7 +1006,7 @@ class PcmPipelineTest {
                 override fun getBufferSizeInFrames() = 4_096L
                 override fun getPlaybackParameters() = PlaybackParameters.DEFAULT
                 override fun isOffloadedPlayback() = false
-                override fun isStalled() = false
+                override fun isStalled() = stalled
                 override fun play() = Unit
                 override fun pause() = Unit
                 override fun stop() = Unit

@@ -184,13 +184,15 @@ internal class PcmOutputSink(
         current.timeUs = presentationTimeUs
         writing = !(pipeline?.write(buffer, current::write) ?: current.write(buffer))
         if (!writing) route.updateProcessing()
-        if (current.output.isStalled) {
-            if (current.usb != null) return false
-            pendingDsd.clear()
-            resetPipeline()
-            return true
-        }
-        return !writing
+        return current.checkWrite(!writing, draining = false)
+    }
+
+    // 排空被卡住时只释放旧轨，当前输入尚未交给管线，必须由渲染器重试。
+    private fun Stream.checkWrite(complete: Boolean, draining: Boolean): Boolean {
+        if ((draining && complete) || !output.isStalled) return complete
+        if (usb != null) return false
+        resetPipeline()
+        return !draining
     }
 
     private fun evaluateDsdDecision(
@@ -239,7 +241,8 @@ internal class PcmOutputSink(
             val current = checkNotNull(stream)
             changingSpeed = true
             // 排空期间若要换轨，先以旧倍速接回源处理器剩余的帧，再结束旧流。
-            if (!activePipeline.changeSpeed(if (reuseSource) speed else applied, current::write)) return false
+            val changed = activePipeline.changeSpeed(if (reuseSource) speed else applied, current::write)
+            if (!current.checkWrite(changed, draining = true)) return false
             changingSpeed = false
             if (reuseSource) {
                 route.configure(request, speed.speed, bypass, decision, usb.generation)
@@ -388,7 +391,8 @@ internal class PcmOutputSink(
 
     private fun drain(end: Boolean): Boolean {
         val current = stream ?: return true
-        return pipeline?.drain(end, current::write) != false
+        val complete = pipeline?.drain(end, current::write) ?: return true
+        return current.checkWrite(complete, draining = true)
     }
 
     override fun playToEndOfStream() {
