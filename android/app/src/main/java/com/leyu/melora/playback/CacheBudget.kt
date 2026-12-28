@@ -5,6 +5,7 @@ import android.os.StatFs
 import android.util.Log
 import coil3.SingletonImageLoader
 import com.leyu.melora.playback.local.LocalTagReader
+import com.leyu.melora.playback.local.Mp3SeekCache
 import com.leyu.melora.playback.sdk.OnlineCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,8 @@ internal data class CacheLimits(
     val lyricBytes: Long,
     val pageBytes: Long,
 ) {
+    val mp3IndexBytes: Long get() = minOf(8 * CACHE_MIB, totalBytes / 128)
+
     // 各类上限只防止小文件过度增长。未用空间全部可由音频使用。
     fun audioAllowance(otherUsed: Long, audioUsed: Long, freeSpace: Long): Long {
         val available = if (totalBytes == Long.MAX_VALUE) Long.MAX_VALUE else (totalBytes - otherUsed).coerceAtLeast(0)
@@ -104,7 +107,8 @@ internal object CacheBudget {
             val local = LocalTagReader.trimDisk(context, budget.localCoverBytes, budget.thumbnailBytes)
             val lyrics = LyricRepository.trimDisk(context, budget.lyricBytes)
             val pages = OnlineCache.trimDisk(context, budget.pageBytes)
-            val other = local + lyrics + pages
+            val mp3Indices = Mp3SeekCache.trimDisk(context, budget.mp3IndexBytes)
+            val other = local + lyrics + pages + mp3Indices
             val audio = AudioCacheStore.trackedBytes() ?: if (context.cacheDir.resolve(AudioCacheStore.AUDIO_DIR).exists()) {
                 AudioCacheStore.trimBudget(context)
             } else 0L

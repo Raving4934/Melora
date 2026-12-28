@@ -13,6 +13,14 @@ import androidx.media3.datasource.TransferListener
 import com.leyu.melora.playback.TrackRegistry
 import java.io.IOException
 
+// 提取器收到的是队列的虚拟 URI。随本次 open 的响应传递真实文件，避免下一播放期换源后认错文件。
+// 不添加任何 HTTP 字段，网络返回的同名字符串也不能使在线音源进入本地扫描。
+internal class LocalStreamInfo(
+    val context: Context, val uri: Uri, val openedAtMs: Long, headers: Map<String, List<String>>,
+) : AbstractMap<String, List<String>>() {
+    override val entries = headers.entries
+}
+
 /** 在文件读租约内打开扩展格式，常见格式和网络请求原样交给默认数据源。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LocalPlaybackDataSource(
@@ -24,6 +32,7 @@ internal class LocalPlaybackDataSource(
     private val pcm = PcmSource()
     private var active: DataSource = upstream
     private var cueSelection: CueSelection? = null
+    private var localStream: LocalStreamInfo? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -60,15 +69,20 @@ internal class LocalPlaybackDataSource(
                 resolution?.decodedSource = audio.metadata.spec
             }
         }
+        val openedAtMs = System.currentTimeMillis()
         val length = active.open(dataSpec)
+        if (uri.scheme == "file" || uri.scheme == "content") {
+            localStream = LocalStreamInfo(context, uri, openedAtMs, active.responseHeaders)
+        }
         if (selection != null) cueSelection = selection
         return length
     }
 
     override fun getUri(): Uri? = active.uri
-    override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
+    override fun getResponseHeaders(): Map<String, List<String>> = localStream ?: active.responseHeaders
     override fun read(buffer: ByteArray, offset: Int, length: Int) = active.read(buffer, offset, length)
     override fun close() {
+        localStream = null
         try { active.close() } finally { active = upstream }
     }
 

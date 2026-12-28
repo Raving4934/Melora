@@ -39,7 +39,6 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.ogg.OggExtractor
 import androidx.media3.extractor.wav.WavExtractor
-import com.leyu.melora.playback.TrackRegistry
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -112,20 +111,16 @@ private class PlaybackExtractors : ExtractorsFactory {
 
     override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> {
         // 线上地址和缓存沿用源定位表，不能为一次拖动下载整个前缀。
-        val local = when (uri.scheme) {
-            "file", "content" -> true
-            "melora" -> uri.lastPathSegment?.let { TrackRegistry.resolved(it, uri)?.localUri } != null
-            else -> false
-        }
-        return build(local)
+        val stream = responseHeaders as? LocalStreamInfo
+        return build(stream != null || uri.scheme == "file" || uri.scheme == "content", stream)
     }
 
-    private fun build(local: Boolean): Array<Extractor> {
+    private fun build(local: Boolean, stream: LocalStreamInfo? = null): Array<Extractor> {
         val base = defaults.createExtractors()
         return Array(base.size + 1) { index ->
             if (index == 0) return@Array MeloraDsdExtractor()
             when (val extractor = base[index - 1]) {
-                is Mp3Extractor -> GaplessMp3Extractor(extractor, local)
+                is Mp3Extractor -> GaplessMp3Extractor(extractor, local, stream)
                 is WavExtractor, is FlacExtractor, is OggExtractor, is MatroskaExtractor, is Mp4Extractor, is FragmentedMp4Extractor ->
                     SampleAccurateExtractor(extractor)
                 else -> extractor
@@ -176,10 +171,14 @@ internal fun Format.withPcmEnd(durationUs: Long): Format {
     return if (end.timeUs > end.preSkipUs) buildUpon().setCustomData(end).build() else this
 }
 
-/** Xing 表只能估算字节位置。本地按实际包建立当前播放期的稀疏索引，未走过的区间只跳读，不送解码。 */
+/** Xing 表只能估算字节位置。本地按实际包建立稀疏索引，未走过的区间只跳读，不送解码。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class GaplessMp3Extractor(source: Mp3Extractor, private val local: Boolean) : ForwardingExtractor(source) {
+private class GaplessMp3Extractor(
+    source: Mp3Extractor, private val local: Boolean, private val stream: LocalStreamInfo?,
+) : ForwardingExtractor(source) {
     private var readingHeader = true
+    private var inputSize = C.LENGTH_UNSET.toLong()
+    private var persistent: Mp3SeekCache.Session? = null
     private var index: IndexSeekMap? = null
     private var anchorUs = C.TIME_UNSET
     private var correctionUs = 0L
@@ -193,7 +192,10 @@ private class GaplessMp3Extractor(source: Mp3Extractor, private val local: Boole
             override fun seekMap(seekMap: SeekMap) {
                 if (!seekMap.isSeekable) return super.seekMap(seekMap)
                 val first = seekMap.getSeekPoints(0).first.position
-                val map = index ?: IndexSeekMap(longArrayOf(first), longArrayOf(0L), seekMap.durationUs)
+                val map = index ?: run {
+                    persistent = stream?.let { Mp3SeekCache.open(it, inputSize, first, seekMap.durationUs) }
+                    persistent?.index ?: IndexSeekMap(longArrayOf(first), longArrayOf(0L), seekMap.durationUs)
+                }
                 map.durationUs = seekMap.durationUs
                 index = map
                 super.seekMap(map)
@@ -231,9 +233,13 @@ private class GaplessMp3Extractor(source: Mp3Extractor, private val local: Boole
             val map = index
             if (map != null && !map.isTimeUsInIndex(time, C.MICROS_PER_SECOND)) {
                 map.addSeekPoint(time, endPosition - size)
+                persistent?.append(time, endPosition - size, discard)
             }
             if (!discard) super.sampleMetadata(time, flags, size, offset, cryptoData)
-            if (time >= discardUntilUs) discard = false
+            if (discard && time >= discardUntilUs) {
+                discard = false
+                persistent?.save()
+            }
         }
     }
 
@@ -253,7 +259,10 @@ private class GaplessMp3Extractor(source: Mp3Extractor, private val local: Boole
             input.resetPeekPosition()
             nextRead = input.position + 7168
         }
-        if (!readingHeader) return super.read(input, seekPosition)
+        if (!readingHeader) return super.read(input, seekPosition).also {
+            if (it == RESULT_END_OF_INPUT) persistent?.save()
+        }
+        inputSize = input.length
         val headerInput = object : ExtractorInput by input {
             override fun peekFully(target: ByteArray, offset: Int, length: Int) {
                 input.peekFully(target, offset, length)
@@ -261,6 +270,11 @@ private class GaplessMp3Extractor(source: Mp3Extractor, private val local: Boole
             }
         }
         return super.read(headerInput, seekPosition).also { readingHeader = false }
+    }
+
+    override fun release() {
+        persistent?.save()
+        super.release()
     }
 }
 

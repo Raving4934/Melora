@@ -10,6 +10,7 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import com.leyu.melora.playback.local.LOCAL_COVER_CACHE_DIR
+import com.leyu.melora.playback.local.Mp3SeekCache
 import com.leyu.melora.playback.sdk.SNAPSHOT_DIRECTORY
 import com.leyu.melora.releaseAudioCacheFixture
 import java.io.File
@@ -67,10 +68,11 @@ class CacheBudgetInstrumentedTest {
             val editor = checkNotNull(images.openEditor("art"))
             editor.data.toFile().writeBytes(ByteArray(1024))
             editor.commit()
-            fun fixture(path: String) {
+            fun fixture(path: String, bytes: Int = 1024): File {
                 val file = root.resolve(path)
                 file.parentFile!!.mkdirs()
-                file.writeBytes(ByteArray(1024))
+                file.writeBytes(ByteArray(bytes))
+                return file
             }
             fixture("$LOCAL_COVER_CACHE_DIR/art.img")
             fixture("$LOCAL_COVER_CACHE_DIR/thumbs/art.img")
@@ -89,6 +91,24 @@ class CacheBudgetInstrumentedTest {
             awaitUsage(2048)
             assertEquals(4 * CACHE_MIB - 2048, CacheBudget.audioBytes)
             assertEquals(2048L, CacheBudget.usedBytes.value)
+            assertTrue(root.resolve("outside.tmp").exists())
+
+            val beforeIndex = CacheManager.stats(context)
+            val oldIndex = fixture("${Mp3SeekCache.DIRECTORY}/${"a".repeat(64)}.idx", 32 * 1024)
+            assertTrue(oldIndex.setLastModified(1_000L))
+            val recentIndex = fixture("${Mp3SeekCache.DIRECTORY}/${"b".repeat(64)}.idx")
+            CacheBudget.changed()
+
+            awaitUsage(3072)
+            assertFalse(oldIndex.exists())
+            assertTrue(recentIndex.exists())
+            assertEquals(4 * CACHE_MIB - 3072, CacheBudget.audioBytes)
+            assertEquals(beforeIndex.copy(audioBytes = beforeIndex.audioBytes + 1024), CacheManager.stats(context))
+
+            CacheManager.clearAudio(context)
+            awaitUsage(2048)
+            assertFalse(recentIndex.exists())
+            assertEquals(4 * CACHE_MIB - 2048, CacheBudget.audioBytes)
             assertTrue(root.resolve("outside.tmp").exists())
         } finally {
             observer?.cancelAndJoin()

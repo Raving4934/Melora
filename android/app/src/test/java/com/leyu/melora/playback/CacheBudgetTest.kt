@@ -28,10 +28,18 @@ class CacheBudgetTest {
         assertEquals(Int.MAX_VALUE * CACHE_MIB, cacheLimits(Int.MAX_VALUE).totalBytes)
         for (mb in 1..10240) {
             val b = cacheLimits(mb)
-            val sum = b.imageBytes + b.localCoverBytes + b.thumbnailBytes + b.lyricBytes + b.pageBytes
+            val sum = b.imageBytes + b.localCoverBytes + b.thumbnailBytes + b.lyricBytes + b.pageBytes + b.mp3IndexBytes
             assertTrue(sum in 1L until b.totalBytes)
             assertTrue(b.imageBytes <= cacheLimits(mb + 1).imageBytes)
         }
+    }
+
+    @Test fun mp3IndexCapScalesWithBudgetAndStaysBounded() {
+        assertEquals(8 * 1024L, cacheLimits(1).mp3IndexBytes)
+        assertEquals(4 * CACHE_MIB, cacheLimits(512).mp3IndexBytes)
+        assertEquals(8 * CACHE_MIB, cacheLimits(1024).mp3IndexBytes)
+        assertEquals(8 * CACHE_MIB, cacheLimits(10240).mp3IndexBytes)
+        assertEquals(8 * CACHE_MIB, cacheLimits(0).mp3IndexBytes)
     }
 
     @Test fun unlimitedStillProtectsFreeStorage() {

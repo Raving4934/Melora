@@ -4,6 +4,7 @@ import android.content.Context
 import coil3.SingletonImageLoader
 import com.leyu.melora.playback.local.LOCAL_COVER_CACHE_DIR
 import com.leyu.melora.playback.local.LocalTagReader
+import com.leyu.melora.playback.local.Mp3SeekCache
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.CoverRefresh
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -62,12 +63,13 @@ object CacheManager {
     suspend fun stats(context: Context): CacheStats = withContext(Dispatchers.IO) {
         val imageBytes = directorySize(File(context.cacheDir, IMAGE_DIR)) +
             directorySize(File(context.cacheDir, LOCAL_COVER_CACHE_DIR))
-        val audioBytes = directorySize(File(context.cacheDir, AUDIO_DIR))
+        val audioBytes = directorySize(File(context.cacheDir, AUDIO_DIR)) +
+            directorySize(File(context.cacheDir, Mp3SeekCache.DIRECTORY))
         val lyricBytes = directorySize(File(context.cacheDir, LYRIC_DIR))
         val otherBytes = context.cacheDir.listFiles()
             ?.filterNot {
                 it.name == IMAGE_DIR || it.name == LOCAL_COVER_CACHE_DIR ||
-                    it.name == AUDIO_DIR || it.name == LYRIC_DIR
+                    it.name == AUDIO_DIR || it.name == Mp3SeekCache.DIRECTORY || it.name == LYRIC_DIR
             }
             ?.sumOf { fileSize(it) } ?: 0L
         val res = CacheStats(
@@ -93,10 +95,13 @@ object CacheManager {
         )
     }
 
-    /** 音频缓存：始终通过共享缓存实例清空，禁止运行时直接删除其目录。 */
+    /** 各音频存储通过自身的清理接口协调读写。 */
     suspend fun clearAudio(context: Context) = withContext(Dispatchers.IO) {
         invalidateCachedStats()
-        AudioCacheStore.clearAll(context)
+        clearCacheGroups(
+            "音频数据" to { AudioCacheStore.clearAll(context) },
+            "MP3 定位索引" to { Mp3SeekCache.clear(context) },
+        )
     }
 
     /** 歌词缓存：内存 + 磁盘（cacheDir/lyrics）。 */
@@ -121,7 +126,8 @@ object CacheManager {
         // 下载中的临时文件由下载器保留；无任务时删除失败必须如实上报。
         Downloader.clearTemporaryFiles(File(context.cacheDir, Downloader.TEMP_DIRECTORY))
         val managedDirectories = setOf(
-            IMAGE_DIR, LOCAL_COVER_CACHE_DIR, AUDIO_DIR, LYRIC_DIR, Downloader.TEMP_DIRECTORY, SNAPSHOT_DIRECTORY,
+            IMAGE_DIR, LOCAL_COVER_CACHE_DIR, AUDIO_DIR, Mp3SeekCache.DIRECTORY, LYRIC_DIR,
+            Downloader.TEMP_DIRECTORY, SNAPSHOT_DIRECTORY,
         )
         val other = (context.cacheDir.listFiles() ?: throw IOException("无法读取缓存目录"))
             .filterNot { it.name in managedDirectories }
