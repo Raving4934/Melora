@@ -396,14 +396,19 @@ internal class PlaybackSessionCallback(
         controller: MediaSession.ControllerInfo,
         playerCommands: Player.Commands,
     ) {
-        // 系统通知本身也可能与应用同 UID。应用自己的命令已在控制入口撤销旧请求。
-        if ((controller.uid != android.os.Process.myUid() || session.isMediaNotificationController(controller)) &&
-            playerCommands.containsAny(
-                Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
-                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            )
-        ) PlaybackController.cancelPendingPlayback()
+        // 应用内的 stop/seek/prepare 用于重新打开同一资源。通知控制器也可能与应用同 UID。
+        if (controller.uid == android.os.Process.myUid() && controller.connectionHints.getBoolean(APP_CONTROLLER)) return
+        val player = session.player
+        if (playerCommands.contains(Player.COMMAND_STOP) && player.playbackState == Player.STATE_IDLE) {
+            PlaybackController.onSessionStopped(player)
+            return
+        }
+        val selectsItem = playerCommands.containsAny(
+            Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        )
+        if (selectsItem || playerCommands.contains(Player.COMMAND_PLAY_PAUSE)) PlaybackController.cancelPendingPlayback()
+        if (selectsItem) UsbExclusiveAudio.onSessionSelection(player)
     }
 
     override fun onConnect(
@@ -454,6 +459,9 @@ internal class PlaybackSessionCallback(
     }
 
     companion object {
+        private const val APP_CONTROLLER = "com.leyu.melora.playback.appController"
+        fun appControllerHints() = Bundle().apply { putBoolean(APP_CONTROLLER, true) }
+
         val Favorite = SessionCommand("com.leyu.melora.action.FAVORITE", Bundle.EMPTY)
         val Exit = SessionCommand("com.leyu.melora.action.EXIT", Bundle.EMPTY)
         val QueueNext = SessionCommand("com.leyu.melora.action.QUEUE_NEXT", Bundle.EMPTY)

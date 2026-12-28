@@ -2,8 +2,6 @@ package com.leyu.melora.playback.usb
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import com.leyu.melora.playback.PlaybackSlotKey
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,29 +31,44 @@ class UsbAudioModelsTest {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    @Test fun exclusiveClaimCanOnlyResumeItsStoppedSlotWithPlaybackStillRequested() {
-        val item = MediaItem.Builder().setMediaId("same").build()
+    @Test fun exclusiveClaimResumesOnlyItsSelectedSlotWhenPlaybackIsRequested() {
+        val first = MediaItem.Builder().setMediaId("first").build()
+        val second = MediaItem.Builder().setMediaId("second").build()
+        var item = first
+        var index = 2
         var state = Player.STATE_IDLE
         var requested = true
-        val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, _ ->
+        var prepares = 0
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
             when (method.name) {
                 "getPlaybackState" -> state
                 "getPlayWhenReady" -> requested
                 "getPlayerError" -> null
-                "getCurrentMediaItemIndex" -> 2
+                "getCurrentMediaItemIndex" -> index
                 "getCurrentMediaItem" -> item
+                "prepare" -> { prepares++; null }
                 else -> error(method.name)
             }
-        } as ExoPlayer
-        val slot = PlaybackSlotKey("same", "")
-        assertTrue(UsbExclusiveAudio.canResume(player, 2, slot))
-        assertFalse(UsbExclusiveAudio.canResume(player, 1, slot))
-        assertFalse(UsbExclusiveAudio.canResume(player, 2, slot.copy(uri = "melora://song/same?play=1")))
+        } as Player
+        val claim = UsbClaimPlayback(player)
+        index = 1
+        claim.resume()
+        index = 2
+        item = second
+        claim.resume()
+        assertEquals(0, prepares)
+
+        claim.select(player)
         state = Player.STATE_BUFFERING
-        assertFalse(UsbExclusiveAudio.canResume(player, 2, slot))
+        claim.resume()
         state = Player.STATE_IDLE
         requested = false
-        assertFalse(UsbExclusiveAudio.canResume(player, 2, slot))
+        claim.resume()
+        assertEquals(0, prepares)
+
+        requested = true
+        claim.resume()
+        assertEquals(1, prepares)
     }
 
     @Test fun routeRebaseDoesNotRaiseUsbVolumeOrSwallowMute() {

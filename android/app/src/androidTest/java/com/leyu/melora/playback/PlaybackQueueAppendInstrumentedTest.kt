@@ -2293,6 +2293,7 @@ class PlaybackQueueAppendInstrumentedTest {
         }
         val controller = main {
             MediaController.Builder(context, session.token)
+                .setConnectionHints(PlaybackSessionCallback.appControllerHints())
                 .setListener(field("controllerListener").get(PlaybackController) as MediaController.Listener)
                 .buildAsync()
         }.get(5, TimeUnit.SECONDS)

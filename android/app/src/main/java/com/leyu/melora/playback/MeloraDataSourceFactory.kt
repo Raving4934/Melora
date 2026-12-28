@@ -97,6 +97,17 @@ object TrackRegistry {
             return sourcePlan?.takeIf(NextSource::isCurrent)
         }
 
+        /** 断网暂停的是同一次换源。重建播放期时保留已排除的资源和仍适用的候选。 */
+        @Synchronized
+        fun resumeSourcePlan(expected: Resolution?, alternativeQuality: String?): Boolean {
+            if (slot(key) !== this || resolution !== expected) return false
+            val plan = sourcePlan ?: return true
+            if (plan.isCurrent() && (plan !is NextSource.Alternative || plan.quality == alternativeQuality)) {
+                firstAllowedPeriod = periodIds.get() + 1
+            } else sourcePlan = null
+            return true
+        }
+
         @Synchronized
         fun requirePeriod(period: Long) {
             if (activePeriod != period || period < firstAllowedPeriod || slot(key) !== this) throw retiredPeriod()

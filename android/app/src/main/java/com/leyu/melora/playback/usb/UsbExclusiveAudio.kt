@@ -73,6 +73,7 @@ internal object UsbExclusiveAudio {
     // 仅在 USB 执行器访问，后续准备前先关闭旧的未接管连接。
     private var unclaimedConnection: UsbAudioDeviceManager.PreparedDevice? = null
     private var player: ExoPlayer? = null
+    private var claimPlayback: UsbClaimPlayback? = null
     private var onOutputStopped: ((Boolean) -> Unit)? = null
 
     fun attach(context: Context, player: ExoPlayer, onOutputStopped: (interrupted: Boolean) -> Unit): Closeable {
@@ -208,10 +209,10 @@ internal object UsbExclusiveAudio {
         val current = state.value
         val generation = current.generation + 1
         mutableState.value = current.copy(phase = Phase.CLAIMING, generation = generation)
-        // 预检期间可能自然切歌或用户开始播放。只恢复接管时实际停下的那个播放槽。
+        // 预检期间可能自然切歌或用户开始播放。按实际停轨时的播放意图恢复。
         val rendering = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
-        val index = player.currentMediaItemIndex
-        val resume = if (rendering && player.playWhenReady) player.currentMediaItem?.playbackSlotKey() else null
+        val resume = if (rendering && player.playWhenReady) UsbClaimPlayback(player) else null
+        claimPlayback = resume
         transferAfterStop(player.takeIf { rendering }) {
             if (unclaimedConnection === prepared) unclaimedConnection = null
             val session = prepared.use {
@@ -219,16 +220,17 @@ internal object UsbExclusiveAudio {
                 activateSession(context, it, generation)
             }
             main.post {
+                if (claimPlayback === resume) claimPlayback = null
                 if (state.value.generation != generation) return@post
                 if (session == null) disable(interrupted = true)
-                else if (!session.isClosing && resume != null && canResume(player, index, resume)) player.prepare()
+                else if (!session.isClosing) resume?.resume()
             }
         }
     }
 
-    internal fun canResume(player: ExoPlayer, index: Int, slot: PlaybackSlotKey) =
-        player.playWhenReady && player.playbackState == Player.STATE_IDLE && player.playerError == null &&
-            player.currentMediaItemIndex == index && player.currentMediaItem?.playbackSlotKey() == slot
+    fun onSessionSelection(player: Player) {
+        claimPlayback?.select(player)
+    }
 
     private fun releasePrepared(prepared: UsbAudioDeviceManager.PreparedDevice) {
         if (unclaimedConnection === prepared) unclaimedConnection = null
@@ -363,6 +365,7 @@ internal object UsbExclusiveAudio {
 
     fun disable(interrupted: Boolean = false) {
         pendingPreflight = null
+        claimPlayback = null
         val toClose = synchronized(lock) {
             val prev = mutableState.value
             when (prev.phase) {
@@ -401,4 +404,23 @@ internal object UsbExclusiveAudio {
             if (state.value.activeSession === session) disable(interrupted = true)
         }
     }
+}
+
+/** 接管停止解码期间，会话的显式切歌更新待恢复槽位。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class UsbClaimPlayback(private val player: Player) {
+    private data class Selection(val index: Int, val slot: PlaybackSlotKey)
+    private var selection = currentSelection()
+
+    fun select(player: Player) {
+        if (this.player === player) selection = currentSelection()
+    }
+
+    fun resume() {
+        if (selection != null && player.playWhenReady && player.playbackState == Player.STATE_IDLE &&
+            player.playerError == null && selection == currentSelection()
+        ) player.prepare()
+    }
+
+    private fun currentSelection() = player.currentMediaItem?.let { Selection(player.currentMediaItemIndex, it.playbackSlotKey()) }
 }

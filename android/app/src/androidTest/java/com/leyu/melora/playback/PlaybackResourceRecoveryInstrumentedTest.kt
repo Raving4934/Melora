@@ -14,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
@@ -30,11 +31,14 @@ import com.leyu.melora.playback.local.LOCAL_AUDIO_UNAVAILABLE_MESSAGE
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.lx.LxScriptStore
+import com.leyu.melora.playback.usb.UsbClaimPlayback
+import com.leyu.melora.playback.usb.UsbExclusiveAudio
 import com.google.common.util.concurrent.Futures
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -131,6 +135,40 @@ class PlaybackResourceRecoveryInstrumentedTest {
         }
     }
 
+    @Test fun reconnectDuringBackupResolutionKeepsTheFailedResourceExcluded() {
+        val connected = AtomicBoolean(true)
+        val firstBackupOpen = AtomicBoolean(true)
+        val primary = "lx:fixture:primary"
+        val backup = "lx:fixture:backup"
+        val requests = CopyOnWriteArrayList<String>()
+        withPlayer(failures = 0, isConnected = connected::get, openResource = { slot, period ->
+            val retry = slot.beginPeriod(period) as? TrackRegistry.NextSource.Retry
+            val resource = if (primary in retry?.resources.orEmpty()) backup else primary
+            requests += resource
+            if (resource == backup && firstBackupOpen.getAndSet(false)) {
+                connected.set(false)
+                throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            }
+            slot.publish(period, TrackRegistry.Resolution("320k", resource))
+            if (resource == primary) throw IOException("原资源持续读取失败")
+        }) { player, controller, _, uid ->
+            main { controller.seekTo(0, 7500); controller.prepare(); controller.play() }
+            await { !connected.get() && controller.playerError?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED }
+            main {
+                publishWithoutCatalog()
+                assertTrue(PlaybackController.state.value.buffering)
+                connected.set(true)
+            }
+            await { player.isPlaying }
+            main {
+                assertEquals(uid, player.currentMediaItem?.mediaId)
+                assertTrue(player.currentPosition >= 7400)
+            }
+            assertEquals(listOf(primary, backup, backup), requests.take(3))
+            assertEquals(1, requests.count { it == primary })
+        }
+    }
+
     @Test fun switchingItemsWhileOfflineRetiresThePendingRecovery() {
         val connected = AtomicBoolean(false)
         withPlayer(failures = 0, isConnected = { connected.get() }) { player, controller, source, _ ->
@@ -188,6 +226,72 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 assertEquals(Player.STATE_IDLE, player.playbackState)
                 assertEquals(1, source.failedOpens.get())
             }
+        }
+    }
+
+    @Test fun sessionStopWhileOfflinePreventsLateReconnectFromResuming() {
+        val connected = AtomicBoolean(false)
+        withPlayer(failures = 0, isConnected = connected::get, externalCommands = true) { player, controller, source, uid ->
+            main { controller.prepare(); controller.play() }
+            await { controller.playerError != null }
+            main {
+                publishWithoutCatalog()
+                assertTrue(PlaybackController.state.value.buffering)
+                controller.stop()
+            }
+            await { !player.playWhenReady }
+            connected.set(true)
+            Thread.sleep(1200)
+            main {
+                assertEquals(uid, player.currentMediaItem?.mediaId)
+                assertEquals(Player.STATE_IDLE, player.playbackState)
+                assertFalse(player.isPlaying)
+                assertEquals(1, source.failedOpens.get())
+            }
+        }
+    }
+
+    @Test fun sessionNextDuringUsbClaimResumesTheSelectedSlot() =
+        withPlayer(failures = 0, externalCommands = true) { player, controller, _, _ ->
+            withStoppedUsbClaim(player, controller) { claim ->
+                @Suppress("UNCHECKED_CAST")
+                val state = field("_state").get(PlaybackController) as MutableStateFlow<PlayerUiState>
+                main {
+                    state.value = state.value.copy(pendingQueueId = "usb-claim-fixture")
+                    controller.seekToNextMediaItem()
+                }
+                await { player.currentMediaItemIndex == 1 && state.value.pendingQueueId == null }
+                main { claim.resume() }
+                await { player.currentMediaItem?.mediaId == "next" && player.isPlaying }
+            }
+        }
+
+    @Test fun sessionStopDuringUsbClaimKeepsTheStoppedSlotIdle() =
+        withPlayer(failures = 0, externalCommands = true) { player, controller, _, uid ->
+            withStoppedUsbClaim(player, controller) { claim ->
+                main { controller.stop() }
+                await { !player.playWhenReady }
+                main {
+                    claim.resume()
+                    assertEquals(uid, player.currentMediaItem?.mediaId)
+                    assertEquals(Player.STATE_IDLE, player.playbackState)
+                }
+            }
+        }
+
+    private fun withStoppedUsbClaim(player: ExoPlayer, controller: MediaController, test: (UsbClaimPlayback) -> Unit) {
+        main { controller.prepare(); controller.play() }
+        await { player.isPlaying }
+        val field = UsbExclusiveAudio.javaClass.getDeclaredField("claimPlayback").apply { isAccessible = true }
+        val claim = main {
+            check(field.get(UsbExclusiveAudio) == null)
+            UsbClaimPlayback(player).also { field.set(UsbExclusiveAudio, it); player.stop() }
+        }
+        try {
+            await { controller.playbackState == Player.STATE_IDLE }
+            test(claim)
+        } finally {
+            main { field.set(UsbExclusiveAudio, null) }
         }
     }
 
@@ -614,12 +718,14 @@ class PlaybackResourceRecoveryInstrumentedTest {
         catalogInterval: String = "00:00",
         resolveLocalFiles: Boolean = false,
         isConnected: () -> Boolean = { true },
+        externalCommands: Boolean = false,
+        openResource: ((TrackRegistry.Slot, Long) -> Unit)? = null,
         test: (ExoPlayer, MediaController, Resources, String) -> Unit,
     ) {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "recovery-${System.nanoTime()}")
             .put("name", "Fixture").put("singer", "Fixture Artist").put("interval", catalogInterval))
         val track = UiTrack.fromOnline(song)
-        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview, isConnected)
+        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview, isConnected, openResource)
         val fixtureSource = DataSource.Factory { resources.newSource() }
         val source = if (resolveLocalFiles) MeloraDataSourceFactory(context, fixtureSource) else fixtureSource
         val factory = ProgressiveMediaSource.Factory(source)
@@ -630,8 +736,16 @@ class PlaybackResourceRecoveryInstrumentedTest {
             })
         val player = main { ExoPlayer.Builder(context).setMediaSourceFactory(factory).build().apply { volume = 0f } }
         val monitor = main { AudioOutputMonitor(player, AudioOutputProbe()) }
-        val session = main { MediaSession.Builder(context, player).setId("recovery-${System.nanoTime()}").build() }
-        val controller = main { MediaController.Builder(context, session.token).buildAsync() }.get(5, TimeUnit.SECONDS)
+        val session = main {
+            MediaSession.Builder(context, player).setId("recovery-${System.nanoTime()}")
+                .setCallback(PlaybackSessionCallback(onFavorite = { error("unexpected favorite command") }, onExit = {}))
+                .build()
+        }
+        val controller = main {
+            val builder = MediaController.Builder(context, session.token)
+            if (!externalCommands) builder.setConnectionHints(PlaybackSessionCallback.appControllerHints())
+            builder.buildAsync()
+        }.get(5, TimeUnit.SECONDS)
         val fields = listOf("controller", "appContext", "consecutiveErrors").associateWith(::field)
         val originals = fields.mapValues { it.value.get(PlaybackController) }
         @Suppress("UNCHECKED_CAST") val state = field("_state").get(PlaybackController) as MutableStateFlow<PlayerUiState>
@@ -689,7 +803,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
 
     private class Resources(
         val uid: String, val failures: Int, val repeatResource: Boolean, val holdFailure: Boolean,
-        val preview: Boolean, val isConnected: () -> Boolean,
+        val preview: Boolean, val isConnected: () -> Boolean, val openResource: ((TrackRegistry.Slot, Long) -> Unit)?,
     ) {
         val failedOpens = AtomicInteger()
         val entered = CountDownLatch(1)
@@ -712,20 +826,25 @@ class PlaybackResourceRecoveryInstrumentedTest {
             override fun open(dataSpec: DataSpec): Long {
                 uri = dataSpec.uri
                 if (uri?.lastPathSegment == uid) {
-                    val attempt = failedOpens.get()
-                    val resource = if (repeatResource) "same" else attempt.toString()
-                    val cachedClip = preview && !SourceResolver.isRejected(previewId)
-                    wav = if (cachedClip) previewWav else fullWav
-                    val resourceId = if (cachedClip) previewId else "lx:fixture:$resource"
-                    TrackRegistry.slot(uid, dataSpec.uri)?.let {
-                        it.beginPeriod(period)
-                        it.publish(period, TrackRegistry.Resolution("320k", resourceId, fromCompleteCache = cachedClip))
-                    }
-                    if (!isConnected() || attempt < failures) {
-                        entered.countDown()
-                        check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }
-                        failedOpens.incrementAndGet()
-                        throw IOException("fixture resource failed")
+                    val slot = TrackRegistry.slot(uid, dataSpec.uri)
+                    if (openResource != null) {
+                        openResource.invoke(checkNotNull(slot), period)
+                    } else {
+                        val attempt = failedOpens.get()
+                        val resource = if (repeatResource) "same" else attempt.toString()
+                        val cachedClip = preview && !SourceResolver.isRejected(previewId)
+                        wav = if (cachedClip) previewWav else fullWav
+                        val resourceId = if (cachedClip) previewId else "lx:fixture:$resource"
+                        slot?.let {
+                            it.beginPeriod(period)
+                            it.publish(period, TrackRegistry.Resolution("320k", resourceId, fromCompleteCache = cachedClip))
+                        }
+                        if (!isConnected() || attempt < failures) {
+                            entered.countDown()
+                            check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }
+                            failedOpens.incrementAndGet()
+                            throw IOException("fixture resource failed")
+                        }
                     }
                 }
                 position = dataSpec.position.toInt()

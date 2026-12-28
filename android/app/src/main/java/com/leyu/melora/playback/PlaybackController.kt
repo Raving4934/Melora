@@ -262,7 +262,10 @@ object PlaybackController {
         }
         val token = SessionToken(application, ComponentName(application, PlaybackService::class.java))
         startupPlayback.beginConnection(allowAutoPlay)
-        val future = MediaController.Builder(application, token).setListener(controllerListener).buildAsync()
+        val future = MediaController.Builder(application, token)
+            .setConnectionHints(PlaybackSessionCallback.appControllerHints())
+            .setListener(controllerListener)
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
@@ -1005,6 +1008,8 @@ object PlaybackController {
                 } finally {
                     if (generation == recoveryGeneration) waitingForNetwork = false
                 }
+                val alternativeQuality = NetworkState.playQuality(context).takeIf { MeloraSettings.autoSwitchSource.value }
+                if (slot?.resumeSourcePlan(resolution, alternativeQuality) == false) return@launch
                 return@launch prepare("网络已恢复，正在继续播放…")
             }
             if (resolution != null) {
@@ -1999,6 +2004,13 @@ object PlaybackController {
         queueLoadJob?.cancel()
         queueLoadJob = null
         pendingPlayback = null
+    }
+
+    internal fun onSessionStopped(player: Player) {
+        interruptRecovery()
+        cancelPendingPlayback()
+        // STOP 保留 Media3 的 playWhenReady。清除它，避免输出接管完成后再次起播。
+        player.pause()
     }
 
     /** 主动清空才删除持久化队列；不能与通知退出共用删除路径。 */
