@@ -370,6 +370,41 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun completeLegacyChapterWithoutAnAlbumCannotBindToAnyBook() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val legacy = song("kw", "123", isBookChapter = true)
+        val source = resolved(legacy)
+        // 0.3.3 的物理 key 和录音快照都只有平台章节编号。
+        val legacyKey = audioResourceKey(legacy.uid, "320k", legacy.uid, source.resourceId)
+        val prefix = ContentMetadata.KEY_CUSTOM_PREFIX + "melora."
+        cache.apply(legacyKey, ContentMetadataMutations()
+            .set(prefix + "source_url", source.url)
+            .set(prefix + "source_identity", legacy.uid)
+            .set(prefix + "actual_quality", "320k")
+            .set(prefix + "recording", legacy.raw.toString()))
+        cache.complete(legacyKey, 100L, 0L to 100L)
+
+        val chapters = listOf("11", "22").map { album ->
+            OnlineSong(JSONObject(legacy.raw.toString()).put("albumId", album))
+        }
+        assertNull(index.find(legacy, "320k", online = false))
+        assertNull(index.find(song("kw", "123"), "320k", online = false))
+        val scopedKeys = chapters.map { chapter ->
+            assertNull(index.find(chapter, "320k", online = false))
+            assertNull(index.find(chapter, "320k", online = true))
+            val resource = index.register(chapter.uid, "320k", source.copy(song = chapter))
+            assertNotEquals(legacyKey, resource.key)
+            cache.complete(resource.key, 100L, 0L to 100L)
+            resource.key
+        }
+        assertNotEquals(scopedKeys[0], scopedKeys[1])
+        val reopened = AudioCacheIndex(cache.cache)
+        assertEquals(scopedKeys, chapters.map { reopened.find(it, "320k", online = false)?.key })
+        assertNull(reopened.find(song("kw", "123"), "320k", online = false))
+    }
+
+    @Test
     fun chapterWithSameUidAsMusicOnlyReusesItsOwnChapterRecording() {
         val cache = CacheFixture()
         val index = AudioCacheIndex(cache.cache)
