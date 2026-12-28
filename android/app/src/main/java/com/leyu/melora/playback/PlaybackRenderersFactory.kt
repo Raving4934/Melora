@@ -15,6 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.LongArrayQueue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.container.OpusUtil
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -36,6 +37,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import com.leyu.melora.playback.local.IndexedMp3
 import com.leyu.melora.playback.local.NativeFlacDecoder
 import com.leyu.melora.playback.local.PcmTrackEnd
+import com.leyu.melora.playback.local.nearestPcmFrame
 import com.leyu.melora.playback.local.outputFormat
 import com.leyu.melora.playback.local.sourceMimeType
 import com.leyu.melora.playback.local.trimPcm
@@ -80,7 +82,7 @@ internal class DecoderOutputTimeline {
         val startUs = if (matched) maxOf(firstInputUs, packetUs - preSkipUs) else decodedUs
         // 恰好从目标包开始解码时无需裁首，但末点仍按含预跳过帧的 Ogg 时间计算。
         if (seekUs >= startUs) outputUs = seekUs + preSkipUs
-        trim(startUs, buffer, sink)
+        if (seekUs > startUs) trim(nearestPcmFrame(seekUs - startUs, OpusUtil.SAMPLE_RATE), buffer, sink)
     }
 
     fun prepareMp3(
@@ -92,19 +94,19 @@ internal class DecoderOutputTimeline {
         skip = decodeOnly
         // 前一轨的定位不能改变下一轨的首包和自然起播裁剪。
         if (seekUs <= offsetUs) return
-        // 从非零位置开始时，输出管线不再裁 encoderDelay。预热包和这段延迟只在这里扣除一次。
-        val startUs = decodedUs - Util.sampleCountToDurationUs(format.encoderDelay.toLong(), format.sampleRate)
-        outputUs = maxOf(startUs, seekUs)
-        trim(startUs, buffer, sink)
+        // 在曲内采样坐标上相减。先把编码延迟截成微秒，会让 44.1 kHz 的半帧定位提前一帧。
+        val rate = format.sampleRate
+        val target = nearestPcmFrame(seekUs - offsetUs, rate)
+        val start = nearestPcmFrame(decodedUs - offsetUs, rate) - format.encoderDelay
+        outputUs = if (start <= target) seekUs else offsetUs + Util.sampleCountToDurationUs(start, rate)
+        if (target >= start) trim(target - start, buffer, sink)
         if (!skip) seekUs = C.TIME_UNSET
     }
 
-    private fun trim(startUs: Long, buffer: ByteBuffer?, sink: PcmOutputSink) {
-        if (seekUs > startUs) {
-            sink.trimSeekPrefix(checkNotNull(buffer), seekUs - startUs)
-            // 输出短写时即使输入已耗尽，仍要让 sink 写完暂存的 PCM。
-            skip = !buffer.hasRemaining()
-        }
+    private fun trim(frames: Long, buffer: ByteBuffer?, sink: PcmOutputSink) {
+        sink.trimSeekPrefix(checkNotNull(buffer), frames)
+        // 输出短写时即使输入已耗尽，仍要让 sink 写完暂存的 PCM。
+        skip = !buffer.hasRemaining()
     }
 
     fun processed() {

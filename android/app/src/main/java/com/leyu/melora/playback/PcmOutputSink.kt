@@ -151,8 +151,11 @@ internal class PcmOutputSink(
         return true
     }
 
-    fun trimSeekPrefix(buffer: ByteBuffer, durationUs: Long) {
-        buffer.trimPcm(checkNotNull(config).format, durationUs, Long.MAX_VALUE, buffer.position())
+    fun trimSeekPrefix(buffer: ByteBuffer, frames: Long) {
+        val format = checkNotNull(config).format
+        val frameSize = Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
+        val bytes = minOf(buffer.remaining().toLong(), frames * frameSize).toInt()
+        buffer.position(buffer.position() + bytes)
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean =
@@ -187,9 +190,9 @@ internal class PcmOutputSink(
         return current.checkWrite(!writing, draining = false)
     }
 
-    // 排空被卡住时只释放旧轨，当前输入尚未交给管线，必须由渲染器重试。
+    // 失速的 Android 音轨仍可能收下全部尾帧。排空时先释放旧轨，保留下一包供渲染器重试。
     private fun Stream.checkWrite(complete: Boolean, draining: Boolean): Boolean {
-        if ((draining && complete) || !output.isStalled) return complete
+        if ((usb != null && draining && complete) || !output.isStalled) return complete
         if (usb != null) return false
         resetPipeline()
         return !draining

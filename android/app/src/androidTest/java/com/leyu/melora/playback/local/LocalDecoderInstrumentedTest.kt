@@ -637,7 +637,8 @@ class LocalDecoderInstrumentedTest {
     @Test fun mp3SeekMatchesTheAudibleFrameCountBeforeAndAfterPreparation() {
         val file = fixture("audio/fixture-128.mp3")
         for (ready in listOf(false, true)) {
-            for (ms in listOf(48L, 310L, 999L)) {
+            // 995 ms 恰好落在 43879.5 帧。编码延迟转微秒再裁剪会少裁一帧。
+            for (ms in listOf(48L, 310L, 995L, 999L)) {
                 val frames = 44_100 - (ms * 44_100 + 500) / 1_000
                 assertEquals("ready=$ready seek=$ms", 2 * frames,
                     play(listOf(file), listOf(null), startMs = ms, seekWhenReady = ready))

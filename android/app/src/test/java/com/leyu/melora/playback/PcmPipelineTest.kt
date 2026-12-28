@@ -432,6 +432,25 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun mp3SeekRoundsTheTrackPositionBeforeSubtractingTheDecodedPacket() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val format = playback.config.format.buildUpon().setSampleRate(44_100).setChannelCount(2)
+                .setEncoderDelay(576).build()
+            playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+            val clock = DecoderOutputTimeline()
+            val offset = 10_123_456L
+            // 第 76 包从 87552 帧开始，去掉编码延迟后为 86976 帧。1995 ms 对应 87979.5 帧。
+            for ((targetUs, firstFrame) in listOf(1_994_999L to 87_979, 1_995_000L to 87_980, 1_995_001L to 87_980)) {
+                clock.reset(offset + targetUs)
+                val packet = data(16 + 1152 * 4).apply { position(16) }
+                clock.prepareMp3(offset + 1_985_306, offset, format, true, packet, playback.sink)
+                assertFalse(clock.skip)
+                assertEquals(offset + targetUs, clock.outputUs)
+                assertEquals("target=$targetUs", 16 + (firstFrame - 86_976) * 4, packet.position())
+            }
+        }
+    }
+
     @Test fun opusSeekKeepsExactSamplesAcrossClocksAndShortWrites() {
         val offset = 10_000_000L
         val pcm = ByteArray((648 + 960) * 2) { (it * 137).toByte() }
@@ -836,21 +855,33 @@ class PcmPipelineTest {
     }
 
     @Test fun stalledAndroidOutputReleasesTempoTailWithoutConsumingTheNextInput() {
+        assertStalledTempoRecovery(0)
+    }
+
+    @Test fun stalledAndroidOutputRecoversEvenWhenTheTempoTailFits() {
+        // 旧轨仍有足够的缓冲空间接收这段尾帧，并稍有余量。
+        assertStalledTempoRecovery(2_048)
+    }
+
+    private fun assertStalledTempoRecovery(writableBytes: Int) {
         for (mode in listOf("end", "track", "speed")) RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             val sink = playback.sink
             sink.setPlaybackParameters(PlaybackParameters(1.5f))
             playback.write(data(12_007 * 2), 0)
-            playback.stalled = true
+            playback.stalledWriteBytes = writableBytes
             if (mode == "end") {
+                playback.playedUs = 0
                 sink.playToEndOfStream()
                 assertTrue(sink.isEnded)
+                assertFalse(sink.hasPendingData())
             } else {
                 if (mode == "track") sink.configure(playback.config)
                 else sink.setPlaybackParameters(PlaybackParameters.DEFAULT)
                 val next = data(9_600)
-                assertFalse(sink.handleBuffer(next, 250_145L, 1))
-                assertEquals(0, next.position())
-                playback.stalled = false
+                assertFalse(mode, sink.handleBuffer(next, 250_145L, 1))
+                assertEquals(mode, 0, next.position())
+                assertEquals(mode, 1, playback.releases)
+                playback.stalledWriteBytes = null
                 playback.bytes.reset()
                 playback.write(next, 250_145L)
                 playback.finish()
@@ -994,7 +1025,7 @@ class PcmPipelineTest {
         val bytes = ByteArrayOutputStream()
         var nextOutput: AudioOutput? = null
         var outputRate: Int? = null
-        var stalled = false
+        var stalledWriteBytes: Int? = null
         var failRelease = false
         var releases = 0
         var providerReleased = false
@@ -1019,10 +1050,12 @@ class PcmPipelineTest {
 
             private fun recordingOutput(config: AudioOutputProvider.OutputConfig) = object : AudioOutput {
                 override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
-                    if (stalled) return false
-                    val chunk = ByteArray(minOf(146, buffer.remaining()))
+                    val budget = stalledWriteBytes
+                    if (budget == 0) return false
+                    val chunk = ByteArray(minOf(budget ?: 146, buffer.remaining()))
                     buffer.get(chunk)
                     bytes.write(chunk)
+                    if (budget != null) stalledWriteBytes = budget - chunk.size
                     return !buffer.hasRemaining()
                 }
                 override fun getAudioSessionId() = config.audioSessionId
@@ -1031,7 +1064,7 @@ class PcmPipelineTest {
                 override fun getBufferSizeInFrames() = 4_096L
                 override fun getPlaybackParameters() = PlaybackParameters.DEFAULT
                 override fun isOffloadedPlayback() = false
-                override fun isStalled() = stalled
+                override fun isStalled() = stalledWriteBytes != null
                 override fun play() = Unit
                 override fun pause() = Unit
                 override fun stop() = Unit

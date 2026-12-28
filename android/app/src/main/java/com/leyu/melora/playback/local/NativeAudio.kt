@@ -177,6 +177,9 @@ private object NativeAudio {
     external fun dsdToPcmClose(handle: Long)
 }
 
+internal fun nearestPcmFrame(timeUs: Long, rate: Int): Long =
+    (timeUs * rate + 500_000L).floorDiv(1_000_000L)
+
 // 两端均相对原始包起点取最近采样帧。短写重试只能继续向前，不能重新裁掉一段。
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun ByteBuffer.trimPcm(format: Format, startUs: Long, endUs: Long, origin: Int = 0) {
@@ -188,7 +191,7 @@ internal fun ByteBuffer.trimPcm(format: Format, startUs: Long, endUs: Long, orig
     fun offset(timeUs: Long): Int = when {
         timeUs <= 0 -> origin
         timeUs > durationUs -> limit()
-        else -> origin + ((timeUs * rate + 500_000) / 1_000_000).toInt() * frameBytes
+        else -> origin + nearestPcmFrame(timeUs, rate).toInt() * frameBytes
     }
     val start = offset(startUs)
     val end = offset(endUs)
