@@ -88,6 +88,16 @@ internal class UsbPcmMixer(context: Context) {
         val bitPerfect: Boolean,
     )
 
+    internal class ClearAttempts {
+        private var remaining = 2
+
+        fun take(retry: Boolean = false): Boolean {
+            if (remaining == 0) return retry
+            remaining--
+            return true
+        }
+    }
+
     private val platform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         context.getSystemService(AudioManager::class.java)?.let(::Platform)
     } else null
@@ -131,7 +141,7 @@ internal class UsbPcmMixer(context: Context) {
             val attributes: AudioAttributes,
             val mixer: AudioMixerAttributes,
         ) {
-            var clearAttempts = 0
+            val clearAttempts = ClearAttempts()
         }
 
         private var active: Preference? = null
@@ -200,7 +210,7 @@ internal class UsbPcmMixer(context: Context) {
         }
 
         fun release() {
-            clear()
+            clear(retry = true)
             val callback = deviceCallback ?: return
             val listener = mixerListener
             deviceCallback = null
@@ -238,7 +248,7 @@ internal class UsbPcmMixer(context: Context) {
                 Log.w(TAG, "查询 USB 音频配置失败", error)
                 emptyList()
             }
-            if (!clear()) return create()
+            if (!clear(retry = true)) return create()
             for (preference in candidates) {
                 val accepted = try {
                     manager.setPreferredMixerAttributes(preference.attributes, preference.device, preference.mixer)
@@ -323,7 +333,7 @@ internal class UsbPcmMixer(context: Context) {
         }
 
         @Synchronized
-        fun clear(selection: Selection? = null): Boolean {
+        fun clear(selection: Selection? = null, retry: Boolean = false): Boolean {
             val current = active ?: pendingClear ?: return true
             if (selection != null && selection !== current.selection) return true
 
@@ -333,9 +343,8 @@ internal class UsbPcmMixer(context: Context) {
                 pendingClear = null
                 return true
             }
-            // 失败的清理可由下一次释放或建轨重试一次。曲末轮询不能循环调用系统。
-            if (current.clearAttempts >= 2) return false
-            current.clearAttempts++
+            // 曲末轮询最多尝试两次。新建输出或释放播放器时再检查一次。
+            if (!current.clearAttempts.take(retry)) return false
             val cleared = try {
                 manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.usbEndpoint() == current.endpoint } ||
                     !matchesPreferred(current) ||

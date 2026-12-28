@@ -11,6 +11,16 @@ class UsbDirectOutputTest {
     private val first = UsbDirectOutput.Endpoint(1, 11, "first")
     private val second = UsbDirectOutput.Endpoint(2, 22, "second")
 
+    @Test fun mixerCanRetryCleanupWithoutRestartingEndOfTrackPolling() {
+        val attempts = UsbPcmMixer.ClearAttempts()
+        assertTrue(attempts.take())
+        assertTrue(attempts.take())
+        repeat(100) { assertFalse(attempts.take()) }
+        assertTrue(attempts.take(retry = true))
+        repeat(100) { assertFalse(attempts.take()) }
+        assertTrue(attempts.take(retry = true))
+    }
+
     @Test fun onlyTheCurrentConnectionCanBeApproved() {
         UsbDirectOutput.added(first)
         assertFalse(UsbDirectOutput.allowed(first))
