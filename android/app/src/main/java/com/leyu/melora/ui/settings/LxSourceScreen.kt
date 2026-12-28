@@ -4,6 +4,7 @@ import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.MeloraBottomSheet
+import com.leyu.melora.ui.common.MeloraConfirmSheet
 import com.leyu.melora.ui.common.MeloraWaitingIndicator
 import com.leyu.melora.ui.common.MeloraSheetForm
 import com.leyu.melora.ui.common.MeloraSheetActionBar
@@ -73,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +86,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.openPickedDocument
 import com.leyu.melora.playback.lx.LxInspector
@@ -404,7 +407,8 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                                         singleExporter.launch(script.id)
                                     }
                                 },
-                                onDelete = {
+                                onDelete = delete@{
+                                    if (busy || script !in scripts) return@delete
                                     val operationId = ++sourceOperationId
                                     val message = "已删除「${script.name}」"
                                     operationInProgress = true
@@ -781,6 +785,8 @@ private fun OnlineSourceImportSheet(
     }
 }
 
+private enum class SourceSheet { Actions, ConfirmDelete }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SourceRow(
@@ -794,7 +800,7 @@ private fun SourceRow(
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    var sheetOpen by remember(script.id) { mutableStateOf(false) }
+    var sheet by remember(script.id) { mutableStateOf<SourceSheet?>(null) }
 
     Row(
         modifier = Modifier
@@ -835,7 +841,7 @@ private fun SourceRow(
             colors = meloraSwitchColors(),
         )
         IconButton(
-            onClick = { sheetOpen = true },
+            onClick = { sheet = SourceSheet.Actions },
             enabled = enabled,
             modifier = Modifier.size(36.dp),
         ) {
@@ -848,7 +854,23 @@ private fun SourceRow(
         }
     }
 
-    if (sheetOpen) {
+    if (sheet == SourceSheet.ConfirmDelete) {
+        MeloraConfirmSheet(
+            title = stringResource(R.string.source_delete_title),
+            message = stringResource(
+                if (script.enabled) R.string.source_delete_enabled_warning else R.string.source_delete_warning,
+                script.name,
+            ),
+            cancelText = stringResource(android.R.string.cancel),
+            confirmText = stringResource(R.string.source_delete_confirm),
+            confirmEnabled = enabled && actionStatus?.busy != true,
+            onDismiss = { sheet = null },
+            onConfirm = {
+                sheet = null
+                onDelete()
+            },
+        )
+    } else if (sheet == SourceSheet.Actions) {
         val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
         val closeSheet = rememberSheetDismiss(sheetState)
         val actionBusy = actionStatus?.busy == true
@@ -861,7 +883,7 @@ private fun SourceRow(
             else -> Color(0xFFD14343)
         }
         MeloraBottomSheet(
-            onDismissRequest = { sheetOpen = false },
+            onDismissRequest = { sheet = null },
             sheetState = sheetState,
         ) {
             Column(
@@ -953,7 +975,7 @@ private fun SourceRow(
                                 enabled = !actionBusy,
                             ) {
                                 closeSheet {
-                                    sheetOpen = false
+                                    sheet = null
                                     onTestValidity()
                                 }
                             }
@@ -978,7 +1000,7 @@ private fun SourceRow(
                                 enabled = !actionBusy,
                             ) {
                                 closeSheet {
-                                    sheetOpen = false
+                                    sheet = null
                                     onExport()
                                 }
                             }
@@ -1000,10 +1022,7 @@ private fun SourceRow(
                             titleColor = deleteColor,
                             enabled = !actionBusy,
                         ) {
-                            closeSheet {
-                                sheetOpen = false
-                                onDelete()
-                            }
+                            closeSheet { sheet = SourceSheet.ConfirmDelete }
                         }
                     }
                 }

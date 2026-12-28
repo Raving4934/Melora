@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -36,10 +37,12 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.SourceAlias
 import com.leyu.melora.playback.ThemeMode
@@ -50,6 +53,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
+import com.leyu.melora.ui.withDialogViewport
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -92,6 +96,72 @@ class LxSourceActionsInstrumentedTest {
         store.list().forEach { store.remove(it.id) }
         fixtureContext.deleteSharedPreferences("${files.name}.${LxScriptStore.PREFS}")
         files.deleteRecursively()
+    }
+
+    @Test
+    fun enabledSourceSurvivesCancelAndBackUntilDeletionIsConfirmed() {
+        val code = lyricSource("1")
+        val script = store.import("lyrics.js", code, "https://example.test/lyrics.js")
+        store.setEnabled(script.id, true)
+        val before = store.list().single()
+        assertTrue(before.enabled)
+        showSourceScreen()
+
+        openDeleteConfirmation()
+        compose.onNodeWithText(fixtureContext.getString(R.string.source_delete_enabled_warning, script.name))
+            .assertIsDisplayed()
+        compose.onNodeWithText(fixtureContext.getString(android.R.string.cancel)).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        assertEquals(before, store.list().single())
+
+        openDeleteConfirmation()
+        dismissSourceSheet()
+        assertEquals(before, store.list().single())
+        assertEquals(code, store.code(script.id))
+
+        openDeleteConfirmation()
+        compose.onNodeWithText(fixtureContext.getString(R.string.source_delete_confirm)).performClick()
+        compose.awaitStable(compose.onNodeWithText("已安装音源"))
+        assertTrue(store.list().isEmpty())
+        assertTrue(!store.hasEnabledScripts())
+    }
+
+    @Test
+    fun disabledSourceDeleteActionsRemainReachableInShortWindowWithLargeText() {
+        val mode = MeloraSettings.themeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        try {
+            val script = store.import("lyrics.js", lyricSource("1"))
+            showSourceScreen(fontScale = 1.8f)
+            for (eInk in listOf(false, true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = ThemeMode.Dark
+                    MeloraSettings.eInkMode.value = eInk
+                }
+                compose.waitUntil(5_000) { MeloraAppearance.isEInk == eInk && (eInk || MeloraAppearance.isDark) }
+                openDeleteConfirmation()
+                compose.withDialogViewport(300, 220) {
+                    compose.onNodeWithText(fixtureContext.getString(R.string.source_delete_warning, script.name))
+                        .performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText(fixtureContext.getString(R.string.source_delete_confirm))
+                        .performScrollTo().assertIsDisplayed().assertIsEnabled()
+                    compose.onNodeWithText(fixtureContext.getString(android.R.string.cancel))
+                        .performScrollTo().assertIsDisplayed().performClick()
+                }
+                compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+                assertEquals(script, store.list().single())
+            }
+        } finally {
+            MeloraSettings.themeMode.value = mode
+            MeloraSettings.eInkMode.value = ink
+        }
+    }
+
+    private fun openDeleteConfirmation() {
+        openSourceMenu()
+        compose.onNodeWithText("删除此源").performScrollTo().assertIsDisplayed().performClick()
+        compose.awaitStable(compose.onNodeWithText(fixtureContext.getString(R.string.source_delete_title)))
+        compose.onAllNodes(isDialog()).assertCountEquals(1)
     }
 
     @Test
@@ -339,10 +409,14 @@ class LxSourceActionsInstrumentedTest {
         openSourceMenu()
     }
 
-    private fun showSourceScreen() {
+    private fun showSourceScreen(fontScale: Float? = null) {
         val context = FixtureContext(compose.activity, files)
         compose.setContent {
-            CompositionLocalProvider(LocalContext provides context) {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalContext provides context,
+                LocalDensity provides (fontScale?.let { Density(density.density, it) } ?: density),
+            ) {
                 MeloraTheme { LxSourceScreen() }
             }
         }

@@ -41,6 +41,10 @@
     <string name="playlist_delete_warning">Deleting this playlist cannot be undone. Downloaded songs will be kept.</string>
     <string name="playlist_delete_action">Delete playlist</string>
     <string name="playlist_delete_cancel">Cancel</string>
+    <string name="source_delete_title">Delete audio source</string>
+    <string name="source_delete_warning">If you delete “%1$s”, you’ll need to reimport it to use it again.</string>
+    <string name="source_delete_enabled_warning">“%1$s” is enabled. After deleting it, you’ll need to import it again or enable another source.</string>
+    <string name="source_delete_confirm">Delete</string>
     <string name="playlist_import_action">Import playlist</string>
     <string name="playlist_create_action">Create playlist</string>
     <string name="playlist_import_link">Import link</string>

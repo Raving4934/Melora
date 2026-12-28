@@ -40,6 +40,10 @@
     <string name="playlist_delete_warning">歌单删除后无法恢复。已下载的歌曲会保留。</string>
     <string name="playlist_delete_action">删除歌单</string>
     <string name="playlist_delete_cancel">取消</string>
+    <string name="source_delete_title">删除音源</string>
+    <string name="source_delete_warning">删除「%1$s」后，需重新导入才能使用。</string>
+    <string name="source_delete_enabled_warning">「%1$s」已启用。删除后，需重新导入或启用其他音源。</string>
+    <string name="source_delete_confirm">确认删除</string>
     <string name="playlist_import_action">导入歌单</string>
     <string name="playlist_create_action">新建歌单</string>
     <string name="playlist_import_link">从链接导入</string>
