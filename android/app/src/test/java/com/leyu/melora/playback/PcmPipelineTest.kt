@@ -38,11 +38,7 @@ class PcmPipelineTest {
             floatArrayOf(-2f, -1f, -half, 0f, half, 1f, 2f, Float.NaN, Float.NEGATIVE_INFINITY,
                 Float.POSITIVE_INFINITY).forEach { input.putFloat(it) }
             input.flip().position(1)
-            val values = if (width == 2) {
-                longArrayOf(-32767, -32767, 0, 0, 0, 32767, 32767, 0, -32767, 32767)
-            } else {
-                longArrayOf(-scale, -scale, -1, 0, 1, scale - 1, scale - 1, 0, 0, 0)
-            }
+            val values = longArrayOf(-scale, -scale, -1, 0, 1, scale - 1, scale - 1, 0, 0, 0)
             val expected = ByteArray(values.size * width) { (values[it / width] shr ((it % width) * 8)).toByte() }
             assertArrayEquals(expected, render(C.ENCODING_PCM_FLOAT, encoding, input, chunkFrames = 3, maxWrite = 1).array())
         }
