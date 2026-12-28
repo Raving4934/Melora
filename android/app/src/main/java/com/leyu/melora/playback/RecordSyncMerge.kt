@@ -54,8 +54,9 @@ internal object RecordSyncMerge {
             val rows = when {
                 rowsEqual(old, right) || rowsEqual(left, right) -> left
                 rowsEqual(old, left) -> right
+                field == "recents" -> mergeRollbackRecents(old, left, right)
                 else -> mergeRows(old, left, right, identify = {
-                    if (field == "favorites" || field == "recents") OnlineSong(it).audioUid else rowKey(field, it)
+                    if (field == "favorites") OnlineSong(it).audioUid else rowKey(field, it)
                 }) { _, initial, local, legacy ->
                     when {
                         // 一边删除、另一边修改时保留修改。双方改名冲突时保留当前库名称。
@@ -83,6 +84,35 @@ internal object RecordSyncMerge {
                 else (added + retained).distinct().take(12)))
         }
         return UserLibrary.decode(ours)
+    }
+
+    private fun mergeRollbackRecents(
+        original: List<JSONObject>, left: List<JSONObject>, right: List<JSONObject>,
+    ): List<JSONObject> {
+        fun audioId(row: JSONObject) = OnlineSong(row).audioUid
+        val before = original.groupBy(::audioId)
+        val ours = left.groupBy(::audioId)
+        val theirs = right.groupBy(::audioId)
+        val history = historyFields.getValue("recents")
+        // 未重播的旧曲目可有多条历史。重播会替换整组，不能把已替换的旧记录补回。
+        val merged = (theirs.keys + ours.keys).associateWith { id ->
+            val initial = before[id].orEmpty()
+            val current = ours[id].orEmpty()
+            val returned = theirs[id].orEmpty()
+            when {
+                rowsEqual(initial, current) -> returned
+                rowsEqual(initial, returned) || rowsEqual(current, returned) -> current
+                current.isEmpty() -> returned
+                returned.isEmpty() -> current
+                current.maxOf(history::time) > returned.maxOf(history::time) -> current
+                else -> returned
+            }.iterator()
+        }
+        // 沿用旧版在同一时刻的记录位置，每首曲目的未定位记录再接到新版的位置。
+        return (right.asSequence() + left.asSequence()).mapNotNull { row ->
+            val slots = merged.getValue(audioId(row))
+            if (slots.hasNext()) slots.next() else null
+        }.toList()
     }
 
     /** 从现有用户库格式提取可跨设备使用的记录。 */

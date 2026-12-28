@@ -342,6 +342,72 @@ class RecordSyncMergeTest {
         assertEquals(listOf("replayed", "newer"), trackIds(merged.getJSONArray("recents")))
     }
 
+    @Test fun rollbackKeepsMultipleLegacyHistoryRowsForTheSameSong() {
+        val saved = listOf(
+            playedSong("same", 22L).put("name", "second play"),
+            playedSong("other", 21L),
+            playedSong("same", 21L).put("name", "first play"),
+        )
+        val current = listOf(playedSong("current", 30L), playedSong("same", 22L).put("name", "edited title")) + saved.drop(1)
+        val merged = RecordSyncMerge.mergeRollback(
+            rollbackHistory(saved),
+            rollbackHistory(current),
+            rollbackHistory(listOf(playedSong("returned", 40L)) + saved),
+        )
+
+        assertEquals(listOf("returned", "current", "edited title", "other", "first play"), merged.recents.map { it.name })
+        assertEquals(listOf(40L, 30L, 22L, 21L, 21L), merged.recents.map { it.raw.getLong("playedAt") })
+    }
+
+    @Test fun rollbackKeepsOnlyTheLatestReplayAfterEitherVersionReplacesTheOldRows() {
+        val saved = listOf(playedSong("same", 22L), playedSong("same", 21L))
+        val original = rollbackHistory(saved)
+        val local = rollbackHistory(listOf(playedSong("current", 41L), playedSong("same", 30L)))
+        val returnedOnly = playedSong("returned", 40L)
+        val cases = listOf(
+            (listOf(returnedOnly) + saved) to 30L,
+            listOf(returnedOnly, playedSong("same", 25L)) to 30L,
+            listOf(returnedOnly, playedSong("same", 35L)) to 35L,
+        )
+        for ((legacyRows, latestReplay) in cases) {
+            val merged = RecordSyncMerge.mergeRollback(original, local, rollbackHistory(legacyRows))
+
+            assertEquals(listOf("current", "returned", "same"), merged.recents.map { it.songmid })
+            assertEquals(latestReplay, merged.recents.last().raw.getLong("playedAt"))
+        }
+    }
+
+    @Test fun rollbackHonorsLegacyHistoryClearAndKeepsPlaysAfterIt() {
+        val saved = listOf(playedSong("same", 22L), playedSong("same", 21L), song("without-time"))
+        val merged = RecordSyncMerge.mergeRollback(
+            rollbackHistory(saved),
+            rollbackHistory(listOf(playedSong("current", 42L)) + saved),
+            rollbackHistory(listOf(playedSong("same", 33L)), clearedAt = 22L),
+        )
+
+        assertEquals(22L, merged.historyClearedAt)
+        assertEquals(listOf("current", "same"), merged.recents.map { it.songmid })
+        assertEquals(listOf(42L, 33L), merged.recents.map { it.raw.getLong("playedAt") })
+    }
+
+    @Test fun rollbackCapsLocalAndOnlineRecentHistorySeparatelyByPlayTime() {
+        val limit = UserLibrary.MAX_RECENTS
+        val saved = (1..limit).flatMap {
+            listOf(playedSong("local-$it", it.toLong(), "local"), playedSong("online-$it", it.toLong()))
+        }
+        val newPlays = listOf(playedSong("new-local", limit + 2L, "local"), playedSong("new-online", limit + 1L))
+        val merged = RecordSyncMerge.mergeRollback(
+            rollbackHistory(emptyList()),
+            rollbackHistory(saved),
+            rollbackHistory(newPlays),
+        )
+
+        assertEquals(listOf("new-local", "new-online"), merged.recents.take(2).map { it.songmid })
+        assertEquals(limit, merged.recents.count { it.source == "local" })
+        assertEquals(limit, merged.recents.count { it.source == "wy" })
+        assertFalse(merged.recents.any { it.raw.getLong("playedAt") == 1L })
+    }
+
     @Test fun concurrentChapterSwitchAndRewindCanBeResolvedByTheUser() {
         val original = project(JSONObject(), JSONArray(listOf(book("01", 800, 10L))))
         val local = project(JSONObject(), JSONArray(listOf(book("02", 900, 20L))))
@@ -471,6 +537,11 @@ class RecordSyncMergeTest {
         project(JSONObject().put("recents", JSONArray(songs)).put("recentContainers", JSONArray(containers)).apply {
             if (clearedAt > 0L) put("historyClearedAt", clearedAt)
         })
+
+    private fun rollbackHistory(songs: List<JSONObject>, clearedAt: Long = 0L): UserLibrary.Snapshot =
+        UserLibrary.decode(JSONObject().put("recents", JSONArray(songs)).put("historyClearedAt", clearedAt))
+
+    private fun playedSong(id: String, time: Long, source: String = "wy"): JSONObject = song(id, source).put("playedAt", time)
 
     private fun container(id: String, timestamp: Long): JSONObject =
         JSONObject().put("id", id).put("name", id).put("source", "wy").put("kind", "playlist")
