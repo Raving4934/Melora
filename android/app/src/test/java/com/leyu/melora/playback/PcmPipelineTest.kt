@@ -642,29 +642,29 @@ class PcmPipelineTest {
         }
     }
 
-    @Test fun inputKeepsDecodedFlacPrecisionAndMapsMonoOnlyForStereoOutput() {
+    @Test fun inputPreservesNativeIntegerWidthAndMapsMonoOnlyForStereoOutput() {
         val decoded = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setSampleRate(96_000)
-            .setPcmEncoding(C.ENCODING_PCM_FLOAT).setChannelCount(2).build()
-        val config = AudioSink.AudioSinkConfig.Builder(decoded).build()
-        val lossless = PlaybackInput(config, flacBits = 24)
-        val rounded = PlaybackInput(config, flacBits = 32)
-        assertTrue(lossless.exact)
-        assertEquals(C.ENCODING_PCM_24BIT, lossless.preferredPcm(wide = true).pcmEncoding)
-        assertSame(decoded, lossless.preferredPcm(wide = false))
-        assertFalse(rounded.exact)
-        assertSame(decoded, rounded.preferredPcm(wide = true))
+            .setPcmEncoding(C.ENCODING_PCM_24BIT).setChannelCount(2).build()
+        for (encoding in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT)) {
+            val pcm = decoded.buildUpon().setPcmEncoding(encoding).build()
+            val input = PlaybackInput(AudioSink.AudioSinkConfig.Builder(pcm).build())
+            assertTrue(input.exact)
+            assertSame(pcm, input.preferredPcm(wide = true))
+            assertEquals(if (encoding == C.ENCODING_PCM_16BIT) encoding else C.ENCODING_PCM_FLOAT,
+                input.preferredPcm(wide = false).pcmEncoding)
+            assertNull(input.mappingFor(2))
+        }
         val right = ImmutableIntArray.of(1)
-        val remapped = PlaybackInput(AudioSink.AudioSinkConfig.Builder(decoded).setOutputChannelMapping(right).build(), 24)
+        val remapped = PlaybackInput(AudioSink.AudioSinkConfig.Builder(decoded).setOutputChannelMapping(right).build())
         assertFalse(remapped.exact)
         assertEquals(1, remapped.preferredPcm(wide = true).channelCount)
         assertEquals(right, remapped.mappingFor(1))
         assertEquals(ImmutableIntArray.of(1, 1), remapped.mappingFor(2))
-        assertNull(lossless.mappingFor(2))
     }
 
     @Test fun directDsdHandoffSplitsUnplayedBytesAtTheOriginalInputBoundaries() {
         val format = Format.Builder().setSampleMimeType(MELORA_DSD_MIME_TYPE).setSampleRate(352_800).setChannelCount(2).build()
-        fun input() = PlaybackInput(AudioSink.AudioSinkConfig.Builder(format).build(), flacBits = 0)
+        fun input() = PlaybackInput(AudioSink.AudioSinkConfig.Builder(format).build())
         val a = input()
         val b = input()
         val timeline = OutputTimeline(format.sampleRate, 2) { fail("提前发送了位置跳变") }

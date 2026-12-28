@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -708,6 +709,137 @@ JNIEXPORT void JNICALL Java_com_leyu_melora_playback_local_NativeAudio_close(
     (void)env;
     (void)self;
     close_audio((MeloraAudio *)(intptr_t)handle);
+}
+
+enum { FLAC_STREAMINFO_BYTES = 34 };
+
+typedef struct MeloraFlac {
+    AVCodecContext *decoder;
+    AVPacket *packet;
+    AVFrame *frame;
+    int channels;
+    int sample_rate;
+    int sample_bytes;
+} MeloraFlac;
+
+static void close_flac(MeloraFlac *flac)
+{
+    av_frame_free(&flac->frame);
+    av_packet_free(&flac->packet);
+    avcodec_free_context(&flac->decoder);
+    free(flac);
+}
+
+JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_flacOpen(
+    JNIEnv *env, jobject self, jbyteArray streaminfo)
+{
+    (void)self;
+    if (!streaminfo || (*env)->GetArrayLength(env, streaminfo) != FLAC_STREAMINFO_BYTES)
+        return 0;
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_FLAC);
+    if (!codec)
+        return 0;
+
+    MeloraFlac *flac = calloc(1, sizeof(*flac));
+    if (!flac)
+        return 0;
+    AVCodecContext *decoder = flac->decoder = avcodec_alloc_context3(codec);
+    flac->packet = av_packet_alloc();
+    flac->frame = av_frame_alloc();
+    if (!decoder || !flac->packet || !flac->frame)
+        goto failed;
+
+    decoder->extradata = av_mallocz(FLAC_STREAMINFO_BYTES + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!decoder->extradata)
+        goto failed;
+    decoder->extradata_size = FLAC_STREAMINFO_BYTES;
+    (*env)->GetByteArrayRegion(env, streaminfo, 0, FLAC_STREAMINFO_BYTES, (jbyte *)decoder->extradata);
+    if ((*env)->ExceptionCheck(env))
+        goto failed;
+    // 按 Media3 的压缩帧逐帧解码，不引入帧线程的延迟。
+    decoder->thread_count = 1;
+    decoder->request_sample_fmt = AV_SAMPLE_FMT_S16;
+    decoder->err_recognition = AV_EF_CRCCHECK | AV_EF_EXPLODE;
+    if (avcodec_open2(decoder, codec, NULL) < 0 || decoder->sample_rate <= 0)
+        goto failed;
+    flac->channels = decoder->ch_layout.nb_channels;
+    flac->sample_rate = decoder->sample_rate;
+    flac->sample_bytes = FFMAX(2, (decoder->bits_per_raw_sample + 7) / 8);
+    return (jlong)(intptr_t)flac;
+
+failed:
+    close_flac(flac);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_local_NativeAudio_flacDecode(
+    JNIEnv *env, jobject self, jlong handle, jobject src_buf, jint offset, jint size, jobject dst_buf)
+{
+    (void)self;
+    MeloraFlac *flac = (MeloraFlac *)(intptr_t)handle;
+    if (!flac || !src_buf || !dst_buf || offset < 0 || size <= 0)
+        return AVERROR(EINVAL);
+    const uint8_t *src = (*env)->GetDirectBufferAddress(env, src_buf);
+    uint8_t *dst = (*env)->GetDirectBufferAddress(env, dst_buf);
+    const jlong dst_cap = (*env)->GetDirectBufferCapacity(env, dst_buf);
+    if (!src || !dst || (jlong)offset + size > (*env)->GetDirectBufferCapacity(env, src_buf))
+        return AVERROR(EINVAL);
+
+    // 用 FFmpeg 的引用计数缓冲承载压缩帧，保留高速读取所需的零填充。
+    AVPacket *packet = flac->packet;
+    packet->size = 0;
+    int result = av_grow_packet(packet, size);
+    if (result < 0)
+        return result;
+    memcpy(packet->data, src + offset, size);
+    result = avcodec_send_packet(flac->decoder, packet);
+    if (result < 0)
+        return result;
+    AVFrame *frame = flac->frame;
+    result = avcodec_receive_frame(flac->decoder, frame);
+    if (result < 0)
+        return result;
+
+    const int expected_format = flac->sample_bytes == 2 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+    const int64_t samples = (int64_t)frame->nb_samples * flac->channels;
+    const int64_t bytes = samples * flac->sample_bytes;
+    if (frame->format != expected_format || frame->sample_rate != flac->sample_rate ||
+        frame->ch_layout.nb_channels != flac->channels || bytes <= 0) {
+        result = AVERROR_INVALIDDATA;
+    } else if (bytes > dst_cap || bytes > INT_MAX) {
+        result = AVERROR(ENOSPC);
+    } else {
+        if (flac->sample_bytes == 3) {
+            // FFmpeg 将有效位左对齐在 S32 中。保留高 24 位，与紧凑 PCM 的幅度一致。
+            for (int64_t i = 0; i < samples; i++)
+                AV_WL24(dst + 3 * i, AV_RN32(frame->data[0] + 4 * i) >> 8);
+        } else {
+            memcpy(dst, frame->data[0], bytes);
+        }
+        result = (int)bytes;
+    }
+    av_frame_unref(frame);
+    return result;
+}
+
+JNIEXPORT void JNICALL Java_com_leyu_melora_playback_local_NativeAudio_flacFlush(
+    JNIEnv *env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    MeloraFlac *flac = (MeloraFlac *)(intptr_t)handle;
+    if (flac)
+        avcodec_flush_buffers(flac->decoder);
+}
+
+JNIEXPORT void JNICALL Java_com_leyu_melora_playback_local_NativeAudio_flacClose(
+    JNIEnv *env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    MeloraFlac *flac = (MeloraFlac *)(intptr_t)handle;
+    if (flac)
+        close_flac(flac);
 }
 
 typedef struct MeloraDsdToPcm {

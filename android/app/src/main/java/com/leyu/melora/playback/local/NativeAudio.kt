@@ -1,7 +1,13 @@
 package com.leyu.melora.playback.local
 
 import android.content.Context
+import android.media.AudioFormat
 import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.FlacStreamMetadata
 import com.leyu.melora.playback.AudioSpecification
 import java.io.Closeable
 import java.io.IOException
@@ -137,6 +143,10 @@ private object NativeAudio {
     external fun read(handle: Long, target: ByteArray, offset: Int, size: Int): Int
     external fun seek(handle: Long, sample: Long): Boolean
     external fun close(handle: Long)
+    external fun flacOpen(streamInfo: ByteArray): Long
+    external fun flacDecode(handle: Long, input: ByteBuffer, offset: Int, size: Int, output: ByteBuffer): Int
+    external fun flacFlush(handle: Long)
+    external fun flacClose(handle: Long)
     external fun dsdToPcmOpen(dsdByteRate: Int, channels: Int, pcmRate: Int): Long
     external fun dsdToPcmConvert(
         handle: Long,
@@ -148,6 +158,66 @@ private object NativeAudio {
         dstCap: Int,
     ): Int
     external fun dsdToPcmClose(handle: Long)
+}
+
+/** Media3 为 FLAC 每次提交一个完整帧。压缩包消费后，短写重试沿用同一个 PCM 缓冲。 */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class NativeFlacDecoder(format: Format) : Closeable {
+    val pcmFormat: Format
+    private val pcm: ByteBuffer
+    private var handle: Long
+
+    init {
+        val header = format.initializationData.firstOrNull() ?: throw IOException("FLAC 缺少初始化数据")
+        val prefix = ByteBuffer.wrap(header)
+        // fLaC 标识后紧跟 34 字节 STREAMINFO，忽略最后一个元数据块标志。
+        if (header.size < 42 || prefix.getInt(0) != 0x664c6143 || (prefix.getInt(4) and Int.MAX_VALUE) != 34) {
+            throw IOException("FLAC 缺少 STREAMINFO")
+        }
+        val info = FlacStreamMetadata(header, 8)
+        if (info.bitsPerSample !in 4..32 || info.sampleRate !in 4_000..768_000 || info.maxBlockSizeSamples < 16) {
+            throw IOException("FLAC 音频规格无效")
+        }
+        val width = ((info.bitsPerSample + 7) / 8).coerceAtLeast(2)
+        val encoding = when (width) {
+            2 -> C.ENCODING_PCM_16BIT
+            3 -> C.ENCODING_PCM_24BIT
+            else -> C.ENCODING_PCM_32BIT
+        }
+        // FLAC 6.1 的末三路是后中、侧左、侧右，Android 默认 6.1 则是后左、后右、后中。
+        val mask = if (info.channels == 7 && format.channelMask == Format.NO_VALUE) {
+            AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_FRONT_CENTER or
+                AudioFormat.CHANNEL_OUT_LOW_FREQUENCY or AudioFormat.CHANNEL_OUT_BACK_CENTER or
+                AudioFormat.CHANNEL_OUT_SIDE_LEFT or AudioFormat.CHANNEL_OUT_SIDE_RIGHT
+        } else format.channelMask
+        pcmFormat = format.buildUpon().setSampleMimeType(MimeTypes.AUDIO_RAW).setCodecs(null)
+            .setInitializationData(emptyList()).setSampleRate(info.sampleRate).setChannelCount(info.channels)
+            .setChannelMask(mask).setPcmEncoding(encoding).build()
+        pcm = ByteBuffer.allocateDirect(info.maxBlockSizeSamples * info.channels * width).order(ByteOrder.nativeOrder())
+        pcm.limit(0)
+        handle = NativeAudio.flacOpen(header.copyOfRange(8, 42))
+        if (handle == 0L) throw IOException("FLAC 解码器初始化失败")
+    }
+
+    fun decode(input: ByteBuffer): ByteBuffer {
+        if (input.hasRemaining()) {
+            val size = NativeAudio.flacDecode(handle, input, input.position(), input.remaining(), pcm)
+            if (size <= 0) throw IOException("FLAC 帧解码失败 ($size)")
+            pcm.clear().limit(size)
+            input.position(input.limit())
+        }
+        return pcm
+    }
+
+    fun flush() {
+        pcm.limit(0)
+        NativeAudio.flacFlush(handle)
+    }
+
+    override fun close() {
+        NativeAudio.flacClose(handle)
+        handle = 0
+    }
 }
 
 internal class NativeDsdToPcm(

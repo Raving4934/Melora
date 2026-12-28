@@ -130,7 +130,7 @@ class PcmOutputInstrumentedTest {
             val timeline = SinglePeriodTimeline(1_000_000L, true, false, false, null, item)
             val format = Format.Builder().setSampleRate(rate).setChannelCount(2).build()
             return PlaybackInput(AudioSink.AudioSinkConfig.Builder(format).setTimeline(timeline)
-                .setMediaPeriodId(MediaPeriodId(timeline.getUidOfPeriod(0), period)).build(), flacBits = 0)
+                .setMediaPeriodId(MediaPeriodId(timeline.getUidOfPeriod(0), period)).build())
         }
         try {
             val current = item()
@@ -447,7 +447,8 @@ class PcmOutputInstrumentedTest {
             main { player.seekTo(3, 0) }
             val last = await(3) { it.output.isNotEmpty() }
             assertEquals(last.decoded.substringAfter(" · "), last.output.substringAfter(" · "))
-            if (android.os.Build.VERSION.SDK_INT >= 31 && last.decoded.startsWith("Float32")) {
+            assertTrue(last.decoded, last.decoded.startsWith("24 bit"))
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
                 assertTrue(last.output, last.output.startsWith("24 bit"))
             }
             main { player.seekTo(player.duration - 400) }

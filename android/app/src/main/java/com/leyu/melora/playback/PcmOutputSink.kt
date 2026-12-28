@@ -31,18 +31,12 @@ import kotlin.math.abs
 
 /** 在 Media3 配置输入时固定文件身份，后续排空、换设备及 DSD 交接都沿用该输入。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class PlaybackInput(config: AudioSink.AudioSinkConfig, flacBits: Int) {
+internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
     val format = config.format
     private val mapping = config.outputChannelMapping
     val dsdBitRate = if (format.sampleMimeType == MELORA_DSD_MIME_TYPE) format.sampleRate * 8 else 0
-    // Float32 能精确承载 24 位 FLAC，不能恢复解码时已丢失的 32 位整数精度。
-    val sourceEncoding = when {
-        dsdBitRate > 0 -> C.ENCODING_PCM_32BIT
-        format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits == 24 -> C.ENCODING_PCM_24BIT
-        else -> format.pcmEncoding
-    }
-    val exact = dsdBitRate == 0 && mapping == null &&
-        !(format.pcmEncoding == C.ENCODING_PCM_FLOAT && flacBits > 24)
+    val sourceEncoding = if (dsdBitRate > 0) C.ENCODING_PCM_32BIT else format.pcmEncoding
+    val exact = dsdBitRate == 0 && mapping == null
     val pcm = if (dsdBitRate == 0) format else format.buildUpon()
         .setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(sourceEncoding)
         .setSampleRate(if (format.sampleRate % 44_100 == 0) 88_200 else 96_000).build()
@@ -84,7 +78,6 @@ internal class PcmOutputSink(
     private val audioCapabilities: () -> AudioCapabilities?,
     private val attachUsb: (UsbDirectAudioOutput) -> AudioOutput = { it },
 ) : AudioSink {
-    var flacBits = 0
     private val processors = PlaybackAudioProcessorChain(effects)
     private var clock = Clock.DEFAULT
     private var config: PlaybackInput? = null
@@ -117,7 +110,7 @@ internal class PcmOutputSink(
     override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) { offsetUs = outputStreamOffsetUs }
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
-        config = PlaybackInput(audioSinkConfig, flacBits)
+        config = PlaybackInput(audioSinkConfig)
         newTrack = true
         failedDsd = null
     }

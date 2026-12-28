@@ -31,6 +31,7 @@ import com.leyu.melora.playback.TrackRegistry
 import com.leyu.melora.playback.UiTrack
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -54,6 +55,56 @@ class LocalDecoderInstrumentedTest {
 
     private fun fixture(asset: String) = File(root, asset.substringAfterLast('/')).also { file ->
         instrumentation.context.assets.open(asset).use { input -> file.outputStream().use(input::copyTo) }
+    }
+
+    @Test fun flacSixPointOneKeepsBackCenterBeforeSideChannels() {
+        val header = "664c6143800000221000100000008e01500f17700d7000001006".hexToByteArray().copyOf(42)
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_FLAC)
+            .setInitializationData(listOf(header)).build()
+        NativeFlacDecoder(format).use {
+            assertEquals(7, it.pcmFormat.channelCount)
+            assertEquals(0x1c3c, androidx.media3.common.util.Util.getAudioTrackChannelConfig(it.pcmFormat))
+        }
+    }
+
+    @Test fun flacPreservesIntegerLowBitsAcrossShortWritesAndFlush() {
+        // 合成 48 kHz 双声道，每帧 32 对样本，左侧最大正值、右侧最小负值加一。
+        fun verify(encoding: Int, streamInfo: String, frame: String, pair: String) {
+            val header = ("664c614380000022" + streamInfo).hexToByteArray().copyOf(42)
+            val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_FLAC)
+                .setInitializationData(listOf(header)).build()
+            val packet = frame.hexToByteArray()
+            val input = ByteBuffer.allocateDirect(packet.size + 1)
+            val expected = pair.repeat(32).hexToByteArray()
+            NativeFlacDecoder(format).use { decoder ->
+                assertEquals(encoding, decoder.pcmFormat.pcmEncoding)
+                assertEquals(48_000, decoder.pcmFormat.sampleRate)
+                input.position(1)
+                input.put(packet).position(1)
+                val pcm = decoder.decode(input)
+                assertFalse(input.hasRemaining())
+                val actual = ByteArray(expected.size)
+                pcm.get(actual, 0, 5)
+                assertSame(pcm, decoder.decode(input))
+                pcm.get(actual, 5, actual.size - 5)
+                assertArrayEquals(expected, actual)
+                assertFalse(decoder.decode(input).hasRemaining())
+
+                decoder.decode(input.apply { position(1) }).get()
+                decoder.flush()
+                assertFalse(pcm.hasRemaining())
+                input.put(packet.size, (packet.last().toInt() xor 1).toByte())
+                assertThrows(IOException::class.java) { decoder.decode(input.apply { position(1) }) }
+                decoder.flush()
+                input.put(packet.size, packet.last())
+                decoder.decode(input.apply { position(1) }).get(actual)
+                assertArrayEquals(expected, actual)
+            }
+        }
+        verify(C.ENCODING_PCM_16BIT, "0020002000000f00000f0bb802f000000020", "fff86a18001fd8007fff008001450f", "ff7f0180")
+        verify(C.ENCODING_PCM_24BIT, "002000200000110000110bb8037000000020", "fff86a1c001f73007fffff008000017876", "ffff7f010080")
+        verify(C.ENCODING_PCM_32BIT, "002000200000130000130bb803f000000020", "fff86a1e001fa5007fffffff00800000015c49", "ffffff7f01000080")
+        assertThrows(IOException::class.java) { NativeFlacDecoder(Format.Builder().build()) }
     }
 
     @Test fun commonFilesKeepTheirOriginalBytes() {

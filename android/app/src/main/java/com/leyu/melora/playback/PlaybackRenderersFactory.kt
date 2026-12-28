@@ -4,18 +4,19 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioRouting
 import android.media.AudioTrack
+import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
-import android.media.AudioFormat
-import android.media.MediaFormat
-import androidx.media3.extractor.FlacStreamMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
@@ -26,9 +27,12 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
+import com.leyu.melora.playback.local.NativeFlacDecoder
 import com.leyu.melora.playback.usb.UsbDirectAudioOutput
+import java.io.IOException
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,12 +62,26 @@ internal class PlaybackRenderersFactory(
         val audioCodecFactory = if (Build.VERSION.SDK_INT == 30) {
             DefaultMediaCodecAdapterFactory(context).forceEnableAsynchronous()
         } else getCodecAdapterFactory()
-        // 扩展格式由本地数据源输出 PCM，渲染层保持平台默认解码与音效链。
         val renderer = object : MediaCodecAudioRenderer(
             context, audioCodecFactory, mediaCodecSelector, enableDecoderFallback,
             eventHandler, eventListener, audioSink,
         ) {
+            private var flac: NativeFlacDecoder? = null
+
+            // 在解封装后接收完整 FLAC 帧。本地、缓存和在线共用同一时间线与输出轨。
+            override fun supportsFormat(selector: MediaCodecSelector, format: Format): Int {
+                if (format.sampleMimeType != MimeTypes.AUDIO_FLAC) return super.supportsFormat(selector, format)
+                return RendererCapabilities.create(
+                    if (format.cryptoType != C.CRYPTO_TYPE_NONE) C.FORMAT_UNSUPPORTED_DRM else C.FORMAT_HANDLED,
+                )
+            }
+
+            override fun shouldUseBypass(format: Format) =
+                format.sampleMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format)
+
             override fun onDisabled() {
+                flac?.close()
+                flac = null
                 // 停用和跳转都会触发 flush，停用时需要一并释放设备路由。
                 try {
                     (audioSink as PcmOutputSink).releaseStream()
@@ -78,20 +96,36 @@ internal class PlaybackRenderersFactory(
                 super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
             }
 
-            override fun getMediaFormat(format: Format, codecMimeType: String, codecMaxInputSize: Int,
-                codecOperatingRate: Float): MediaFormat {
-                val result = super.getMediaFormat(format, codecMimeType, codecMaxInputSize, codecOperatingRate)
-                // FLAC 解码器默认可能输出 16 位。仅高位深 STREAMINFO 请求浮点，最终以实际解码结果为准。
-                if (format.flacBits() > 16) {
-                    result.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
-                }
-                return result
+            override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
+                flac?.close()
+                flac = if (format.sampleMimeType == MimeTypes.AUDIO_FLAC) {
+                    try {
+                        NativeFlacDecoder(format)
+                    } catch (error: IOException) {
+                        throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)
+                    }
+                } else null
+                super.onOutputFormatChanged(flac?.pcmFormat ?: format, mediaFormat)
             }
 
-            override fun onOutputFormatChanged(format: Format, mediaFormat: MediaFormat?) {
-                // 以本次解码输出对应的流为准，不能沿用上首或预读项的位深。
-                (audioSink as PcmOutputSink).flacBits = format.flacBits()
-                super.onOutputFormatChanged(format, mediaFormat)
+            override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
+                flac?.flush()
+                super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
+            }
+
+            override fun processOutputBuffer(
+                positionUs: Long, elapsedRealtimeUs: Long, codec: MediaCodecAdapter?, buffer: ByteBuffer?,
+                bufferIndex: Int, bufferFlags: Int, sampleCount: Int, bufferPresentationTimeUs: Long,
+                isDecodeOnlyBuffer: Boolean, isLastBuffer: Boolean, format: Format,
+            ): Boolean {
+                val decoder = flac
+                val output = if (decoder == null || isDecodeOnlyBuffer) buffer else try {
+                    decoder.decode(checkNotNull(buffer))
+                } catch (error: IOException) {
+                    throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODING_FAILED)
+                }
+                return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, output, bufferIndex,
+                    bufferFlags, sampleCount, bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format)
             }
 
             override fun handleMessage(messageType: Int, message: Any?) {
@@ -215,16 +249,6 @@ internal class PlaybackRenderersFactory(
             observe(it, UsbAudioHandle(it))
         }
     }
-}
-
-@androidx.annotation.OptIn(UnstableApi::class)
-private fun Format.flacBits(): Int {
-    if (sampleMimeType != MimeTypes.AUDIO_FLAC) return 0
-    val header = initializationData.firstOrNull() ?: return 0
-    // Media3 FLAC 初始化数据包含 4 字节 fLaC、4 字节块头和 34 字节 STREAMINFO。
-    if (header.size < 42 || header[0] != 0x66.toByte() || header[1] != 0x4c.toByte() ||
-        header[2] != 0x61.toByte() || header[3] != 0x43.toByte()) return 0
-    return FlacStreamMetadata(header, 8).bitsPerSample
 }
 
 /** 持有播放线程当前的输出。旧轨释放或已入队的重路由回调不得覆盖新轨状态。 */
