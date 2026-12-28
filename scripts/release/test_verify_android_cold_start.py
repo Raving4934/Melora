@@ -1,4 +1,6 @@
+import gzip
 import json
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -121,10 +123,12 @@ class StartupSmokeTest(unittest.TestCase):
             smoke.seed_upgrade_queue(SERIAL, log_dir)
             self.assertEqual(adb.call_args_list, [
                 call(SERIAL, "shell", "am", "force-stop", smoke.PACKAGE),
-                call(SERIAL, "shell", "run-as", smoke.PACKAGE, "mkdir", "-p", "shared_prefs"),
+                call(SERIAL, "shell", "run-as", smoke.PACKAGE, "mkdir", "-p", "shared_prefs", "files"),
                 call(SERIAL, "shell", "am", "force-stop", smoke.PACKAGE),
             ])
-            queue, settings = write.call_args_list
+            library, queue, settings = write.call_args_list
+            self.assertEqual(library.args[0][-1], "files/user-library.json")
+            self.assertEqual(json.loads(library.kwargs["input"]), smoke.upgrade_library())
             self.assertEqual(queue.args[0][-1], "shared_prefs/melora-queue.xml")
             self.assertEqual(settings.args[0][-1], "shared_prefs/melora-settings.xml")
             saved_track = json.loads(ET.fromstring(queue.kwargs["input"]).find("string").text)[0]
@@ -133,6 +137,29 @@ class StartupSmokeTest(unittest.TestCase):
             self.assertEqual(saved_settings.find("boolean").get("value"), "false")
             self.assertEqual(saved_settings.find("string").text, "default")
             verify_queue.assert_called_once_with(SERIAL, "1513", log_dir / "upgrade-before-window.xml")
+
+    def test_upgrade_rejects_lost_or_reordered_library_rows_even_with_a_healthy_database(self) -> None:
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE items(section TEXT, pos INTEGER, span INTEGER, data BLOB)")
+        library = smoke.upgrade_library()
+        playlist = library["playlists"][0]
+        library["songs:" + playlist["id"]] = playlist.pop("songs")
+        for section, rows in library.items():
+            if section == "playlists":
+                blob = json.dumps(playlist).encode()
+            else:
+                blob = gzip.compress(json.dumps(rows).encode())
+            db.execute("INSERT INTO items VALUES (?, 0, ?, ?)", (section, len(rows), blob))
+        db.commit()
+        smoke.check_library_slot(db.serialize(), "slot")
+        db.execute("UPDATE items SET data=? WHERE section='songs:p'",
+                   (gzip.compress(json.dumps(library["songs:p"][::-1]).encode()),))
+        with self.assertRaisesRegex(RuntimeError, "playlists"):
+            smoke.check_library_slot(db.serialize(), "slot")
+        db.execute("DELETE FROM items WHERE section='favorites'")
+        with self.assertRaisesRegex(RuntimeError, "favorites"):
+            smoke.check_library_slot(db.serialize(), "slot")
 
     def test_checks_paused_player_from_current_app_window(self) -> None:
         xml = f'<hierarchy><node package="{smoke.PACKAGE}" text="{smoke.TRACK_TITLE}" />'

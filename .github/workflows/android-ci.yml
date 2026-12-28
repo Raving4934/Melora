@@ -361,7 +361,16 @@ jobs:
         if: matrix.shard == 0
         run: |
           set -euo pipefail
-          baseline=$(git describe --first-parent --tags --abbrev=0 --match 'android-v[0-9]*' --exclude 'android-v*-*' --exclude 'android-v*+*' HEAD^)
+          # 正式标签可能在合入的分支上。选择所有祖先中版本号最高的稳定版，跳过本次发布本身。
+          current=$(git rev-parse HEAD)
+          baseline=
+          while read -r tag; do
+            [[ "$tag" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$current" ]] || continue
+            baseline=$tag
+            break
+          done < <(git tag --list 'android-v*' --merged HEAD --sort=-version:refname)
+          test -n "$baseline"
           echo "升级基线 $baseline → $(git rev-parse --short HEAD)"
           git worktree add --detach upgrade-baseline "refs/tags/$baseline"
       - name: 检出本次工作流的冷启动验证脚本

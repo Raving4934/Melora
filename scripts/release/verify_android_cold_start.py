@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import time
 from uuid import uuid4
@@ -81,11 +84,43 @@ def verify_paused_queue(serial: str, pid: str, log_path: Path, *, wait_seconds: 
         time.sleep(1)
 
 
+def upgrade_library() -> dict:
+    songs = [dict(source="kw", songmid=str(i), name=f"Fixture{i}", singer="Test") for i in range(100, 136)]
+    return dict(favorites=songs, recents=songs[12:17], searchHistory=["test1", "test2"],
+                playlists=[dict(id="p", name="Gate list", songs=songs[:12])])
+
+
+def check_library_slot(data: bytes, name: str) -> None:
+    # 直接读两个 SQLite 槽，避免误把仍留在磁盘上的旧版回装 JSON 当成升级成功。
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.deserialize(data)
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError(f"Invalid upgraded library: {name}")
+        sections = {}
+        for section, span, blob in db.execute("SELECT section, span, data FROM items ORDER BY section, pos"):
+            if span == 1:
+                rows = [blob.decode() if section == "searchHistory" else json.loads(blob)]
+            else:
+                rows = json.loads(gzip.decompress(blob))
+            if len(rows) != span:
+                raise RuntimeError(f"Invalid block in {name}: {section}")
+            sections.setdefault(section, []).extend(rows)
+        for playlist in sections.get("playlists", []):
+            playlist["songs"] = sections.pop("songs:" + playlist["id"], [])
+        for section, expected in upgrade_library().items():
+            if sections.get(section) != expected:
+                raise RuntimeError(f"Upgrade changed {section} in {name}")
+
+
 def seed_upgrade_queue(serial: str, log_dir: Path) -> None:
     require_emulator(serial)
     log_dir.mkdir(parents=True, exist_ok=True)
     adb(serial, "shell", "am", "force-stop", PACKAGE)
-    adb(serial, "shell", "run-as", PACKAGE, "mkdir", "-p", "shared_prefs")
+    adb(serial, "shell", "run-as", PACKAGE, "mkdir", "-p", "shared_prefs", "files")
+    subprocess.run(
+        ["adb", "-s", serial, "shell", "-T", "run-as", PACKAGE, "tee", "files/user-library.json"],
+        input=json.dumps(upgrade_library()), text=True, stdout=subprocess.DEVNULL, check=True, timeout=15,
+    )
     track = json.dumps([{"uid": "wy_upgrade_fixture", "title": TRACK_TITLE, "source": "wy"}])
     for name, body in {
         "melora-queue": f'<string name="queue">{track}</string><int name="index" value="0" />',
@@ -112,6 +147,13 @@ def verify_upgraded_cold_starts(serial: str, log_dir: Path) -> None:
         if adb(serial, *setting, "get", "global", ANIMATOR_SCALE).strip() != "0.5":
             raise RuntimeError("Could not set the animator duration scale to 0.5")
         verify_cold_starts(serial, log_dir, expect_queue=True)
+        adb(serial, "shell", "am", "force-stop", PACKAGE)
+        for name in ("user-library.db", "user-library.db.bak"):
+            data = subprocess.check_output(
+                ["adb", "-s", serial, "exec-out", "run-as", PACKAGE, "cat", f"files/{name}"], timeout=15,
+            )
+            check_library_slot(data, name)
+        print("Verified favorites, recents, playlist order and search history in both SQLite slots", flush=True)
     finally:
         if original == "null":
             adb(serial, *setting, "delete", "global", ANIMATOR_SCALE)

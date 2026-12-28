@@ -586,6 +586,30 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.workflow = (WORKFLOWS / "android-ci.yml").read_text()
         self.job = job(self.workflow, "device-regression")
 
+    def test_upgrade_picks_latest_reachable_release_even_on_a_merge_parent(self) -> None:
+        script = shell_script(step(self.workflow, "检出上一个 Android 正式版作为升级基线"))
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                     "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false", *args], cwd=directory, text=True,
+                ).strip()
+
+            git("init", "-q", "-b", "main")
+            tree = git("write-tree")
+            base = git("commit-tree", tree, "-m", "base")
+            left = git("commit-tree", tree, "-p", base, "-m", "main")
+            right = git("commit-tree", tree, "-p", base, "-m", "release")
+            head = git("commit-tree", tree, "-p", left, "-p", right, "-m", "merge")
+            git("update-ref", "refs/heads/main", head)
+            git("tag", "android-v0.3.9", left)
+            git("tag", "-a", "android-v0.3.10", "-m", "release", right)
+            git("tag", "android-v0.4.0-rc.1", left)
+            git("tag", "android-v0.4.0", head)
+            git("tag", "android-v9.0.0", git("commit-tree", tree, "-m", "unrelated"))
+            subprocess.run(["bash", "-c", script], cwd=directory, check=True, capture_output=True)
+            self.assertEqual(git("-C", "upgrade-baseline", "rev-parse", "HEAD"), right)
+
     def test_api_matrix_requires_explicit_manual_opt_in(self) -> None:
         dispatch = self.workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn("      api_matrix:\n", dispatch)
@@ -955,8 +979,8 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn("appops get com.leyu.melora.debug SYSTEM_ALERT_WINDOW", overlay)
         baseline = step(self.workflow, "检出上一个 Android 正式版作为升级基线")
         self.assertIn("fetch-depth: ${{ matrix.shard == 0 && '0' || '1' }}", self.job)
-        self.assertIn("git describe --first-parent --tags", baseline)
-        self.assertIn("HEAD^)", baseline)
+        self.assertIn("--merged HEAD", baseline)
+        self.assertNotIn("--first-parent", baseline)
         self.assertIn('git worktree add --detach upgrade-baseline "refs/tags/$baseline"', baseline)
         smoke_script = step(self.workflow, "检出本次工作流的冷启动验证脚本")
         self.assertIn("ref: ${{ github.workflow_sha }}", smoke_script)
