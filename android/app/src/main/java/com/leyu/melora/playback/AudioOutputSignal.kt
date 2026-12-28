@@ -126,10 +126,13 @@ internal fun formatAndroidEndpointDetail(
     hasFloat: Boolean,
     sampleRates: IntArray,
     channelCounts: IntArray,
-    systemDefaultRate: Int = 0,
+    deviceType: Int,
     activeUsb: UsbPcmMixer.Selection? = null,
 ): String = buildList {
     val rates = formatRateSummary(sampleRates)
+    // 内置扬声器和模拟耳机的端口规格可能只描述默认混音配置，不能当作设备上限。
+    val hideCapabilities = isWiredOutput(deviceType) || deviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+        deviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
     if (activeUsb != null) {
         val format = activeUsb.format
         val pcm = context.pcmDescription(audioFormatToMedia3Encoding(format.encoding), format.sampleRate, format.channelCount)
@@ -137,10 +140,15 @@ internal fun formatAndroidEndpointDetail(
             if (activeUsb.bitPerfect) R.string.audio_device_mixer_bit_perfect else R.string.audio_device_mixer_system,
         )
         add("${context.getString(R.string.audio_device_negotiated)} · $pcm · $mode")
-    } else if (systemDefaultRate > 0) {
-        val defaultRate = "${khz(systemDefaultRate)} kHz"
-        if (rates != defaultRate) add("${context.getString(R.string.audio_device_system_default)} · $defaultRate")
+    } else if (hideCapabilities || deviceType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+        val rate = context.getSystemService(AudioManager::class.java)
+            ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
+        val defaultRate = "${khz(rate)} kHz"
+        if (rate > 0 && rates != defaultRate) {
+            add("${context.getString(R.string.audio_device_system_default)} · $defaultRate")
+        }
     }
+    if (hideCapabilities) return@buildList
     val capabilities = listOf(
         formatBitDepthSummary(bitDepths, hasFloat), rates, formatChannelSummary(context, channelCounts),
     ).filter(String::isNotEmpty)
@@ -204,21 +212,13 @@ private fun endpointDeviceDetail(
         }
     }
 
-    // Android 为内置或有线输出提供低延迟音频的默认值。
-    val defaultRate = when (device.type) {
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
-        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> context.getSystemService(AudioManager::class.java)
-            ?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
-        else -> 0
-    }
     return formatAndroidEndpointDetail(
         context = context,
         bitDepths = encodings.map(AudioSpecification::pcmDepth).toIntArray(),
         hasFloat = C.ENCODING_PCM_FLOAT in encodings,
         sampleRates = rates.toIntArray(),
         channelCounts = channels.toIntArray(),
-        systemDefaultRate = defaultRate,
+        deviceType = device.type,
         activeUsb = activeUsb,
     )
 }
@@ -321,13 +321,13 @@ private fun AudioTrack.outputSignal(
 internal fun AudioDeviceInfo.isUsbOutput() =
     type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET
 
-private fun AudioDeviceInfo.isWiredOutput() =
+private fun isWiredOutput(type: Int?) =
     type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
 
 private fun AudioDeviceInfo.label(context: Context): String {
     val category = when {
         isBluetoothAudioOutputDevice(type) -> context.getString(R.string.audio_pcm_bt)
-        isWiredOutput() -> context.getString(R.string.audio_pcm_wired)
+        isWiredOutput(type) -> context.getString(R.string.audio_pcm_wired)
         type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> context.getString(R.string.audio_pcm_speaker)
         isUsbOutput() -> "USB"
         else -> context.getString(R.string.audio_pcm_other)
@@ -379,7 +379,7 @@ internal class PcmOutputRoute(
         androidRoute.wired?.let { return it }
         val devices = context.getSystemService(AudioManager::class.java)?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             ?: return false
-        return devices.any(AudioDeviceInfo::isWiredOutput) &&
+        return devices.any { isWiredOutput(it.type) } &&
             devices.none { it.isUsbOutput() || isBluetoothAudioOutputDevice(it.type) }
     }
 
@@ -497,7 +497,7 @@ internal class PcmOutputRoute(
         val device = liveDevices.singleOrNull()
         val liveUsb = device?.takeIf { it.isUsbOutput() }
         if (liveDevices.isNotEmpty()) {
-            androidRoute.observe(liveUsb?.id, device?.isWiredOutput() == true, liveUsb?.let(mixer::observedConnection))
+            androidRoute.observe(liveUsb?.id, isWiredOutput(device?.type), liveUsb?.let(mixer::observedConnection))
             lastRoutes = liveDevices
         }
         val displayDevices = if (value.playState == AudioTrack.PLAYSTATE_PAUSED) lastRoutes else liveDevices

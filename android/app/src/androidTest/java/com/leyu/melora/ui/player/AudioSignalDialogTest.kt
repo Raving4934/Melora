@@ -140,32 +140,24 @@ class AudioSignalDialogTest {
     fun displaysEndpointDeviceDetailAcrossSpeakerUsbAndBluetoothInShortWindow() {
         val stereo = context.getString(R.string.audio_pcm_stereo)
         val supportedLabel = context.getString(R.string.audio_device_supported)
-        val systemDefaultLabel = context.getString(R.string.audio_device_system_default)
         val negotiatedLabel = context.getString(R.string.audio_device_negotiated)
         val bitPerfectLabel = context.getString(R.string.audio_device_mixer_bit_perfect)
         val asyncLabel = context.getString(R.string.audio_usb_sync_async)
 
-        val speakerDetail = formatAndroidEndpointDetail(
-            context = context,
-            bitDepths = intArrayOf(16),
-            hasFloat = false,
-            sampleRates = intArrayOf(48_000),
-            channelCounts = intArrayOf(2),
-            systemDefaultRate = 48_000,
-        )
-        assertTrue("speaker=$speakerDetail", speakerDetail == "$supportedLabel · 16 bit · 48 kHz · $stereo")
-        assertFalse(speakerDetail.contains(systemDefaultLabel))
-
-        val wiredDetail = formatAndroidEndpointDetail(
-            context = context,
-            bitDepths = intArrayOf(16, 24),
-            hasFloat = false,
-            sampleRates = intArrayOf(44_100, 48_000, 96_000, 192_000),
-            channelCounts = intArrayOf(2),
-            systemDefaultRate = 48_000,
-        )
-        assertTrue("wired=$wiredDetail", wiredDetail.contains("$systemDefaultLabel · 48 kHz"))
-        assertTrue("wired=$wiredDetail", wiredDetail.contains("$supportedLabel · 16/24 bit · 44.1–192 kHz · $stereo"))
+        for (type in listOf(
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        )) {
+            val detail = formatAndroidEndpointDetail(
+                context = context,
+                bitDepths = intArrayOf(16),
+                hasFloat = false,
+                sampleRates = intArrayOf(48_000),
+                channelCounts = intArrayOf(2),
+                deviceType = type,
+            )
+            assertFalse("type=$type detail=$detail", detail.contains(supportedLabel))
+        }
 
         val usbFormat = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -188,6 +180,7 @@ class AudioSignalDialogTest {
                 hasFloat = false,
                 sampleRates = intArrayOf(44_100, 48_000, 96_000, 192_000),
                 channelCounts = intArrayOf(2),
+                deviceType = AudioDeviceInfo.TYPE_USB_HEADSET,
                 activeUsb = activeUsb,
             )
             assertTrue("usb=$usbAndroidDetail", usbAndroidDetail == expected)
@@ -195,6 +188,7 @@ class AudioSignalDialogTest {
 
         val bluetoothDetail = formatAndroidEndpointDetail(
             context = context,
+            deviceType = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             bitDepths = intArrayOf(16),
             hasFloat = false,
             sampleRates = intArrayOf(44_100),
