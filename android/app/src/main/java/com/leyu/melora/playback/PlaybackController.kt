@@ -1746,8 +1746,6 @@ object PlaybackController {
                     player.seekTo(index, position)
                     // 暂停时只失效旧读取，等用户恢复再解析；不替用户按播放键。
                     if (player.playWhenReady) player.prepare()
-                } else if (player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
-                    player.prepare()
                 }
             } finally { editingQueue = false }
             saveQueue(force = true)

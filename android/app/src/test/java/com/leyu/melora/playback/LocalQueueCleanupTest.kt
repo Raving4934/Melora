@@ -186,11 +186,27 @@ class LocalQueueCleanupTest {
         assertEquals(listOf(0), queue.seeks)
     }
 
+    @Test fun idleQueueOnlyPreparesASuccessorWhenThePlayingSlotIsRemoved() {
+        val queue = Queue(listOf(local("a"), local("b"), local("a"), local("c")))
+        queue.wantsPlay = true
+        fun delete(id: String) = queue.player.removeDeletedLocalItems(DeletedLocalFiles(setOf(id), emptySet()), queue.tracks::get)
+        delete("missing")
+        delete("b")
+        assertEquals(0, queue.prepares)
+        delete("a")
+        assertEquals("local_c", queue.items.single().mediaId)
+        delete("a")
+        delete("c")
+        assertEquals(1, queue.prepares)
+        assertEquals(1, queue.pauses)
+    }
+
     @Test fun singleRepeatCurrentDeletionExplicitlyPositionsSurvivor() {
         val queue = Queue(listOf(local("a"), local("b")), Player.REPEAT_MODE_ONE)
         queue.player.removeDeletedLocalItems(DeletedLocalFiles(setOf("a"), emptySet()), queue.tracks::get)
         assertEquals(listOf(0), queue.seeks)
         assertEquals(0, queue.pauses)
+        assertEquals(0, queue.prepares)
     }
 
     @Test fun singleRepeatOtherDeletionDoesNotRestartCurrentTrack() {
@@ -213,9 +229,14 @@ class LocalQueueCleanupTest {
         val items = list.map { MediaItem.Builder().setMediaId(it.uid).build() }.toMutableList()
         val removed = mutableListOf<Pair<Int, Int>>()
         var pauses = 0
+        var wantsPlay = false
+        var prepares = 0
         val seeks = mutableListOf<Int>()
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
             when (method.name) {
+                "getPlayWhenReady" -> wantsPlay
+                "getPlaybackState" -> Player.STATE_IDLE
+                "prepare" -> { prepares++; null }
                 "getRepeatMode" -> repeatMode
                 "getCurrentMediaItem" -> items.firstOrNull()
                 "getCurrentMediaItemIndex" -> 0

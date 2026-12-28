@@ -30,28 +30,33 @@ internal data class DeletedLocalFiles(val ids: Set<String>, val uris: Set<String
         track.downloadUri in uris || matches(track.source, track.uid, track.raw?.optString("localUri"))
 }
 
-internal fun Player.removeDeletedLocalItems(deleted: DeletedLocalFiles, trackFor: (String) -> UiTrack? = TrackRegistry::get) =
-    removeQueueItems(0 until mediaItemCount) { index ->
+internal fun Player.removeDeletedLocalItems(deleted: DeletedLocalFiles, trackFor: (String) -> UiTrack? = TrackRegistry::get) {
+    val removedCurrent = removeQueueItems(0 until mediaItemCount) { index ->
         val item = getMediaItemAt(index)
         item.downloadedAudioUri() in deleted.uris || trackFor(item.mediaId)?.let(deleted::matches) == true
     }
+    // 删除无关文件不能重试当前已失败的曲目。仅在删除当前槽位后准备后继。
+    if (removedCurrent && mediaItemCount > 0 && playWhenReady && playbackState == Player.STATE_IDLE) prepare()
+}
 
 /** 单项与本地批量删除共用后继定位。只遍历目标区间，倒序合并相邻命中项。 */
-internal fun Player.removeQueueItems(indices: IntRange, matches: (Int) -> Boolean = { true }) {
+internal fun Player.removeQueueItems(indices: IntRange, matches: (Int) -> Boolean = { true }): Boolean {
     val current = currentMediaItemIndex
-    val restartSingle = repeatMode == Player.REPEAT_MODE_ONE && current in indices && matches(current)
+    var removedCurrent = false
     var end = indices.last + 1
     while (end > indices.first) {
         if (!matches(end - 1)) { end--; continue }
         var start = end - 1
         while (start > indices.first && matches(start - 1)) start--
+        if (current in start until end) removedCurrent = true
         removeMediaItems(start, end)
         end = start
     }
-    if (mediaItemCount == 0) pause() else if (restartSingle) {
+    if (mediaItemCount == 0) pause() else if (removedCurrent && repeatMode == Player.REPEAT_MODE_ONE) {
         // Media3在单曲循环中移除当前项会将幸存项置为ENDED；显式定位解除终止态，不改播放意图/循环模式。
         seekToDefaultPosition(currentMediaItemIndex)
     }
+    return removedCurrent
 }
 
 internal fun savedQueueArray(value: Any?): JSONArray? = (value as? String)?.let {
