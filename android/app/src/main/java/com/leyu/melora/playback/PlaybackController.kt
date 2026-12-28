@@ -212,10 +212,10 @@ object PlaybackController {
     private var detailUid: String? = null
     private var detailLocalUri: String? = null
     private var consecutiveErrors = 0
-    // 队列持久化指纹：避免同一队列反复写盘
+    // 队列持久化：避免同一队列反复写盘
     private data class QueueOwner(val bookId: String?, val queueId: String?, val next: Int?)
     private data class SavedQueueSelection(
-        val fingerprint: String, val slot: PlaybackSlotKey, val index: Int,
+        val keys: PlaybackQueueKeys, val slot: PlaybackSlotKey, val index: Int,
         val checkpointId: String, val owner: QueueOwner, val published: List<UiTrack>? = null,
     ) {
         fun matches(player: Player) = player.currentMediaItemIndex == index && player.currentMediaItem?.playbackSlotKey() == slot
@@ -2162,8 +2162,7 @@ object PlaybackController {
         if (publishedQueue != null && saved?.published === publishedQueue) return checkpointQueuePosition(player)
         val published = publishedQueue?.takeIf { player.matchesQueue(it) }
         val all = published ?: List(count) { TrackRegistry.get(player.getMediaItemAt(it)) ?: return }
-        val fingerprint = playbackQueueFingerprint(all, index)
-        if (saved?.fingerprint == fingerprint) {
+        if (saved != null && saved.keys.matches(all)) {
             lastSavedQueue = saved.copy(published = published)
             return checkpointQueuePosition(player)
         }
@@ -2202,7 +2201,7 @@ object PlaybackController {
             putString("bookId", bookId)
             putString("queueId", queueId)
         }
-        lastSavedQueue = SavedQueueSelection(fingerprint, slot, index, checkpointId, owner, published)
+        lastSavedQueue = SavedQueueSelection(PlaybackQueueKeys(all), slot, index, checkpointId, owner, published)
     }
 
     /** 服务定时只更新现有快照的位置；曲目/索引不一致时等待结构保存，绝不把B的断点写给A。 */
@@ -2303,7 +2302,7 @@ object PlaybackController {
             }
         }
         lastSavedQueue = SavedQueueSelection(
-            playbackQueueFingerprint(tracks, index), items[index].playbackSlotKey(), index, checkpointId,
+            PlaybackQueueKeys(tracks), items[index].playbackSlotKey(), index, checkpointId,
             QueueOwner(bookQueue?.album?.id, currentQueueId, next),
         )
         // 同步修复磁盘坐标，后续检查点和再次冷启动必须继续指向同一项。
@@ -2394,14 +2393,20 @@ internal fun needsNetworkPrefetch(track: UiTrack): Boolean =
         DownloadCenter.saved(track.audioUid) == null &&
         LocalMediaStore.matchTrack(track) == null
 
-internal fun playbackQueueFingerprint(tracks: List<UiTrack>, index: Int): String =
-    buildString {
-        append(index)
-        tracks.forEach { track ->
-            append('\u001f').append(track.audioUid)
-            track.downloadUri?.let { append('\u001e').append(it) }
+/** 当前位置由 SavedQueueSelection 检查。按槽位保留原字符串引用，避免拼接整条队列的下载地址。 */
+internal class PlaybackQueueKeys(tracks: List<UiTrack>) {
+    private val keys = arrayOfNulls<String>(tracks.size * 2).apply {
+        tracks.forEachIndexed { i, track ->
+            this[2 * i] = track.audioUid
+            this[2 * i + 1] = track.downloadUri
         }
     }
+
+    fun matches(tracks: List<UiTrack>): Boolean = keys.size == tracks.size * 2 && tracks.indices.all { i ->
+        val track = tracks[i]
+        keys[2 * i] == track.audioUid && keys[2 * i + 1] == track.downloadUri
+    }
+}
 
 internal data class NotificationLyricCue(val text: String?, val nextBoundaryMs: Long?)
 

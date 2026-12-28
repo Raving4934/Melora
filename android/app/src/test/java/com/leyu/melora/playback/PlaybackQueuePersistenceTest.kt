@@ -3,7 +3,6 @@ package com.leyu.melora.playback
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,12 +27,21 @@ class PlaybackQueuePersistenceTest {
     }
 
     @Test
-    fun fingerprintChangesWhenSameSizedQueueContentOrIndexChanges() {
-        val first = listOf(track("a"), track("b"))
-        val second = listOf(track("a"), track("c"))
+    fun savedQueueChecksEverySlotWithoutJoiningIdentifiersOrFileNames() {
+        val first = track("a").copy(downloadUri = "file:///first")
+        val second = first.copy(downloadUri = "file:///second")
+        val tracks = MutableList(300) { first }.apply { add(second) }
+        val keys = PlaybackQueueKeys(tracks)
+        assertTrue(keys.matches(tracks.map { it.copy(title = "updated") }))
+        assertFalse(keys.matches(tracks.dropLast(1)))
+        assertFalse(keys.matches(tracks.reversed()))
+        tracks[300] = first
+        assertFalse(keys.matches(tracks))
+        assertFalse(PlaybackQueueKeys(listOf(track("a"))).matches(listOf(track("a").copy(downloadUri = ""))))
 
-        assertNotEquals(playbackQueueFingerprint(first, 0), playbackQueueFingerprint(second, 0))
-        assertNotEquals(playbackQueueFingerprint(first, 0), playbackQueueFingerprint(first, 1))
+        val embedded = PlaybackQueueKeys(listOf(track("a"), track("b\u001fc"), track("d")))
+        assertFalse(embedded.matches(listOf(track("a"), track("b"), track("c\u001fd"))))
+        assertFalse(PlaybackQueueKeys(listOf(track("a\u001eb"))).matches(listOf(track("a").copy(downloadUri = "b"))))
     }
 
     @Test
