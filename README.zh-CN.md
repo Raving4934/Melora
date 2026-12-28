@@ -4,124 +4,93 @@
 
 # 乐屿 · Melora
 
-自托管音乐流媒体服务与独立 Android 本地音乐播放器
+用 Android 播放本地音乐、收听有声书，或把音乐库放到 NAS 上，用浏览器播放。
 
 [![Android](https://img.shields.io/badge/Android-v0.3.3-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3)
 [![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.7-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.7)
-[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Raving4934/Melora/releases)
-[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Web%20%7C%20Docker%20%7C%20fnOS-blue?style=flat-square)](packaging/fpk)
-[![Architecture](https://img.shields.io/badge/Design-Neutral%20Architecture-059669?style=flat-square)](DISCLAIMER.md)
-[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](apps/web)
-[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](apps/server)
 [![License](https://img.shields.io/badge/License-Non--Commercial-blue?style=flat-square)](LICENSE)
 
-<p align="center">
-  <a href="README.md">English Documentation</a>
-  ·
-  <a href="LICENSE">开源许可证</a>
-  ·
-  <a href="DISCLAIMER.md">免责声明与技术中立</a>
-</p>
+[English](README.md) · [Android](#android) · [Hi-Fi](#hi-fi-与音频输出) · [飞牛](#飞牛-fnos) · [Docker](#docker-compose) · [WebDAV](#用-webdav-与安卓同步记录) · [源码构建](#从源码构建) · [更新记录](CHANGELOG.md)
 
 </div>
 
----
+## 选择版本
 
-## 📖 项目简介
+| 使用场景 | 下载与安装 | 运行环境 |
+| --- | --- | --- |
+| 在手机或平板上播放本地音乐 | [Android 0.3.3](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3) | Android 8.0 及以上，ARM64 |
+| 在飞牛应用中心安装 | [Web / NAS 0.1.7 · FPK](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) | fnOS，x86-64 或 ARM64 |
+| 自行部署网页播放器 | [Web / NAS 0.1.7 · Docker](#docker-compose) | Linux 主机，Docker Compose |
 
-**乐屿（Melora）** 是一套面向个人与家庭的音乐播放与媒体管理系统。项目包含两个独立的组成部分：
+两端独立安装、分别发布。**Android 离线播放无需服务器或音源脚本。** 同时使用两端时，可通过 WebDAV 同步收藏、歌单、最近播放和听书进度。音频文件保留在各自设备上。
 
-- **Android 客户端**：原生应用，可直接作为本地音乐播放器使用，支持完全离线播放；
-- **Web / NAS 服务端**：基于 Go 与 React，便于在私有 NAS（如飞牛 fnOS）或服务器上搭建自托管音乐流媒体服务。
+## 界面预览
 
-### 基本设计原则
-
-1. **不包含版权媒体与内置解析**：本仓库公开的源代码及发布包不含任何受版权保护的音频文件，也不内置针对任何商业音乐平台的抓取或破解逻辑；
-2. **两端彼此独立**：Android 客户端完全独立运行，无需搭建服务端；
-3. **支持标准扩展**：提供受限的 JavaScript 沙箱环境，支持用户按需导入兼容 LX 规范的第三方音源扩展脚本。
-
----
-
-## 📱 界面预览
+Android 主要页面与播放器。截图仅供参考，功能以对应版本为准。
 
 <p align="center">
-  <img src="assets/screenshots/preview-screens.jpg" alt="主要界面与功能概览" width="100%" />
+  <img src="assets/screenshots/preview-screens.jpg" alt="搜索、排行、发现、歌单、听书、本地歌曲、我的列表与设置" width="100%" />
 </p>
 
 <p align="center">
   <img src="assets/screenshots/preview-player.jpg" alt="播放界面与逐字时序歌词" width="100%" />
 </p>
 
----
+## Android
 
-## 🌟 主要功能
+1. 下载并安装 `melora-android-v0.3.3-arm64-v8a.apk`。使用相同签名的旧版可直接升级。
+2. 打开 **设置 → 本地歌曲**，点 **开始扫描** 并按提示授权。也可以只授权指定的音乐文件夹。扫描完成后到 **本地歌曲** 播放。
+3. 如需在线播放或下载歌曲，在 **设置 → 自定义源** 导入并启用可信的 LX 兼容 `.js` 脚本。
 
-### 📱 Android 客户端
-- **本地播放**：MP3、FLAC、AAC、Vorbis、Opus 等沿用 Media3 和系统解码器。可定位的本地文件另支持 APE、ALAC、WMA、DSF 和 DFF，DSD 转为 PCM 播放。扩展解码仅用于本地音频，不接管网络流。
-- **本地音乐管理**：支持扫描手机本地音频文件、过滤短音频与提示音，读取歌曲标签和内嵌封面。
-- **内嵌歌词**：支持在 MP3、FLAC、常规 M4A/MP4、单流 Ogg Vorbis/Opus、APE（APEv2）、标准 RIFF/WAV、WMA（ASF）和 DSF 中读写 LRC 和 TTML。播放页确认写入后，当前曲目会等到切歌或清空队列再写入。分片 MP4、串接或多流 Ogg、RF64 和 DFF 暂不支持写入。
-- **CUE 分轨**：把 `.cue` 和它的 `FILE` 行指向的音频放在同一目录，授权该目录后重新扫描。每个 `TRACK … AUDIO` 的 `INDEX 01` 是起点，最后一轨播到该文件结束。各轨可独立入队和收藏，整轨歌词按时间切分。分轨共用原音频，无法单独删除源文件或写入歌词。请保留原始音频和 CUE 文件。
-- **播放与界面**：基于 Jetpack Compose 开发，支持封面/黑胶播放页、双语滚动歌词、桌面浮窗歌词，以及系统通知栏和锁屏媒体控制；
-- **原生时序歌词**：全屏与 mini 共用渲染器，支持增强 LRC、Apple/AMLL 风格 TTML 的逐词填充、翻译/音译、对唱元数据及背景人声，按页面设置统一对齐。全屏采用中性黑白灰字内填充，手动浏览后约 3 秒恢复弹性跟随。普通 LRC 默认按行高亮，可在播放设置中开启模拟逐字。
-- **本地歌词来源**：自动模式为 `歌曲.flac` 依次查找同目录的同名 TTML、YRC、QRC、KRC、LRC，再尝试内嵌歌词和在线匹配。YRC、QRC、KRC 支持明文时序，遇到加密文件会跳过。系统媒体库可能无权读取文本文件，建议在本地音乐设置中授权歌曲所在文件夹，增删外挂歌词后重新扫描。手选「内嵌」或「匹配逐字」优先于自动模式。
-- **音源与搜索**：支持导入自定义扩展脚本（兼容 LX 规范），在本地 QuickJS 沙箱中执行；支持多源并发搜索与流式结果展示。
+### 曲库与播放
 
-### 🖥️ Web / NAS 服务端
-- **轻量后端**：基于 Go 开发，资源占用低，内置服务端请求安全检查（防 SSRF）；
-- **现代化前端**：基于 React 19 + TypeScript 开发，适配桌面端大屏与移动端浏览器；
-- **多种部署方式**：提供飞牛私有云 (fnOS) 的 `.fpk` 安装包，以及标准的 Docker / Docker Compose 部署方案；
-- **独立扩展沙箱**：在独立工作进程中运行用户导入的音源扩展脚本，供家庭内网或远程串流使用。
+- **本地曲库**　扫描时可过滤短音频，识别封面和 CUE 分轨。从歌曲菜单进入 **编辑歌曲信息**，可修改标签、封面和歌词。自动信息补全默认关闭。开启后，补全结果默认只保存到曲库，写回文件需另行授权。
+- **搜索与收藏**　可同时搜索多个平台，结果陆续显示。支持收藏单曲、专辑、歌手和有声书，也可以导入在线歌单。
+- **分享歌曲**　在歌曲菜单中调用系统分享。本地歌曲分享音频文件，受支持的在线歌曲分享原平台链接。
+- **播放与听书**　支持沉浸播放、桌面歌词、锁屏控制和听书断点续播。竖屏可切换到底部导航，横屏和宽屏保留侧栏。
+- **封面样式**　长按播放页封面，可选择方形、圆形、黑胶，或随音乐律动的「流体光晕」「液态星球」。
+- **逐字歌词**　全屏与迷你歌词支持增强 LRC 和 Apple / AMLL 风格 TTML，可显示翻译、音译、对唱和背景人声。普通 LRC 默认按行高亮，可在播放设置中开启模拟逐字。
+- **长亮护屏**　开启保持屏幕唤醒后，仅全屏播放页保持常亮。默认静置 3 分钟后渐暗并隐藏状态栏，轻触恢复。墨水屏模式下不启用护屏。
 
----
+<details>
+<summary>支持的音频格式、CUE 分轨与歌词读写</summary>
 
-## 📊 双端形态对比
+支持 MP3、AAC、FLAC、Vorbis、Opus 等格式。可定位的本地文件还支持 APE、ALAC、WMA、DSF 和 DFF。DSD 默认转为 PCM 播放。
 
-| 对比项 | 📱 Android 客户端 | 🖥️ Web / NAS 服务端 |
-| :--- | :--- | :--- |
-| **支持环境** | Android 8.0+（仅 `arm64-v8a`） | Linux / 飞牛 fnOS / Docker 等私有云环境 |
-| **技术栈** | Kotlin + Jetpack Compose + Media3 | Go + SQLite + React 19 + TypeScript |
-| **运行依赖** | **完全独立**（本地安装即用，无需服务器） | **私有部署**（部署后通过浏览器访问） |
-| **音频引擎** | Android Media3 原生媒体框架 | 浏览器 Web Audio / HTML5 Audio |
-| **标签与元数据** | 读取与解析本地音频内嵌标签及封面 | 导出音频时写入 ID3v2 / Vorbis 元数据 |
-| **扩展运行环境** | 本地集成 QuickJS 沙箱 | 服务端独立 Worker 子进程沙箱 |
+- **CUE 分轨**　把 `.cue` 和它的 `FILE` 行指向的音频放在同一目录，授权该目录后重新扫描。每个 `TRACK … AUDIO` 的 `INDEX 01` 是起点，最后一轨播到该文件结束。各轨可独立入队和收藏，整轨歌词按时间切分。分轨共用原音频，无法单独删除源文件或写入歌词。请保留原始音频和 CUE 文件。
+- **本地歌词来源**　自动模式依次查找同目录的同名 TTML、YRC、QRC、KRC、LRC，再尝试内嵌歌词和在线匹配。YRC、QRC、KRC 支持明文时序，遇到加密文件会跳过。系统媒体库可能无权读取文本文件，建议在 **设置 → 本地歌曲** 授权歌曲所在文件夹，增删外挂歌词后重新扫描。手选「内嵌」或「匹配逐字」优先于自动模式。
+- **内嵌歌词**　支持在 MP3、FLAC、常规 M4A/MP4、单流 Ogg Vorbis/Opus、APE（APEv2）、标准 RIFF/WAV、WMA（ASF）和 DSF 中读写 LRC 和 TTML。播放页确认写入后，当前曲目会等到切歌或清空队列再写入。分片 MP4、串接或多流 Ogg、RF64 和 DFF 暂不支持写入。
 
----
+</details>
 
-## 📌 音源配置与使用说明
+### 续播、定位与缓存
 
-1. **无音源时的功能**：
-   - 未导入任何音源时，仍可正常使用本地播放、查看歌单元数据与排行榜等基础功能；
-   - 在线试听与下载需要进入 **设置 → 自定义源** 手动导入并启用第三方脚本。
-2. **中立性与版权边界**：
-   - 本项目不提供、不维护、不打包任何特定商业平台的音源解析脚本；
-   - 运行时展示的远程封面、歌词或用户下载的文件均由用户配置的脚本或外部服务返回，不代表发行包内置了曲库。
-3. **音质显示说明**：
-   - 音质标识（如 HR、SQ、HQ、128K）基于脚本返回与实际音频流情况展示；标称 HR 不代表所有音轨均为真正的 24-bit 高解析音频。
-4. **演示模式说明**：
-   - 演示模式需显式配置环境变量 `MELORA_DEMO_MODE=1` 开启，未配置音源不会自动切换为演示模式。
-5. **发布通道与升级说明**：
-   - Android 与 Web/NAS 使用独立版本标签；当前 Android 基准为 `android-v0.3.3`，Web/NAS 基准为 `v0.1.7`；
-   - Android 正式签名保持不变，`versionCode` 已升至 `33`。可直接覆盖安装新版 APK，无需卸载或清空数据。
+- **播放恢复**　网络中断或播放地址失效时，播放器尝试从原进度恢复播放。开启自动换源后，还可尝试其他音源。
+- **长音频定位**　在 Android 8.1 及以上播放 30 分钟或更长的本地 MP3 时，乐屿会在确认文件未变更后复用定位索引。首次远距离拖动仍可能需要扫描。
+- **磁盘缓存**　音频、封面、歌词和页面数据共用总额度。其他类型未用完的空间可供音频使用。
 
----
+### Hi-Fi 与音频输出
 
-## 🚀 快速上手
+在全屏播放器中打开 **信息 → 播放音质**，可查看音频信号链，包括音源格式、音频处理、提交给系统或 USB 的格式和播放设备。
 
-### 📱 Android 客户端
+HR、SQ 等徽标表示音源档位。想知道耳机收到的格式，还要看输出方式。比如蓝牙传输可能再次编码，Android 提供编码信息时可在信号链中查看。
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/Raving4934/Melora/releases) 下载 `melora-android-v0.3.3-arm64-v8a.apk` 并安装。
-2. **播放本地音乐**：打开应用进入“本地歌曲”，授予存储权限或点击“扫描媒体库”，即可直接离线播放。
-3. **导入音源扩展**：如需在线功能，可在 **设置 → 自定义源** 中导入兼容 LX 规范的 `.js` 脚本。
+| 想做什么 | 操作与限制 |
+| --- | --- |
+| 调整音色 | 打开 **声学调音**，选择音色预设、调节十段手动均衡器或开启现场大厅。 |
+| 通过系统连接 USB DAC | Android 14 及以上可在支持的设备上请求首选 USB 格式。系统接受首选格式后仍可能混音，可在信号链中确认是否进入「USB 位完美模式」。 |
+| 启用 USB 独占直出 | 在信号链中授权兼容的 DAC。独占输出绕过系统混音，音效、变速或软件音量仍可能改变采样数据。 |
+| 播放原生 DSD 或 DoP | 需要独占 USB、兼容的双声道曲目和 DAC。每次连接仅确认 DAC 明确支持的 DSD 规格。变速、开启音效或软件衰减时会回退到 PCM。 |
 
----
+## Web / NAS
 
-### 🖥️ Web / NAS 服务端部署
+浏览器通过 HTML5 Audio 播放，曲库由服务器管理。飞牛与 Docker 任选一种部署。网页演示模式需显式设置 `MELORA_DEMO_MODE=1`，未配置音源时不会自动开启。
 
-#### 方案 A：飞牛私有云 (fnOS) 一键安装（推荐）
+### 飞牛 fnOS
 
-1. 前往 [GitHub Releases](https://github.com/Raving4934/Melora/releases) 下载对应架构的安装包：
-   - x86-64 设备：`melora-0.1.7-linux-amd64.fpk`
-   - ARM64 设备：`melora-0.1.7-linux-arm64.fpk`
+1. 从 [Web / NAS 0.1.7](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) 下载与处理器匹配的安装包。
+   - x86-64 选 `melora-0.1.7-linux-amd64.fpk`
+   - ARM64 选 `melora-0.1.7-linux-arm64.fpk`
 2. 打开飞牛桌面端，进入 **应用中心** → **手动安装**，上传 `.fpk` 文件完成安装。
 3. 在飞牛的**应用设置 → 可访问文件**中为乐屿添加音乐目录。读取权限支持浏览、播放和下载副本，从 NAS 删除歌曲需要写入权限。若乐屿尚未显示新授权的目录，在飞牛应用中心重启乐屿即可。
 4. 打开乐屿的**设置 → 本地音乐**，开启本地音乐并从已授权目录中选择音乐文件夹。可分别排除时长小于 60 秒或体积小于 1 MiB 的音频。关闭本地音乐会隐藏侧栏的**本地歌曲**入口，歌曲文件会保留。升级时仍有权限访问的旧目录会自动迁移。
@@ -131,7 +100,8 @@
 
 在飞牛文件管理器中用乐屿打开歌曲时，文件必须在当前授权曲库内并符合扫描条件。若系统限制自动播放，点一次播放即可。歌曲菜单中的文件详情由飞牛显示。
 
-##### 飞牛手机 App 内的已知问题
+<details>
+<summary>飞牛手机 App 内的已知问题</summary>
 
 在飞牛手机 App 内打开乐屿 FPK 版时，部分设备可能出现以下问题。目前尚无可靠的解决方案。
 
@@ -139,23 +109,20 @@
 2. **后台停播**　在类原生 Android 及部分其他系统上，将飞牛 App 切到后台后，播放可能在几十秒后停止。回到前台时，播放可能自动恢复。
 3. **深色播放页边缘缺失**　在深色模式下打开播放页时，页面边缘可能缺少少量像素，露出细窄的空白边。
 
-#### 方案 B：Docker Compose 部署
+</details>
 
-适用于群晖、威联通、TrueNAS、Unraid 或通用 Linux 服务器：
+### Docker Compose
+
+从 [Web / NAS 0.1.7](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) 下载 `docker-compose.yml` 和 `melora.env.example` 到同一目录，将后者复制为 `.env`。若已检出源码，在仓库根目录执行 `cp deploy/.env.example .env` 即可。升级时保留原有 `.env`，检查 `MELORA_IMAGE_TAG` 是否为 `0.1.7`。
+
+在 `.env` 中设置 `MELORA_ADMIN_PASSWORD`（至少 8 位，建议使用 16 位以上随机密码），然后在 Compose 文件所在目录启动服务。
 
 ```bash
-# 1. 复制环境变量示例文件
-cp deploy/.env.example .env
-
-# 2. 编辑 .env 设置管理员密码（建议 8 位以上）
-# MELORA_ADMIN_PASSWORD=your_secure_password
-
-# 3. 拉取镜像并启动服务
 docker compose pull
 docker compose up -d
 ```
 
-服务默认监听 `127.0.0.1:3780`。生产环境建议通过 Nginx、Caddy 等反向代理配置 HTTPS。
+默认配置使用 Linux 主机网络，服务仅监听 `127.0.0.1:3780`。要从其他设备访问，请在同一主机配置 HTTPS 反向代理。可参考 [Nginx 示例](deploy/nginx.conf)，替换域名和证书路径后，用浏览器访问配置好的 HTTPS 域名。
 
 默认使用浏览器下载。使用支持服务器下载的镜像时，先在宿主机创建供容器用户（UID `10001`）写入的专用目录，再取消 `docker-compose.yml` 中 `/srv/melora-downloads:/downloads` 挂载和 `MELORA_DOWNLOAD_ROOT: /downloads` 的注释。重新执行 `docker compose up -d` 后，在乐屿设置中选择**服务器下载**，并选定保存目录。
 
@@ -171,7 +138,7 @@ docker compose up -d
 
 ### 导入和更新在线歌单
 
-在 **我的列表 → 导入在线歌单** 粘贴酷我、酷狗、网易云音乐、QQ 音乐或咪咕音乐的公开歌单链接或分享文字，也可以直接从在线歌单详情导入。先预览，再保存到自己的歌单。已导入过同一来源时，可更新已有歌单或另存为副本。每张歌单最多 10,000 首，导入仅保存歌曲信息。
+在 **我的列表 → 导入在线歌单** 粘贴公开歌单链接或分享文字，也可以直接从在线歌单详情导入。先预览，再保存到自己的歌单。已导入过同一来源时，可更新已有歌单或另存为副本。每张歌单最多 10,000 首，导入仅保存歌曲信息。
 
 在歌单详情点 **从原歌单更新** 可先核对增减。更新保留手动添加的歌曲，不会重新加入手动移除的歌曲。平台仅返回部分内容时，乐屿会提示，并保留已有歌曲和顺序。**设置 → 同步与备份 → 自动更新在线歌单** 默认关闭。开启后，服务器约每 24 小时检查一次，浏览器无需保持打开。
 
@@ -185,81 +152,56 @@ docker compose up -d
 
 如果旧网页只在本地删过歌曲收藏或歌单，云端仍保留的条目可能在首次合并时重新出现。
 
----
+## 从源码构建
 
-## 🛡️ 安全机制与沙箱边界
+### Android 开发环境
 
-为了降低第三方脚本的安全风险，乐屿在客户端与服务端均提供了限制运行环境：
-
-- **系统权限隔离**：脚本无法直接访问宿主操作系统的文件系统、环境变量、命令行终端或原生 Socket；
-- **网络访问受限**：脚本仅能通过宿主提供的 HTTP 桥发起请求。Web/NAS 服务端对目标地址和重定向进行安全检查，拦截针对本地局域网（SSRF）的非法请求；
-- **执行边界提示**：Web/NAS 的脚本在受限子进程中执行；Android 端的网络桥对请求耗时与响应大小做了上限限制。请务必仅导入来源可信的脚本。
-
----
-
-## 📁 仓库目录结构
-
-```
-.
-├── android/                 # Android 客户端源码 (Kotlin + Jetpack Compose)
-│   ├── app/                 # 应用主工程 (界面、播放逻辑、Media3 适配)
-│   └── quickjs-android/     # QuickJS 原生 C++ 绑定模块
-├── apps/
-│   ├── server/              # 服务端源码 (Go)
-│   └── web/                 # Web 前端源码 (React 19 + TypeScript + Vite)
-├── packaging/
-│   └── fpk/                 # 飞牛私有云 (fnOS) 打包配置与资源
-├── deploy/                  # Docker 与 Docker Compose 部署配置文件
-└── docs/                    # 详细架构与规范技术文档
-```
-
----
-
-## 🛠️ 从源码构建
-
-### Web 与服务端构建
-
-构建工具链：Node.js 26.15.1、Go 1.27.5。Go 模块保留最低 1.26 要求，`go.mod` 已声明推荐工具链。
+在 Linux x86-64 上准备 JDK 17、Android SDK 命令行工具、Rust 1.88 或更高版本、Bash、curl、GNU Make、XZ、GNU coreutils 和 flock。用 `ANDROID_HOME` 或 `android/local.properties` 中的 `sdk.dir` 指向 SDK。从仓库根目录构建 ARM64 调试包。
 
 ```bash
-# 编译前端
-npm ci
-npm run build
-
-# 编译 Go 服务端 (位于 apps/server)
-cd apps/server
-go build -o melora-server ./cmd/melora
+sdkmanager 'platforms;android-37.2' 'ndk;30.0.16248370' 'cmake;4.4.5'
+rustup target add aarch64-linux-android
+cd android
+./gradlew :app:assembleDebug
 ```
 
-### Android 客户端构建
+构建 x86-64 模拟器包时，先运行 `rustup target add x86_64-linux-android`，再到 `android/` 目录执行 `./gradlew :app:assembleDebug -Pmelora.debugAbi=x86_64`。首次构建会下载并校验 FFmpeg 源码，离线预置与重编步骤见[音频库说明](android/tools/audio/README.md)。
 
-- 在 Linux x86-64 上使用 JDK 17 和 `android/app/build.gradle.kts` 指定的 Android SDK、NDK。播放 DSP 使用 Rust 1.88 及以上版本，执行 `rustup target add aarch64-linux-android`，x86_64 调试包另需 `x86_64-linux-android`。构建扩展解码库需要 Bash、curl、GNU Make、XZ、GNU coreutils 和 flock。首次构建会下载并校验 FFmpeg 源码，离线预置和重编步骤见[音频库说明](android/tools/audio/README.md)。
-- 编译 Debug 版本：
-  ```bash
-  cd android
-  ./gradlew :app:assembleDebug
-  ```
-  > **说明**：Debug 与 Release 版本使用不同的包名以方便并存测试。正式打包签名通过环境变量（`MELORA_KEYSTORE_PATH`、`MELORA_KEYSTORE_PASSWORD`、`MELORA_KEY_ALIAS`、`MELORA_KEY_PASSWORD`）注入，请勿在仓库中硬编码或提交密钥文件。
+调试包和正式包可并存。正式签名通过环境变量 `MELORA_KEYSTORE_PATH`、`MELORA_KEYSTORE_PASSWORD`、`MELORA_KEY_ALIAS` 和 `MELORA_KEY_PASSWORD` 注入。请勿提交密钥或密码。
 
----
+### Web 与服务端
 
-## 💖 致谢与开源参考
+仓库使用 Node.js 26.15.1 和 Go 1.27.5（模块最低要求 Go 1.26）。在仓库根目录执行以下命令。
 
-- [lyswhut/lx-music-desktop](https://github.com/lyswhut/lx-music-desktop)：本项目的部分目录数据结构与音源扩展协议兼容自落雪音乐（基于 Apache-2.0 许可证开源），感谢原作者及社区的探索与贡献。
-- <a href="https://linux.do" target="_blank"><img src="https://cdn3.ldstatic.com/original/4X/d/1/4/d146c68151340881c884d95e0da4acdf369258c6.png" alt="LINUX.DO" height="24" /></a>：一个友好的技术社区。
+```bash
+npm ci
+npm run build
+```
 
----
+构建产物为网页静态文件 `apps/web/dist/` 和两个 Linux 服务端程序 `dist/melora-linux-amd64`、`dist/melora-linux-arm64`。
 
-## ⚖️ 技术中立与免责声明
+### 源码导航
 
-1. **学习与个人用途**：本项目为技术探索与个人媒体管理开源项目，定位为通用的音频播放工具与私有流媒体服务；
-2. **不含版权内容**：公开代码仓库与预编译发布包均不包含、不托管、不分发任何受版权保护的音乐音频、歌词及商业素材；
-3. **非商业许可约束**：本仓库遵循专用非商业开源许可证（[LICENSE](LICENSE)）。严禁将本项目用于任何商业牟利、付费打包或捆绑商业破解源；
-4. **权利保护与处理**：若任何版权方认为本项目内容存在侵权情形，请查阅完整声明并联系我们，我们将在核实后及时响应处理；
-5. 完整法律条款与权责边界请参阅根目录下的 **[DISCLAIMER.md](DISCLAIMER.md)**。
+| 模块 | 说明 |
+| --- | --- |
+| [Android](android/app/src/main) | Kotlin、Jetpack Compose 与 Media3 负责界面和播放调度。SQLite 保存用户资料库，支持增量写入。 |
+| [解码与输出](android/app/src/main/cpp) | 本地、缓存与在线播放共用原生 FLAC 解码。此目录包含 FFmpeg 的 JNI 接口和 USB 音频输出实现。 |
+| [Rust DSP](android/app/src/main/rust) | 处理 PCM 格式转换、重采样、变速变调和音效。 |
+| [Web](apps/web) · [服务端](apps/server) | React 19、TypeScript、Vite 与 Go、SQLite。 |
+| [飞牛打包](packaging/fpk) · [Dockerfile](Dockerfile) · [Compose](docker-compose.yml) · [部署示例](deploy) | 安装包、镜像、环境变量和反向代理配置。 |
 
----
+## 音源与使用范围
 
+乐屿不提供曲库或商业平台的解析脚本。搜索结果、封面和歌词等在线内容来自外部服务。请只使用有权访问的内容，并仅导入可信的脚本。
+
+Android 通过 [QuickJS](android/quickjs-android) 运行脚本，限制网络请求耗时与响应大小。Web / NAS 在独立工作进程中运行脚本，检查请求目标及重定向。脚本通过宿主提供的 HTTP 接口访问网络，无法直接访问宿主文件、环境变量、终端或原生套接字。
+
+乐屿采用[源码可用的非商业许可证](LICENSE)，仅供个人非商业使用与学习。禁止商业销售、付费打包或捆绑未经授权的音源。有关使用边界、权利人反馈和第三方组件，请参阅[免责声明](DISCLAIMER.md)与[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 致谢
+
+- 感谢 [LX Music](https://github.com/lyswhut/lx-music-desktop)（Apache-2.0）作者和社区。乐屿的部分目录数据结构与音源扩展协议参考了该项目。
+- 感谢 [LINUX.DO](https://linux.do) 技术社区。
 <div align="center">
-  <sub>Made with passion for music lovers.</sub>
+  <sub>💖Made with passion for music lovers.</sub>
 </div>
