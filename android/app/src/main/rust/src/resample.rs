@@ -181,7 +181,6 @@ fn kernel(weights: &mut [f64], radius: usize, step: usize, phases: usize, phase:
         } else {
             i as f64 - radius + 1.0 - shift
         };
-        let angle = PI * d / radius;
         let sinc = if d == 0.0 {
             cutoff
         } else {
@@ -190,7 +189,9 @@ fn kernel(weights: &mut [f64], radius: usize, step: usize, phases: usize, phase:
         *w = if d == radius {
             0.0
         } else {
-            sinc * (0.42 + 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos())
+            // 用二倍角公式保留 Blackman 窗，只求一次余弦。
+            let cosine = (PI * d / radius).cos();
+            sinc * (0.34 + cosine * (0.5 + 0.16 * cosine))
         };
     }
     let sum: f64 = weights.iter().sum();
