@@ -573,7 +573,7 @@ internal class PcmOutputSink(
                 requested.sampleRate == target.sampleRate &&
                 requested.pcmEncoding == target.pcmEncoding &&
                 requested.channelCount == target.channelCount &&
-                requested.channelMask == target.channelMask
+                Util.getAudioTrackChannelConfig(requested) == Util.getAudioTrackChannelConfig(target)
 
         // 跳转丢弃旧 PCM 和倍速时间锚点。下一帧仍由 prepare 校验格式和路由。
         fun flush() {

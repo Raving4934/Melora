@@ -199,6 +199,26 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun equivalentChannelMasksReuseOutputButDifferentPositionsReopenIt() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val mono = playback.config.format
+            val mask = Util.getAudioTrackChannelConfig(mono.channelCount)
+            val samples = ByteArray(960) { it.toByte() }
+            // 同一个单声道，MP3 解码器可能省略掩码，AAC 则显式返回它。
+            for ((index, layout) in listOf(Format.NO_VALUE, mask, Format.NO_VALUE).withIndex()) {
+                val format = mono.buildUpon().setChannelMask(layout).build()
+                playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                playback.write(data(samples.size).apply { put(samples).flip() }, index * 10_000L)
+            }
+            assertEquals(0, playback.releases)
+            assertArrayEquals(samples + samples + samples, playback.bytes.toByteArray())
+            val center = mono.buildUpon().setChannelMask(android.media.AudioFormat.CHANNEL_OUT_FRONT_CENTER).build()
+            playback.sink.configure(AudioSink.AudioSinkConfig.Builder(center).build())
+            playback.write(data(samples.size), 30_000L)
+            assertEquals(1, playback.releases)
+        }
+    }
+
     @Test fun reopeningDuringAShortSpeedDrainStillWritesTheResamplerTail() {
         RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
             playback.outputRate = 48_000
@@ -761,7 +781,7 @@ class PcmPipelineTest {
             override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig) =
                 AudioOutputProvider.OutputConfig.Builder()
                     .setEncoding(spec.format.pcmEncoding).setSampleRate(outputRate ?: spec.format.sampleRate)
-                    .setChannelMask(Util.getAudioTrackChannelConfig(spec.format.channelCount))
+                    .setChannelMask(Util.getAudioTrackChannelConfig(spec.format))
                     .setBufferSize(8_192).setAudioSessionId(spec.audioSessionId)
                     .setAudioAttributes(spec.audioAttributes).build()
 
