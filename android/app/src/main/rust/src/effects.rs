@@ -107,17 +107,8 @@ impl Effects {
             } else if modified_start < modified_end {
                 let start = cursor + modified_start * frame_bytes;
                 let end = cursor + modified_end * frame_bytes;
-                if written == 0 {
-                    output[..start].copy_from_slice(&input[..start]);
-                } else {
-                    // 同块多次转场之间的原声帧也属于连续量化区间。
-                    for (src, dst) in input[written..start]
-                        .chunks_exact(sample_bytes)
-                        .zip(output[written..start].chunks_exact_mut(sample_bytes))
-                    {
-                        encode::<WIDTH>(decode::<WIDTH>(src), dst);
-                    }
-                }
+                // 相邻转场之间完全直通的帧也保留原字节。
+                output[written..start].copy_from_slice(&input[written..start]);
                 write_samples::<WIDTH>(
                     &self.samples[modified_start * self.channels..modified_end * self.channels],
                     &mut output[start..end],
@@ -508,6 +499,39 @@ fn integer_effects_round_negative_half_steps_towards_positive_infinity() {
     check::<2>();
     check::<3>();
     check::<4>();
+}
+
+#[test]
+fn adjacent_fades_keep_the_same_unmodified_pcm32_frames_across_blocks() {
+    let rate = 48_000;
+    let first_block = 1_024;
+    let after_off = 2_400 - first_block;
+    let sample = 0x6000_0021_i32.to_le_bytes();
+    let input = sample.repeat(after_off + 2_400 + 64);
+    let render = |chunk_frames: usize| {
+        let mut effects = Effects::new(rate, 1, 0.00017, 0.4);
+        effects.configure(false, &[0.8], true);
+        effects.configure(false, &[1.0], false);
+        let mut first = vec![0; first_block * 4];
+        assert_eq!(effects.process(&input[..first.len()], &mut first, 4), 1);
+        effects.configure(false, &[0.9], false);
+        let mut output = vec![0; input.len()];
+        let mut phase = 2;
+        for (source, sink) in input
+            .chunks(chunk_frames * 4)
+            .zip(output.chunks_mut(chunk_frames * 4))
+        {
+            phase = effects.process(source, sink, 4);
+        }
+        assert_eq!(phase, 0);
+        output
+    };
+    let whole = render(input.len() / 4);
+    assert_eq!(
+        &whole[(after_off - 1) * 4..(after_off + 1) * 4],
+        &sample.repeat(2)
+    );
+    assert_eq!(whole, render(after_off));
 }
 
 #[test]

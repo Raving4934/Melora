@@ -65,7 +65,14 @@ impl Resampler {
     pub fn queue(&mut self, input: Option<&[u8]>, integer_width: i32) -> i64 {
         if let Some(bytes) = input {
             match integer_width {
-                0 => self.push(bytes, f32::from_le_bytes),
+                0 => self.push(bytes, |sample| {
+                    let value = f32::from_le_bytes(sample);
+                    if value.is_finite() {
+                        value
+                    } else {
+                        0.0
+                    }
+                }),
                 2 => self.push(bytes, |s| normalize((i16::from_le_bytes(s) as i32) << 16)),
                 -2 => self.push(bytes, |s| normalize((i16::from_be_bytes(s) as i32) << 16)),
                 3 => self.push(bytes, |[lo, mid, hi]| {
@@ -240,6 +247,29 @@ fn incomplete_frames_and_sparse_decimation_do_not_advance_early() {
         );
         assert_eq!(rate.read(&mut [0; 4]), expected);
         assert_eq!(rate.queue(None, 0), 0);
+    }
+}
+
+#[test]
+fn a_nonfinite_float_does_not_corrupt_adjacent_frames_or_the_other_channel() {
+    for (step, phases, symmetric) in [(147, 160, false), (2, 1, true)] {
+        let mut samples = [0.125f32.to_le_bytes(), (-0.25f32).to_le_bytes()]
+            .concat()
+            .repeat(512);
+        let mut rate = Resampler::new(step, phases, 2, symmetric);
+        let position = 200 * 8;
+        samples[position..position + 4].fill(0);
+        let bytes = rate.queue(Some(&samples), 0) as usize;
+        let mut expected = vec![0; bytes];
+        assert_eq!(rate.read(&mut expected), bytes);
+        let mut output = vec![0; bytes];
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            rate.flush();
+            samples[position..position + 4].copy_from_slice(&invalid.to_le_bytes());
+            assert_eq!(rate.queue(Some(&samples), 0), bytes as i64);
+            assert_eq!(rate.read(&mut output), bytes);
+            assert_eq!(output, expected);
+        }
     }
 }
 
