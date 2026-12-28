@@ -214,12 +214,12 @@ class LocalDecoderInstrumentedTest {
         val pcmFormat = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
             .setPcmEncoding(C.ENCODING_PCM_32BIT).setSampleRate(88_200).setChannelCount(2).build()
 
-        fun render(trackEnd: Boolean): ByteArray {
+        fun render(trackEnd: Boolean, reference: ByteArray? = null): ByteArray {
             val pcm = PcmPipeline(
-                pcmFormat, null, C.ENCODING_PCM_32BIT, true, false,
+                pcmFormat, null, C.ENCODING_PCM_32BIT, true, reference != null,
                 PlaybackParameters.DEFAULT, PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()),
             )
-            val stream = ByteBuffer.allocateDirect(8_194)
+            val stream = ByteBuffer.allocateDirect(65_538)
             repeat(stream.capacity()) { i -> stream.put(if (i / 8 % 2 == 0) 0x69.toByte() else 0x96.toByte()) }
             stream.flip()
             val bytes = ByteArrayOutputStream()
@@ -231,18 +231,35 @@ class LocalDecoderInstrumentedTest {
             }
             return DsdToPcmPipeline(352_800, 2, 88_200, pcm).use { pipeline ->
                 var calls = 0
+                if (reference != null) {
+                    // 故意在非整窗位置切速。转换器仍有右窗，不能在旧速度段补零排空它。
+                    stream.limit(32_770)
+                    while (!pipeline.write(stream, ::collect)) check(++calls < 2_000)
+                    val cut = bytes.size()
+                    assertTrue(cut in 1 until 32_770)
+                    while (!pipeline.changeSpeed(PlaybackParameters(1.5f), ::collect)) check(++calls < 2_000)
+                    assertArrayEquals(reference.copyOf(cut), bytes.toByteArray())
+                    assertEquals(cut / 8 * 1_000_000L / 88_200, pipeline.sourceDurationUs)
+                    stream.limit(stream.capacity())
+                }
                 while (!pipeline.write(stream, ::collect)) check(++calls < 2_000)
                 val beforeDrain = bytes.size()
                 while (!pipeline.drain(trackEnd, ::collect)) check(++calls < 2_000)
                 val complete = bytes.toByteArray()
                 assertTrue("expected resampler tail", complete.size > beforeDrain)
+                if (reference != null) {
+                    assertTrue(complete.size < reference.size)
+                    assertEquals(reference.size / 8 * 1_000_000L / 88_200, pipeline.sourceDurationUs)
+                }
                 assertTrue(pipeline.drain(trackEnd, ::collect))
                 assertArrayEquals(complete, bytes.toByteArray())
                 complete
             }
         }
 
-        assertArrayEquals(render(true), render(false))
+        val reference = render(true)
+        assertArrayEquals(reference, render(false))
+        render(true, reference)
     }
 
     @Test fun nativeDsdToPcmConverterAndExoPlayerDsfFallbackWork() {

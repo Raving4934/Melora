@@ -154,6 +154,78 @@ class PcmPipelineTest {
         }
     }
 
+    @Test fun sinkKeepsTheResamplerWindowAndClockAcrossASpeedChange() {
+        val outputRate = 48_000
+        val firstFrames = 12_007
+        val allFrames = 35_019
+        val delay = 17
+        val padding = 23
+        val startUs = 2_000_000L
+        val faster = PlaybackParameters(1.5f)
+        val encoding = C.ENCODING_PCM_FLOAT
+        for (rate in listOf(96_000, 44_117)) {
+            val samples = data(allFrames * Float.SIZE_BYTES).apply {
+                repeat(allFrames) { putFloat((0.35 + 0.12 * sin(2 * PI * 440 * it / rate)).toFloat()) }
+                flip()
+            }
+            val resampled = render(encoding, encoding, samples.duplicate().order(samples.order()),
+                delay = delay, padding = padding, rate = rate, outputRate = outputRate, chunkFrames = 257)
+            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                playback.outputRate = outputRate
+                val format = playback.config.format.buildUpon().setSampleRate(rate).setPcmEncoding(encoding)
+                    .setEncoderDelay(delay).setEncoderPadding(padding).build()
+                playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                val firstEnd = firstFrames * Float.SIZE_BYTES
+                samples.limit(firstEnd)
+                playback.write(samples, startUs)
+                val cut = playback.bytes.size()
+                assertTrue(cut in 1 until resampled.remaining())
+                val remaining = data(resampled.remaining() - cut).apply {
+                    put(resampled.array(), cut, resampled.remaining() - cut)
+                    flip()
+                }
+                val expected = render(encoding, encoding, remaining, speed = faster.speed, rate = outputRate,
+                    chunkFrames = 383)
+
+                playback.sink.setPlaybackParameters(faster)
+                samples.limit(samples.capacity())
+                playback.write(samples, startUs + firstFrames * 1_000_000L / rate)
+                playback.finish()
+                val playedToCut = cut / Float.SIZE_BYTES * 1_000_000L / outputRate
+                playback.playedUs = playedToCut
+                assertEquals(startUs + playedToCut, playback.sink.getCurrentPositionUs(false))
+                assertArrayEquals(resampled.array().copyOf(cut) + expected.array(), playback.bytes.toByteArray())
+            }
+        }
+    }
+
+    @Test fun reopeningDuringAShortSpeedDrainStillWritesTheResamplerTail() {
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            playback.outputRate = 48_000
+            val firstFrames = 12_007
+            val secondFrames = 9_607
+            val format = playback.config.format.buildUpon().setSampleRate(96_000)
+                .setPcmEncoding(C.ENCODING_PCM_FLOAT).build()
+            val sink = playback.sink
+            sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+            sink.setPlaybackParameters(PlaybackParameters(1.25f))
+            playback.write(data(firstFrames * Float.SIZE_BYTES), 0)
+
+            sink.setPlaybackParameters(PlaybackParameters(1.5f))
+            val second = data(secondFrames * Float.SIZE_BYTES)
+            val secondUs = firstFrames * 1_000_000L / 96_000
+            assertFalse(sink.handleBuffer(second, secondUs, 1))
+            assertEquals(0, second.position())
+            sink.setAudioSessionId(42)
+            playback.write(second, secondUs)
+            playback.finish()
+
+            assertEquals(1, playback.releases)
+            val expectedFrames = firstFrames / (2 * 1.25) + secondFrames / (2 * 1.5)
+            assertEquals(expectedFrames, playback.bytes.size().toDouble() / Float.SIZE_BYTES, 3.0)
+        }
+    }
+
     @Test fun resamplingMatchesLegacyWindowAcrossThreeChannels() {
         // 从 fe33cecc 的 Kotlin 播放管线采样。覆盖窗首、流中和补零排空后的最后一帧。
         val cases = listOf(
@@ -334,6 +406,39 @@ class PcmPipelineTest {
             if (convert) assertEquals(0f, ByteBuffer.wrap(result).order(ByteOrder.nativeOrder()).float, 0f)
             else assertArrayEquals(ByteArray(width), result.copyOf(width))
             assertArrayEquals(expected.copyOfRange(192 * stride, expected.size), result.copyOfRange(192 * stride, result.size))
+        }
+    }
+
+    @Test fun bitPerfectSegmentConsumesThePendingFadeWithoutChangingPcm() {
+        val encoding = C.ENCODING_PCM_32BIT
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(encoding)
+            .setSampleRate(48_000).setChannelCount(1).build()
+        val chain = PlaybackAudioProcessorChain(PcmEffectsAudioProcessor())
+        val fast = PcmPipeline(format, null, encoding, true, true, PlaybackParameters(1.5f), chain)
+        val fasterInput = data(12_007 * Int.SIZE_BYTES).apply { repeat(12_007) { putInt(0x5432_1001) }; flip() }
+        fun discard(buffer: ByteBuffer): Boolean {
+            buffer.position(buffer.limit())
+            return true
+        }
+        assertTrue(fast.write(fasterInput, ::discard))
+        chain.onSpeedChangeRequested(PlaybackParameters.DEFAULT)
+        assertTrue(fast.drain(false, ::discard))
+        fast.close()
+
+        val samples = data(400 * Int.SIZE_BYTES).apply { repeat(400) { putInt(0x5432_1001) }; flip() }
+        val expected = ByteArray(samples.remaining()).also { samples.duplicate().get(it) }
+        for (effectsEnabled in listOf(false, true)) {
+            val normal = PcmPipeline(format, null, encoding, false, effectsEnabled, PlaybackParameters.DEFAULT, chain)
+            val bytes = ByteArrayOutputStream()
+            samples.rewind()
+            while (!normal.write(samples) { buffer ->
+                val part = ByteArray(minOf(37, buffer.remaining()))
+                buffer.get(part)
+                bytes.write(part)
+                !buffer.hasRemaining()
+            }) check(bytes.size() < expected.size)
+            assertArrayEquals(expected, bytes.toByteArray())
+            normal.reset()
         }
     }
 
@@ -640,6 +745,7 @@ class PcmPipelineTest {
         val config = AudioSink.AudioSinkConfig.Builder(format).build()
         val bytes = ByteArrayOutputStream()
         var nextOutput: AudioOutput? = null
+        var outputRate: Int? = null
         var failRelease = false
         var releases = 0
         var providerReleased = false
@@ -654,7 +760,7 @@ class PcmPipelineTest {
 
             override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig) =
                 AudioOutputProvider.OutputConfig.Builder()
-                    .setEncoding(spec.format.pcmEncoding).setSampleRate(spec.format.sampleRate)
+                    .setEncoding(spec.format.pcmEncoding).setSampleRate(outputRate ?: spec.format.sampleRate)
                     .setChannelMask(Util.getAudioTrackChannelConfig(spec.format.channelCount))
                     .setBufferSize(8_192).setAudioSessionId(spec.audioSessionId)
                     .setAudioAttributes(spec.audioAttributes).build()

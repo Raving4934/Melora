@@ -102,8 +102,10 @@ internal class PcmOutputSink(
     private var newTrack = false
     private var reopen = false
     private var draining = false
+    private var changingSpeed = false
     private var writing = false
     private var discontinuity = false
+    private var sourceStartUs = C.TIME_UNSET
     private var expectedInputUs = C.TIME_UNSET
     private var offsetUs = C.TIME_UNSET
 
@@ -211,9 +213,26 @@ internal class PcmOutputSink(
         val changeOutput = reopen || carrier !== (previous as? DsdCarrier) || (decision == null) != (previous == null) ||
             route.needsReopen(bypass, request.sourceEncoding)
         val continuous = !newTrack && !discontinuity
-        if (continuous && !draining && !changeOutput && applied == speed) {
+        val reuseSource = continuous && !changeOutput
+        if (reuseSource && !draining && !changingSpeed && applied == speed) {
             if (previous != decision) route.updateDsdState(decision)
             return true
+        }
+        val activePipeline = pipeline
+        if (activePipeline != null && (changingSpeed || (reuseSource && !draining))) {
+            val current = checkNotNull(stream)
+            changingSpeed = true
+            // 排空期间若要换轨，先以旧倍速接回源处理器剩余的帧，再结束旧流。
+            if (!activePipeline.changeSpeed(if (reuseSource) speed else applied, current::write)) return false
+            changingSpeed = false
+            if (reuseSource) {
+                route.configure(request, speed.speed, bypass, decision, usb.generation)
+                val timeUs = if (sourceStartUs == C.TIME_UNSET) presentationTimeUs
+                else sourceStartUs + activePipeline.sourceDurationUs
+                current.timeline.mark(timeUs, speed.speed, false)
+                applied = speed
+                return true
+            }
         }
         // 非阻塞短写必须用原配置续写。开始排空后即使撤回请求也要完成。
         if (continuous) processors.onSpeedChangeRequested(speed)
@@ -231,7 +250,10 @@ internal class PcmOutputSink(
         val current = stream ?: openOutput(session, request, pcm, carrier) ?: return false
         val directDsd = route.dsdDecision is DsdCarrier
         if ((directDsd || route.direct) && effects.isActive) effects.reset()
-        if (!directDsd) pipeline = buildPipeline(request, current.format, speed, presentationTimeUs)
+        // 原生 DSD 完全绕过 PCM 管线，上一段的淡入不能留到以后切回 PCM 时再执行。
+        if (directDsd) processors.onDiscontinuity()
+        else pipeline = buildPipeline(request, current.format, speed, presentationTimeUs)
+        sourceStartUs = presentationTimeUs
         current.timeline.mark(presentationTimeUs, speed.speed, discontinuity && !newTrack, request.takeIf { directDsd })
         applied = speed
         newTrack = false
@@ -427,6 +449,7 @@ internal class PcmOutputSink(
         probe.reset()
         writing = false
         draining = false
+        changingSpeed = false
         newTrack = true
         // 先归还 DSP，再操作可能抛错的硬件。只有暂停定位允许复用旧轨。
         val current = stream

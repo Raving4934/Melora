@@ -8,6 +8,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.ChannelMappingAudioProcessor
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
 import androidx.media3.exoplayer.audio.TrimmingAudioProcessor
@@ -19,8 +20,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 internal interface AudioPipeline : Closeable {
+    val sourceDurationUs: Long
     fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean
     fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean
+    fun changeSpeed(speed: PlaybackParameters, output: (ByteBuffer) -> Boolean): Boolean
     /** 跳转和退出时丢弃缓存，并清空共享处理器的状态。 */
     fun reset()
 
@@ -39,37 +42,55 @@ internal fun canDecimatePcm(input: Int, output: Int): Boolean =
 internal class PcmPipeline(
     inputFormat: Format,
     outputChannelMapping: ImmutableIntArray?,
-    encoding: Int,
+    private val encoding: Int,
     start: Boolean,
-    effectsEnabled: Boolean,
+    private val effectsEnabled: Boolean,
     speed: PlaybackParameters,
-    chain: PlaybackAudioProcessorChain,
+    private val chain: PlaybackAudioProcessorChain,
     outputRate: Int = inputFormat.sampleRate,
 ) : AudioPipeline {
     private val input = AudioProcessor.AudioFormat(inputFormat)
-    private val resampler = if (input.sampleRate == outputRate) null else PcmResampler(input, outputRate)
     private val trim = inputFormat.let { format ->
         val delay = if (start) format.encoderDelay else 0
         if (delay == 0 && format.encoderPadding == 0) null
         else TrimmingAudioProcessor().apply { setTrimFrameCount(delay, format.encoderPadding) }
     }
-    private val pipeline: AudioProcessingPipeline?
-    private var ending = false
+    private val source: AudioProcessingPipeline?
+    private val prepared: AudioProcessor.AudioFormat
+    private var processing: AudioProcessingPipeline?
+    private var sourceEnding = false
+    private var processingEnding = false
+    private var preparedBytes = 0L
+    override val sourceDurationUs: Long
+        get() = Util.sampleCountToDurationUs(preparedBytes / prepared.bytesPerFrame, prepared.sampleRate)
 
     init {
         val stages = ImmutableList.builder<AudioProcessor>()
         trim?.let { stages.add(it) }
         outputChannelMapping?.let { map -> stages.add(ChannelMappingAudioProcessor().apply { setChannelMap(map) }) }
+        if (input.sampleRate != outputRate) {
+            val resampler = PcmResampler(input, outputRate)
+            // 改采样率时在滤波器读入整数帧的同时规整到浮点，省去整块中转。
+            if (input.encoding != C.ENCODING_PCM_FLOAT && !resampler.readsIntegers) stages.add(ToFloatPcmAudioProcessor())
+            stages.add(resampler)
+        }
+        val processors = stages.build()
+        val inputPipeline = if (processors.isEmpty()) null else AudioProcessingPipeline(processors)
+        prepared = inputPipeline?.configure(input) ?: input
+        inputPipeline?.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        source = inputPipeline?.takeIf { it.isOperational }
+        processing = processingPipeline(speed)
+    }
+
+    private fun processingPipeline(speed: PlaybackParameters): AudioProcessingPipeline? {
+        val stages = ImmutableList.builder<AudioProcessor>()
+        // 位完美输出跳过处理节点，同时结束上一段留下的淡入和音效状态。
+        if (!effectsEnabled) chain.onDiscontinuity()
         chain.applyPlaybackParameters(speed)
         // 原速同格式时音效节点直接读写原字宽，切换预设不改变硬件输出。
-        val floating = resampler != null || speed != PlaybackParameters.DEFAULT ||
-            input.encoding == C.ENCODING_PCM_FLOAT || encoding == C.ENCODING_PCM_FLOAT ||
-            (effectsEnabled && input.encoding != encoding)
-        // 改采样率时在滤波器读入整数帧的同时规整到浮点，省去整块中转。
-        if (floating && input.encoding != C.ENCODING_PCM_FLOAT && resampler?.readsIntegers != true) {
-            stages.add(ToFloatPcmAudioProcessor())
-        }
-        resampler?.let { stages.add(it) }
+        val floating = speed != PlaybackParameters.DEFAULT || prepared.encoding == C.ENCODING_PCM_FLOAT ||
+            encoding == C.ENCODING_PCM_FLOAT || (effectsEnabled && prepared.encoding != encoding)
+        if (floating && prepared.encoding != C.ENCODING_PCM_FLOAT) stages.add(ToFloatPcmAudioProcessor())
         if (effectsEnabled) {
             // Sonic 只在变速时参与，不向它提交原生的 24/32 位整数。
             if (speed == PlaybackParameters.DEFAULT) stages.add(chain.audioProcessors.first())
@@ -77,36 +98,78 @@ internal class PcmPipeline(
         }
         if (floating && encoding != C.ENCODING_PCM_FLOAT) {
             stages.add(FloatToIntegerPcmProcessor(encoding))
-        } else if (!floating && encoding == C.ENCODING_PCM_16BIT && input.encoding != encoding) {
+        } else if (!floating && encoding == C.ENCODING_PCM_16BIT && prepared.encoding != encoding) {
             stages.add(ToInt16PcmAudioProcessor())
         }
         val processors = stages.build()
-        pipeline = if (processors.isEmpty()) null else AudioProcessingPipeline(processors).apply {
-            configure(input)
+        return if (processors.isEmpty()) null else AudioProcessingPipeline(processors).apply {
+            configure(prepared)
             flush(AudioProcessor.StreamMetadata.DEFAULT)
         }.takeIf { it.isOperational }
     }
 
     override fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
-        val pipe = pipeline ?: return output(input)
-        if (!pump(pipe, output)) return false
+        if (!pumpSource(output)) return false
+        val pipe = source ?: return process(input, output)
         pipe.queueInput(input)
-        return pump(pipe, output) && !input.hasRemaining()
+        return pumpSource(output) && !input.hasRemaining()
     }
 
     override fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean {
-        val pipe = pipeline ?: return true
-        if (!ending) {
-            if (!pump(pipe, output)) return false
-            // 仅切歌或真正结束时丢弃编码器补齐的尾帧。曲中切速要先完整送出这段音频。
-            if (trackEnd) trim?.configure(input)
-            pipe.queueEndOfStream()
-            ending = true
+        if (!pumpSource(output)) return false
+        source?.let { pipe ->
+            if (!sourceEnding) {
+                // 仅切歌或真正结束时丢弃编码器补齐的尾帧。
+                if (trackEnd) trim?.configure(input)
+                pipe.queueEndOfStream()
+                sourceEnding = true
+            }
+            if (!pumpSource(output) || !pipe.isEnded) return false
         }
-        return pump(pipe, output) && pipe.isEnded
+        return drainProcessing(output)
     }
 
-    private fun pump(pipe: AudioProcessingPipeline, output: (ByteBuffer) -> Boolean): Boolean {
+    override fun changeSpeed(speed: PlaybackParameters, output: (ByteBuffer) -> Boolean): Boolean {
+        chain.onSpeedChangeRequested(speed)
+        // 仅排空变速段。裁剪尾帧和重采样右窗交给下一批输入，保持同一条源时间轴。
+        if (!pumpSource(output) || !drainProcessing(output)) return false
+        processing = processingPipeline(speed)
+        processingEnding = false
+        return true
+    }
+
+    private fun pumpSource(output: (ByteBuffer) -> Boolean): Boolean {
+        if (processing?.let { pumpOutput(it, output) } == false) return false
+        val pipe = source ?: return true
+        while (true) {
+            val bytes = pipe.output
+            if (!bytes.hasRemaining()) return true
+            if (!process(bytes, output)) return false
+        }
+    }
+
+    private fun process(bytes: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
+        if (!bytes.hasRemaining()) return true
+        val before = bytes.position()
+        val pipe = processing
+        val written = if (pipe == null) output(bytes) else {
+            pipe.queueInput(bytes)
+            pumpOutput(pipe, output) && !bytes.hasRemaining()
+        }
+        preparedBytes += bytes.position() - before
+        return written
+    }
+
+    private fun drainProcessing(output: (ByteBuffer) -> Boolean): Boolean {
+        val pipe = processing ?: return true
+        if (!processingEnding) {
+            pipe.queueEndOfStream()
+            processingEnding = true
+        }
+        return pumpOutput(pipe, output) && pipe.isEnded
+    }
+
+    private fun pumpOutput(pipe: AudioProcessingPipeline, output: (ByteBuffer) -> Boolean): Boolean {
         while (true) {
             val bytes = pipe.output
             if (!bytes.hasRemaining()) return true
@@ -114,9 +177,12 @@ internal class PcmPipeline(
         }
     }
 
-    override fun reset() { pipeline?.reset() }
+    override fun reset() {
+        source?.reset()
+        processing?.reset()
+    }
 
-    override fun close() { resampler?.reset() }
+    override fun close() { source?.reset() }
 }
 
 internal object NativeDsp {
@@ -167,6 +233,7 @@ internal class DsdToPcmPipeline(
     private val pcmOut = ByteBuffer.allocateDirect(PCM_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
     private var pcmPending = false
     private var dsdDrained = false
+    override val sourceDurationUs get() = pcm.sourceDurationUs
 
     override fun write(input: ByteBuffer, output: (ByteBuffer) -> Boolean): Boolean {
         if (!flushPending(output)) return false
@@ -200,7 +267,7 @@ internal class DsdToPcmPipeline(
 
     override fun drain(trackEnd: Boolean, output: (ByteBuffer) -> Boolean): Boolean {
         if (!flushPending(output)) return false
-        // 关闭当前转换器前先送完滤波器尾帧，曲中切速也会替换这段转换器。
+        // 关闭转换器前先送完滤波器尾帧。
         while (!dsdDrained) {
             pcmOut.clear()
             val wrote = converter.convert(null, 0, pcmOut)
@@ -214,6 +281,9 @@ internal class DsdToPcmPipeline(
         }
         return pcm.drain(trackEnd, output)
     }
+
+    override fun changeSpeed(speed: PlaybackParameters, output: (ByteBuffer) -> Boolean): Boolean =
+        flushPending(output) && pcm.changeSpeed(speed, output)
 
     private fun flushPending(output: (ByteBuffer) -> Boolean): Boolean {
         if (!pcmPending) return true
