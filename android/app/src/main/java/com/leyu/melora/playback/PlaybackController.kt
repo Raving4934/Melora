@@ -1058,9 +1058,13 @@ object PlaybackController {
                 cue?.let { clip ->
                     val spec = local?.audioSpecification ?: AudioSpecification.fromLocal(
                         raw?.optString("mimeType"), raw?.optString("localUri").orEmpty(), 0, 0)
-                    // FLAC 和解码后的 PCM 在渲染器内精确裁剪，无需在每个分轨起点重置音轨。
+                    // FLAC 与原生解码的 PCM 在渲染器内裁剪，无需在每个分轨起点重置音轨。
+                    val pcmClip = when (spec.mimeType) {
+                        "audio/mpeg", "audio/mp4a-latm", "audio/aac", "audio/mp4", "audio/x-m4a" -> true
+                        else -> spec.isLossless && !spec.isDsd
+                    }
                     val range = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clip.startMs)
-                        .setStartsAtKeyFrame(spec.isLossless && !spec.isDsd)
+                        .setStartsAtKeyFrame(pcmClip)
                     clip.endMs?.let { range.setEndPositionMs(it) }
                     setClippingConfiguration(range.build())
                 }

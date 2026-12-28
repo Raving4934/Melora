@@ -21,11 +21,12 @@ internal const val MELORA_DSD_MIME_TYPE = "audio/x-melora-dsd"
 internal const val MELORA_DSD_HEADER_SIZE = 32
 
 /** 只尝试本地候选文件。容器扩展名只用于初筛，最终编码由解封装器确认。 */
-internal fun needsNativeProbe(uri: Uri, mime: String?, name: String? = null): Boolean {
+internal fun needsNativeProbe(uri: Uri, mime: String?, name: String? = null, cue: Boolean = false): Boolean {
     if (uri.scheme != "content" && uri.scheme != "file") return false
     val extension = (name ?: uri.lastPathSegment.orEmpty()).substringAfterLast('.', "").lowercase(Locale.ROOT)
-    if (extension in nativeExtensions) return true
+    if (extension in nativeExtensions || (cue && extension == "mp3")) return true
     return when (mime?.lowercase(Locale.ROOT)) {
+        "audio/mpeg", "audio/mp4a-latm", "audio/aac" -> cue
         "audio/ape", "audio/x-ape", "audio/monkeys-audio", "audio/alac", "audio/mp4", "audio/x-m4a",
         "audio/x-ms-wma", "audio/wma", "audio/wma-lossless", "audio/dsd", "audio/x-dsd", "audio/vnd.dsd",
         "audio/dsf", "audio/dff" -> true
@@ -53,6 +54,8 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
                 4 -> "audio/dsf"
                 5 -> "audio/wma-lossless"
                 6 -> "audio/dff"
+                7 -> MimeTypes.AUDIO_MPEG
+                8 -> MimeTypes.AUDIO_AAC
                 else -> error("未知扩展音频编码")
             },
             sampleRate = info[3].toInt(), bitrate = info[6].toInt().takeIf { it > 0 } ?: -1,
@@ -110,12 +113,12 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
 
     companion object {
 
-        fun open(context: Context, uri: Uri, playback: Boolean): DecodedAudio? {
+        fun open(context: Context, uri: Uri, playback: Boolean, cue: Boolean = false): DecodedAudio? {
             if (uri.scheme != "file" && uri.scheme != "content") return null
             val info = LongArray(9)
             val handle = try {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
-                    NativeAudio.open(fd.parcelFileDescriptor.fd, fd.startOffset, fd.length, info, playback)
+                    NativeAudio.open(fd.parcelFileDescriptor.fd, fd.startOffset, fd.length, info, playback, cue)
                 } ?: return null
             } catch (_: IOException) {
                 return null
@@ -129,7 +132,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
             val rateValid = if (rawDsd) info[0] in 352_800L..6_144_000L else info[0] in 1L..768_000L
             val sampleSizeValid = rawDsd || info[8] == 2L || info[8] == 4L
             if (!rateValid || info[1] !in 1L..2L || info[2] !in 1L..Long.MAX_VALUE / 1000 ||
-                info[7] !in 1L..6L || !sampleSizeValid
+                info[7] !in 1L..8L || !sampleSizeValid
             ) {
                 NativeAudio.close(handle)
                 return null
@@ -141,7 +144,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
 
 private object NativeAudio {
     init { System.loadLibrary("melora_audio") }
-    external fun open(fd: Int, startOffset: Long, length: Long, info: LongArray, playback: Boolean): Long
+    external fun open(fd: Int, startOffset: Long, length: Long, info: LongArray, playback: Boolean, cue: Boolean): Long
     external fun read(handle: Long, target: ByteArray, offset: Int, size: Int): Int
     external fun seek(handle: Long, sample: Long): Boolean
     external fun close(handle: Long)

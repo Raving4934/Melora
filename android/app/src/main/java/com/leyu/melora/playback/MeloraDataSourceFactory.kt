@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalPlaybackDataSource
@@ -54,6 +55,7 @@ object TrackRegistry {
         internal val networkPlayback: NetworkPlayback? = null,
         val cacheResource: AudioCacheResource? = null,
         val localUri: String? = downloadUri ?: localFile?.uri,
+        val cue: Boolean = false,
     ) {
         @Volatile var decodedSource: AudioSpecification? = null
     }
@@ -310,7 +312,9 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             val local = LocalMediaStore.matchTrack(track)
             val localUri = track.explicitLocalResourceUri(local)
                 ?: throw FileNotFoundException("本地文件不存在或索引已失效")
-            return TrackRegistry.Resolution(local?.playbackQuality ?: "local", "localmedia", localFile = local, localUri = localUri)
+            val cue = if (local != null) local.cue else CueTrack.fromJson(track.raw)
+            return TrackRegistry.Resolution(local?.playbackQuality ?: "local", "localmedia",
+                localFile = local, localUri = localUri, cue = cue != null)
         }
 
         val song = OnlineSong.from(track.raw) ?: throw IOException("曲目信息缺失")

@@ -34,8 +34,9 @@ internal class LocalPlaybackDataSource(
             val type = song?.mimeType ?: if (uri.scheme == "content") {
                 runCatching { context.contentResolver.getType(uri) }.getOrNull()
             } else null
-            if (needsNativeProbe(uri, type, song?.probedDocumentName)) {
-                val audio = DecodedAudio.open(context, uri, playback = true)
+            val cue = resolution?.cue == true
+            if (needsNativeProbe(uri, type, song?.probedDocumentName, cue)) {
+                val audio = DecodedAudio.open(context, uri, playback = true, cue = cue)
                 if (audio != null) {
                     pcm.audio = audio
                     active = pcm

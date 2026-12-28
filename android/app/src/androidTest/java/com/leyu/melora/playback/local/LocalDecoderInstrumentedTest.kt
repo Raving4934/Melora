@@ -132,6 +132,32 @@ class LocalDecoderInstrumentedTest {
         }
     }
 
+    @Test fun compressedCueSeeksMatchSequentialPcmWithoutChangingWholeFiles() {
+        for ((name, codec, frames) in listOf(
+            Triple("fixture-128.mp3", "MP3", 44_100),
+            Triple("fixture-lyrics.m4a", "AAC", 12_000),
+        )) {
+            val file = fixture("audio/$name")
+            val uri = Uri.fromFile(file)
+            val raw = JSONObject().put("localUri", uri.toString()).put("cue", CueTrack(2, 13, 226).toJson())
+            val track = UiTrack("local_" + root.name + name, name, "", "", LocalSong.SOURCE, raw = raw)
+            TrackRegistry.register(track)
+            try {
+                val spec = DataSpec(TrackRegistry.songUri(track.uid))
+                val pcm = read(spec)
+                assertEquals(name, 44 + frames * 2, pcm.size)
+                assertEquals(codec, TrackRegistry.resolved(track.uid, spec.uri)?.decodedSource?.codecLabel)
+                for (offset in listOf(44, 45, 4_139, pcm.size - 1, 44)) {
+                    val end = minOf(pcm.size, offset + 1_031)
+                    assertArrayEquals(name, pcm.copyOfRange(offset, end), read(spec.subrange(offset.toLong(), 1_031)))
+                }
+                assertArrayEquals(file.readBytes(), read(DataSpec(uri)))
+            } finally {
+                TrackRegistry.forget(listOf(track.uid))
+            }
+        }
+    }
+
     @Test fun alacRangeIsSampleAccurateIncludingUnalignedOffsetsAndEndOfInput() {
         val uri = Uri.fromFile(fixture("audio/fixture-alac.m4a"))
         val spec = DataSpec(uri)
@@ -473,6 +499,13 @@ class LocalDecoderInstrumentedTest {
 
     @Test fun flacClipWritesOnlySamplesBetweenCueBoundaries() {
         assertClipBoundaries(fixture("audio/fixture-16.flac"))
+    }
+
+    @Test fun mp3CueKeepsOneOutputAndCutsInsideDecoderFrames() {
+        val file = fixture("audio/fixture-128.mp3")
+        val clips = listOf(CueTrack(1, 0, 400), CueTrack(2, 400, 413), CueTrack(3, 413, null))
+        assertEquals(1_146L, play(listOf(file), listOf("MP3"), clips = listOf(clips[1])))
+        assertEquals(88_200L, play(clips.map { file }, clips.map { "MP3" }, clips = clips))
     }
 
     @Test fun wavClipWritesOnlySamplesBetweenCueBoundaries() {

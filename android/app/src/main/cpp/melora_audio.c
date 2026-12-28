@@ -37,6 +37,8 @@ enum MeloraCodec {
     CODEC_DSF,
     CODEC_WMA_LOSSLESS,
     CODEC_DFF,
+    CODEC_MP3,
+    CODEC_AAC,
 };
 
 typedef struct MeloraAudio {
@@ -128,8 +130,13 @@ static int64_t seek_input(void *context, int64_t offset, int whence)
     return audio->input_pos;
 }
 
-static enum MeloraCodec supported_codec(const char *container, enum AVCodecID id)
+static enum MeloraCodec supported_codec(const char *container, enum AVCodecID id, bool cue)
 {
+    // 仅分轨需要在裁剪之前解开完整的压缩帧，整曲仍由平台解码。
+    if (cue && id == AV_CODEC_ID_MP3 && strcmp(container, "mp3") == 0)
+        return CODEC_MP3;
+    if (cue && id == AV_CODEC_ID_AAC && av_match_name("mov", container))
+        return CODEC_AAC;
     if (strcmp(container, "ape") == 0 && id == AV_CODEC_ID_APE)
         return CODEC_APE;
     if (av_match_name("mov", container) && id == AV_CODEC_ID_ALAC)
@@ -162,7 +169,7 @@ static enum MeloraCodec supported_codec(const char *container, enum AVCodecID id
     return 0;
 }
 
-static bool pick_stream(MeloraAudio *audio)
+static bool pick_stream(MeloraAudio *audio, bool cue)
 {
     const AVFormatContext *format = audio->format;
     const char *container = format->iformat->name;
@@ -176,7 +183,7 @@ static bool pick_stream(MeloraAudio *audio)
         if (stream->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
             continue;
         audio_tracks++;
-        const enum MeloraCodec codec = supported_codec(container, stream->codecpar->codec_id);
+        const enum MeloraCodec codec = supported_codec(container, stream->codecpar->codec_id, cue);
         if (codec && (!audio->stream || (stream->disposition & AV_DISPOSITION_DEFAULT))) {
             audio->codec = codec;
             audio->stream = stream;
@@ -223,7 +230,7 @@ static int source_bit_depth(const MeloraAudio *audio)
 {
     if (is_dsd(audio))
         return 1;
-    if (audio->codec == CODEC_WMA)
+    if (audio->codec == CODEC_WMA || audio->codec == CODEC_MP3 || audio->codec == CODEC_AAC)
         return 0;
     const int raw_depth = audio->decoder->bits_per_raw_sample;
     if (raw_depth > 0 && raw_depth <= 32)
@@ -463,7 +470,7 @@ static void close_audio(MeloraAudio *audio)
     free(audio);
 }
 
-static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
+static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length, bool cue)
 {
     struct stat info;
     if (fd < 0 || start_offset < 0 || length < -1 || fstat(fd, &info) != 0)
@@ -501,7 +508,7 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
     audio->format->interrupt_callback = (AVIOInterruptCB){interrupted, audio};
     audio->format->probesize = 512 * 1024;
     audio->format->max_analyze_duration = 2 * AV_TIME_BASE;
-    if (avformat_open_input(&audio->format, NULL, NULL, NULL) < 0 || !pick_stream(audio) ||
+    if (avformat_open_input(&audio->format, NULL, NULL, NULL) < 0 || !pick_stream(audio, cue) ||
         avformat_find_stream_info(audio->format, NULL) < 0)
         goto failed;
 
@@ -511,6 +518,11 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length)
     audio->frame = av_frame_alloc();
     if (!audio->decoder || !audio->packet || !audio->frame ||
         audio->decoder->sample_rate <= 0 || audio->decoder->ch_layout.nb_channels <= 0)
+        goto failed;
+
+    // HE-AAC 的扩展采样率和多声道 AAC 留给平台，避免降混或改变输出规格。
+    if (audio->codec == CODEC_AAC &&
+        (audio->decoder->profile != AV_PROFILE_AAC_LOW || audio->decoder->ch_layout.nb_channels > 2))
         goto failed;
 
     audio->raw_dsd = want_raw_dsd &&
@@ -550,35 +562,38 @@ static bool independent_frames(const MeloraAudio *audio)
 
 static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll);
 
-/* ASF may report the timestamp of the last packet instead of the end of its PCM.
- * Measure only on playback, never during a library scan. Bound the tail probe
- * and leave room for a final packet if the file has no usable seek index. */
-static int64_t wma_frames(MeloraAudio *audio)
+// ASF 可能只报告末包起点，无索引 MP3 的码率估时也可能截断末轨。只在播放时有界探测。
+static int64_t measure_tail_frames(MeloraAudio *audio)
 {
     const int64_t preroll = FFMAX(0, audio->total_frames - 2LL * audio->output_rate);
     audio->deadline = av_gettime_relative() + AV_TIME_BASE / 2;
     const int status = seek_audio(audio, INT64_MAX, preroll);
     if (status == 0 && audio->eof && audio->output_cursor > 0)
         return audio->output_cursor;
-    return av_sat_add64(audio->total_frames, audio->output_rate);
+    return audio->codec == CODEC_MP3 ? 0 : av_sat_add64(audio->total_frames, audio->output_rate);
 }
 
 JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_open(
-    JNIEnv *env, jobject self, jint fd, jlong start_offset, jlong length, jlongArray info, jboolean playback)
+    JNIEnv *env, jobject self, jint fd, jlong start_offset, jlong length, jlongArray info, jboolean playback, jboolean cue)
 {
     (void)self;
     if (!info || (*env)->GetArrayLength(env, info) < INFO_SIZE)
         return 0;
-    MeloraAudio *audio = open_audio(fd, start_offset, length);
+    MeloraAudio *audio = open_audio(fd, start_offset, length, cue);
     if (!audio)
         return 0;
-    if (playback && audio->total_frames > 0 &&
-        (audio->codec == CODEC_WMA || audio->codec == CODEC_WMA_LOSSLESS)) {
-        const int64_t frames = wma_frames(audio);
+    const bool estimated_mp3 = audio->codec == CODEC_MP3 &&
+        audio->format->duration_estimation_method == AVFMT_DURATION_FROM_BITRATE;
+    if (playback && (audio->codec == CODEC_WMA || audio->codec == CODEC_WMA_LOSSLESS || estimated_mp3)) {
+        const int64_t frames = measure_tail_frames(audio);
+        if (!frames) {
+            close_audio(audio);
+            return 0;
+        }
         audio->deadline = av_gettime_relative() + SEEK_TIMEOUT_US;
         if (seek_audio(audio, 0, 0) <= 0) {
             close_audio(audio);
-            audio = open_audio(fd, start_offset, length);
+            audio = open_audio(fd, start_offset, length, cue);
             if (!audio)
                 return 0;
         }
@@ -652,7 +667,9 @@ static int seek_audio(MeloraAudio *audio, int64_t sample, int64_t preroll)
     // 否则首帧的滞后时间会把短距离跳转推到目标之后。
     const int64_t anchor = audio->codec == CODEC_WMA_LOSSLESS && audio->stream->start_time != AV_NOPTS_VALUE
         ? start : origin;
-    const int64_t timestamp = preroll == 0 ? FFMIN(origin, start) : av_sat_add64(anchor,
+    // AAC 的首个有效包依赖编辑列表零点之前的预热包，向前一个时间刻度再向下找整包。
+    const int64_t first = av_sat_sub64(FFMIN(origin, start), audio->codec == CODEC_AAC ? 1 : 0);
+    const int64_t timestamp = preroll == 0 ? first : av_sat_add64(anchor,
         av_rescale_q(preroll, output_time_base, audio->stream->time_base));
     const int result = av_seek_frame(audio->format, audio->stream->index, timestamp, AVSEEK_FLAG_BACKWARD);
     if (result < 0)

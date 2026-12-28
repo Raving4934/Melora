@@ -80,8 +80,8 @@ build_ffmpeg() (
         --disable-avdevice --disable-avfilter --disable-swscale \
         --disable-gpl --disable-nonfree --disable-version3 \
         --enable-static --disable-shared --enable-small --enable-pic \
-        --enable-demuxer=ape,mov,asf,dsf,iff \
-        --enable-decoder=ape,alac,wmav1,wmav2,wmapro,wmalossless,wmavoice,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,dst,flac \
+        --enable-demuxer=ape,mov,asf,dsf,iff,mp3 --enable-parser=mpegaudio \
+        --enable-decoder=ape,alac,wmav1,wmav2,wmapro,wmalossless,wmavoice,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,dst,flac,mp3float,aac \
         --enable-swresample --extra-cflags='-ffunction-sections -fdata-sections'
     make -j "${MELORA_CODEC_JOBS:-4}"
     cat > exports.map <<'MAP'
