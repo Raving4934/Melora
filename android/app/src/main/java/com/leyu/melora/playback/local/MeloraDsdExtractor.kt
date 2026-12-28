@@ -15,12 +15,14 @@ import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractor
 import androidx.media3.extractor.ForwardingExtractorOutput
 import androidx.media3.extractor.ForwardingTrackOutput
+import androidx.media3.extractor.MpegAudioUtil
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.flac.FlacExtractor
 import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.ogg.OggExtractor
@@ -46,6 +48,7 @@ internal fun meloraExtractorsFactory(): ExtractorsFactory {
         Array(base.size + 1) { index ->
             if (index == 0) return@Array MeloraDsdExtractor()
             when (val extractor = base[index - 1]) {
+                is Mp3Extractor -> GaplessMp3Extractor(extractor)
                 is WavExtractor, is FlacExtractor, is OggExtractor, is MatroskaExtractor, is Mp4Extractor, is FragmentedMp4Extractor ->
                     SampleAccurateExtractor(extractor)
                 else -> extractor
@@ -96,6 +99,46 @@ internal fun Format.withPcmEnd(durationUs: Long): Format {
     return if (end.timeUs > end.preSkipUs) buildUpon().setCustomData(end).build() else this
 }
 
+// Media3 1.11.2 会按编码器名称再补偿平台已处理的 529 帧（androidx/media#3425）。
+// 仅对首帧探测副本隐藏该名称，让时长、定位表与裁剪共用原始值。文件、ID3 和解码输入保持原样。
+@androidx.annotation.OptIn(UnstableApi::class)
+private class GaplessMp3Extractor(source: Mp3Extractor) : ForwardingExtractor(source) {
+    private var readingHeader = true
+
+    override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+        if (!readingHeader) return super.read(input, seekPosition)
+        val headerInput = object : ExtractorInput by input {
+            override fun peekFully(target: ByteArray, offset: Int, length: Int) {
+                input.peekFully(target, offset, length)
+                if (offset == 0 && length == target.size) target.useRawXingTrim()
+            }
+        }
+        return super.read(headerInput, seekPosition).also { readingHeader = false }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun ByteArray.useRawXingTrim() {
+    if (size < 4) return
+    val buffer = ByteBuffer.wrap(this)
+    val header = MpegAudioUtil.Header()
+    if (!header.setForHeaderData(buffer.int) || header.frameSize != size) return
+    val xing = when {
+        header.version == 3 -> if (header.channels == 1) 21 else 36
+        else -> if (header.channels == 1) 13 else 21
+    }
+    if (size < xing + 8) return
+    val signature = String(this, xing, 4, Charsets.US_ASCII)
+    if (signature != "Xing" && signature != "Info") return
+    // 可选的帧数、字节数和质量字段各 4 字节，目录表 100 字节。
+    val flags = buffer.getInt(xing + 4)
+    val tag = xing + 8 + (flags and 0x0B).countOneBits() * 4 + if (flags and 4 != 0) 100 else 0
+    if (size < tag + 24) return
+    when (String(this, tag, 4, Charsets.US_ASCII)) {
+        "LAME", "Lavc", "Lavf" -> this[tag] = 0
+    }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 private class SampleAccurateExtractor(source: Extractor) : ForwardingExtractor(source) {
     private val mp4 = source is Mp4Extractor
@@ -122,8 +165,16 @@ private class SampleAccurateExtractor(source: Extractor) : ForwardingExtractor(s
                             MimeTypes.AUDIO_FLAC -> MELORA_FLAC_MIME_TYPE
                             MimeTypes.AUDIO_RAW -> MELORA_PCM_MIME_TYPE
                             else -> {
-                                if (ogg) oggFormat = format
-                                val timed = if (format.sampleMimeType == MimeTypes.AUDIO_AAC) mp4 else ogg
+                                if (ogg) {
+                                    // Ogg 从命中包开始送样，没有另送 80 ms 预热包。刷新解码器后也只跳过首包延迟。
+                                    val data = format.initializationData
+                                    val input = if (format.sampleMimeType == MimeTypes.AUDIO_OPUS && data.size == 3) {
+                                        format.buildUpon().setInitializationData(listOf(data[0], data[1], data[1])).build()
+                                    } else format
+                                    oggFormat = input
+                                    return super.format(input.withPcmEnd(durationUs))
+                                }
+                                val timed = mp4 && format.sampleMimeType == MimeTypes.AUDIO_AAC
                                 return super.format(if (timed) format.withPcmEnd(durationUs) else format)
                             }
                         }

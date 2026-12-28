@@ -8,7 +8,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.Clock
-import androidx.media3.common.util.LongArrayQueue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioOutput
@@ -391,31 +390,90 @@ class PcmPipelineTest {
     }
 
     @Test fun opusMatchesQueuedPacketsAcrossDecoderClocksAndSkippedInput() {
-        val times = LongArrayQueue()
-        for (secondUs in listOf(13_500L, 20_000L)) {
-            for (i in 0..3) times.add(i * 20_000L)
-            assertEquals(0L, times.takeOpusTimeUs(0, 6_500))
-            assertEquals(20_000L, times.takeOpusTimeUs(secondUs, 6_500))
-            assertEquals(28_000L, times.takeOpusTimeUs(28_000, 6_500))
-            assertEquals(60_000L, times.takeOpusTimeUs(secondUs + 40_000, 6_500))
-            assertTrue(times.isEmpty)
+        val opus = OpusOutputTimeline()
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            fun match(decodedUs: Long): Long {
+                opus.prepare(decodedUs, 6_500, false, null, playback.sink)
+                assertEquals(opus.packetUs, opus.outputUs)
+                return opus.packetUs.also { opus.processed() }
+            }
+            for (secondUs in listOf(13_500L, 20_000L)) {
+                for (i in 0..3) opus.queue(i * 20_000L)
+                assertEquals(0L, match(0))
+                assertEquals(20_000L, match(secondUs))
+                assertEquals(28_000L, match(28_000))
+                assertEquals(60_000L, match(secondUs + 40_000))
+            }
         }
     }
 
-    @Test fun opusSeekOverlappingTheLastPacketKeepsOnlyTheAudibleSuffix() {
-        val pcm = ByteArray(960 * 2) { (it * 137).toByte() }
-        for (seekUs in listOf(994_000L, 999_000L)) {
-            RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
-                val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(1_006_500, 6_500)).build()
-                playback.sink.setOutputStreamOffsetUs(0)
-                playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
-                val packet = data(16 + pcm.size).apply { position(16); put(pcm); position(16) }
-                playback.sink.trimSeekPrefix(packet, seekUs - 993_500)
-                playback.write(packet, seekUs + 6_500)
-                playback.finish()
-                val start = ((seekUs - 993_500) * 48 / 1_000).toInt()
-                assertArrayEquals(pcm.copyOfRange(start * 2, 312 * 2), playback.bytes.toByteArray())
+    @Test fun opusSeekKeepsExactSamplesAcrossClocksAndShortWrites() {
+        val offset = 10_000_000L
+        val pcm = ByteArray((648 + 960) * 2) { (it * 137).toByte() }
+        for (secondUs in listOf(993_500L, 1_000_000L)) {
+            for (seekUs in listOf(981_000L, 993_500L, 994_000L, 999_000L)) {
+                RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+                    val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(1_006_500, 6_500)).build()
+                    // 经过处理管线，首轮写入只接受 146 字节时，输入包本身已被读完。
+                    playback.sink.setVolume(0f)
+                    playback.sink.setOutputStreamOffsetUs(offset)
+                    playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                    val opus = OpusOutputTimeline()
+                    opus.reset(offset + seekUs)
+                    opus.queue(offset + 980_000)
+                    opus.queue(offset + 1_000_000)
+                    fun send(decodedUs: Long, from: Int, frames: Int) {
+                        val packet = data(16 + frames * 2).apply {
+                            position(16)
+                            put(pcm, from * 2, frames * 2)
+                            position(16)
+                        }
+                        fun prepare() = opus.prepare(offset + decodedUs, 6_500, decodedUs < seekUs, packet, playback.sink)
+                        prepare()
+                        if (opus.skip) {
+                            assertFalse(packet.hasRemaining())
+                        } else if (!playback.sink.handleBuffer(packet, opus.outputUs, 1)) {
+                            assertFalse(packet.hasRemaining())
+                            val timeUs = opus.outputUs
+                            prepare()
+                            assertFalse(opus.skip)
+                            assertEquals(timeUs, opus.outputUs)
+                            playback.write(packet, opus.outputUs)
+                        }
+                        opus.processed()
+                    }
+                    send(980_000, 0, 648)
+                    send(secondUs, 648, 960)
+                    playback.finish()
+                    val start = ((seekUs - 980_000) * 48 / 1_000).toInt()
+                    assertArrayEquals("seek=$seekUs pts=$secondUs",
+                        pcm.copyOfRange(start * 2, 960 * 2), playback.bytes.toByteArray())
+                }
             }
+        }
+    }
+
+    @Test fun opusResetDiscardsPendingPacketAndRestartsTheFirstPacketClock() {
+        val opus = OpusOutputTimeline()
+        RecordingSink(AudioEffects.preset(AudioEffects.OFF)).use { playback ->
+            val format = playback.config.format.buildUpon().setCustomData(PcmTrackEnd(393_500, 2_500)).build()
+            playback.sink.setOutputStreamOffsetUs(0)
+            playback.sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+            // 第一次定位先送上一包。第二次定位直接从 390 ms 起，首包只剩 120 帧。
+            opus.reset(390_000)
+            opus.queue(385_000)
+            opus.queue(390_000)
+            opus.prepare(385_000, 2_500, true, data(240), playback.sink)
+            assertTrue(opus.skip)
+            opus.reset(390_000)
+            opus.queue(390_000)
+            val packet = data(240)
+            opus.prepare(390_000, 2_500, false, packet, playback.sink)
+            assertFalse(opus.skip)
+            assertEquals(392_500L, opus.outputUs)
+            playback.write(packet, opus.outputUs)
+            playback.finish()
+            assertEquals(48 * 2, playback.bytes.size())
         }
     }
 

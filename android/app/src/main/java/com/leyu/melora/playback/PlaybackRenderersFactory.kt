@@ -43,11 +43,58 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** 部分 Opus 解码器会将后续包时间戳前移预跳过时长。只取本次解码范围内真实入队的包。 */
+/** 用入队时间对齐 Opus 解码时钟。一次输出可能需要多次写入，直到 Media3 确认处理完才换包。 */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun LongArrayQueue.takeOpusTimeUs(decodedUs: Long, preSkipUs: Long): Long {
-    while (!isEmpty && element() < decodedUs) remove()
-    return if (!isEmpty && element() - decodedUs <= preSkipUs) remove() else decodedUs
+internal class OpusOutputTimeline {
+    private val times = LongArrayQueue()
+    private var firstInputUs = C.TIME_UNSET
+    private var seekUs = C.TIME_UNSET
+    var packetUs = C.TIME_UNSET
+        private set
+    var outputUs = C.TIME_UNSET
+        private set
+    var skip = false
+        private set
+
+    fun queue(timeUs: Long) {
+        if (firstInputUs == C.TIME_UNSET) firstInputUs = timeUs
+        times.add(timeUs)
+    }
+
+    fun prepare(
+        decodedUs: Long, preSkipUs: Long, decodeOnly: Boolean,
+        buffer: ByteBuffer?, sink: PcmOutputSink,
+    ) {
+        if (packetUs != C.TIME_UNSET) return
+        // 有些解码器保留原时间戳，有些已将后续包前移 preSkip。没有匹配的入队包时沿用解码时间。
+        while (!times.isEmpty && times.element() < decodedUs) times.remove()
+        val matched = !times.isEmpty && times.element() - decodedUs <= preSkipUs
+        packetUs = if (matched) times.remove() else decodedUs
+        outputUs = packetUs
+        skip = decodeOnly
+        if (preSkipUs <= 0 || seekUs == C.TIME_UNSET) return
+
+        // 定位后首包已移除预跳过帧，可听起点不会早于本次解码的首个输入。
+        val startUs = if (matched) maxOf(firstInputUs, packetUs - preSkipUs) else decodedUs
+        // 恰好从目标包开始解码时无需裁首，但末点仍按含预跳过帧的 Ogg 时间计算。
+        if (seekUs >= startUs) outputUs = seekUs + preSkipUs
+        if (seekUs > startUs) {
+            sink.trimSeekPrefix(checkNotNull(buffer), seekUs - startUs)
+            // 输出短写时即使输入已耗尽，仍要让 sink 写完暂存的 PCM。
+            skip = !buffer.hasRemaining()
+        }
+    }
+
+    fun processed() {
+        packetUs = C.TIME_UNSET
+    }
+
+    fun reset(seekUs: Long = C.TIME_UNSET) {
+        times.clear()
+        firstInputUs = C.TIME_UNSET
+        this.seekUs = seekUs
+        processed()
+    }
 }
 
 /** 即时解码唤醒与位置采样共用一条播放循环，不以关闭动态调度换取歌词刷新。 */
@@ -79,8 +126,7 @@ internal class PlaybackRenderersFactory(
             context, audioCodecFactory, mediaCodecSelector, enableDecoderFallback,
             eventHandler, eventListener, audioSink,
         ) {
-            private val opusTimes = LongArrayQueue()
-            private var opusTimeUs = C.TIME_UNSET
+            private val opus = OpusOutputTimeline()
             private var flac: NativeFlacDecoder? = null
             private var clipStartUs = C.TIME_UNSET
             private var clipEndUs = C.TIME_UNSET
@@ -102,8 +148,7 @@ internal class PlaybackRenderersFactory(
                 format.sourceMimeType == MimeTypes.AUDIO_FLAC || super.shouldUseBypass(format.outputFormat())
 
             override fun onDisabled() {
-                opusTimes.clear()
-                opusTimeUs = C.TIME_UNSET
+                opus.reset()
                 flac?.close()
                 flac = null
                 // 停用和跳转都会触发 flush，停用时需要一并释放设备路由。
@@ -144,20 +189,19 @@ internal class PlaybackRenderersFactory(
             }
 
             override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
-                opusTimes.clear()
-                opusTimeUs = C.TIME_UNSET
+                opus.reset(if (positionUs > streamOffsetUs) positionUs else C.TIME_UNSET)
                 flac?.flush()
                 super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
             }
 
             override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
                 super.onQueueInputBuffer(buffer)
-                if (codecInputFormat?.sampleMimeType == MimeTypes.AUDIO_OPUS) opusTimes.add(buffer.timeUs)
+                if (codecInputFormat?.sampleMimeType == MimeTypes.AUDIO_OPUS) opus.queue(buffer.timeUs)
             }
 
             override fun onProcessedOutputBuffer(presentationTimeUs: Long) {
-                super.onProcessedOutputBuffer(maxOf(presentationTimeUs, opusTimeUs))
-                opusTimeUs = C.TIME_UNSET
+                super.onProcessedOutputBuffer(maxOf(presentationTimeUs, opus.packetUs))
+                opus.processed()
             }
 
             override fun processOutputBuffer(
@@ -165,22 +209,15 @@ internal class PlaybackRenderersFactory(
                 bufferIndex: Int, bufferFlags: Int, sampleCount: Int, bufferPresentationTimeUs: Long,
                 isDecodeOnlyBuffer: Boolean, isLastBuffer: Boolean, format: Format,
             ): Boolean {
-                // 解码时间决定定位裁剪，入队时间决定末帧及 Media3 换轨。短写重入不能再次消费时间戳或裁首。
-                val preSkipUs = (format.customData as? PcmTrackEnd)?.preSkipUs ?: 0L
-                val seekPrefix = preSkipUs > 0 && bufferPresentationTimeUs < lastResetPositionUs
-                if (format.sampleMimeType == MimeTypes.AUDIO_OPUS && opusTimeUs == C.TIME_UNSET) {
-                    opusTimeUs = opusTimes.takeOpusTimeUs(bufferPresentationTimeUs, preSkipUs)
-                    if (seekPrefix) {
-                        (audioSink as PcmOutputSink).trimSeekPrefix(checkNotNull(buffer), lastResetPositionUs - bufferPresentationTimeUs)
-                    }
+                if (format.sampleMimeType == MimeTypes.AUDIO_OPUS) {
+                    val preSkipUs = (format.customData as? PcmTrackEnd)?.preSkipUs ?: 0L
+                    opus.prepare(bufferPresentationTimeUs, preSkipUs, isDecodeOnlyBuffer, buffer, audioSink as PcmOutputSink)
+                    return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex,
+                        bufferFlags, sampleCount, opus.outputUs, opus.skip, isLastBuffer, format)
                 }
                 val decoder = flac
                 val pcm = decoder != null || (codec == null && format.sourceMimeType == MimeTypes.AUDIO_RAW)
-                val timeUs = when {
-                    pcm -> maxOf(bufferPresentationTimeUs, lastResetPositionUs, clipStartUs)
-                    seekPrefix -> lastResetPositionUs + preSkipUs
-                    else -> maxOf(bufferPresentationTimeUs, opusTimeUs)
-                }
+                val timeUs = if (pcm) maxOf(bufferPresentationTimeUs, lastResetPositionUs, clipStartUs) else bufferPresentationTimeUs
                 val trimUs = timeUs - bufferPresentationTimeUs
                 val endUs = if (clipEndUs == C.TIME_UNSET) Long.MAX_VALUE else clipEndUs - bufferPresentationTimeUs
                 val output = if (decoder == null) {
@@ -191,11 +228,7 @@ internal class PlaybackRenderersFactory(
                 } catch (error: IOException) {
                     throw createRendererException(error, format, PlaybackException.ERROR_CODE_DECODING_FAILED)
                 }
-                val skip = when {
-                    pcm -> output?.limit() == 0
-                    seekPrefix -> output?.hasRemaining() == false
-                    else -> isDecodeOnlyBuffer
-                }
+                val skip = if (pcm) output?.limit() == 0 else isDecodeOnlyBuffer
                 return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, output, bufferIndex,
                     bufferFlags, sampleCount, timeUs, skip, isLastBuffer, format)
             }

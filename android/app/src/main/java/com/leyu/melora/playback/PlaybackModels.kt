@@ -432,6 +432,7 @@ data class AudioSpecification(
             "dsd" to "audio/dsd", "dsf" to "audio/dsd", "dff" to "audio/dsd",
             "flac" to "audio/flac", "alac" to "audio/alac", "ape" to "audio/ape",
             "wav" to "audio/wav", "wave" to "audio/wav", "mp3" to "audio/mpeg",
+            "m4a" to "audio/mp4", "ogg" to "audio/ogg",
             "aac" to "audio/aac", "opus" to "audio/opus", "wma" to "audio/x-ms-wma",
         )
         private val LOSSLESS_MIME_TYPES = setOf(

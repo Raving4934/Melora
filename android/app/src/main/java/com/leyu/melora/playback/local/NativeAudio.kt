@@ -24,9 +24,9 @@ internal const val MELORA_DSD_HEADER_SIZE = 32
 internal fun needsNativeProbe(uri: Uri, mime: String?, name: String? = null, cue: Boolean = false): Boolean {
     if (uri.scheme != "content" && uri.scheme != "file") return false
     val extension = (name ?: uri.lastPathSegment.orEmpty()).substringAfterLast('.', "").lowercase(Locale.ROOT)
-    if (extension in nativeExtensions || (cue && extension == "mp3")) return true
+    if (extension in nativeExtensions || (cue && extension in cueExtensions)) return true
     return when (mime?.lowercase(Locale.ROOT)) {
-        "audio/mpeg", "audio/mp4a-latm", "audio/aac" -> cue
+        "audio/mpeg", "audio/mp4a-latm", "audio/aac", "audio/opus", "audio/ogg", "application/ogg" -> cue
         "audio/ape", "audio/x-ape", "audio/monkeys-audio", "audio/alac", "audio/mp4", "audio/x-m4a",
         "audio/x-ms-wma", "audio/wma", "audio/wma-lossless", "audio/dsd", "audio/x-dsd", "audio/vnd.dsd",
         "audio/dsf", "audio/dff" -> true
@@ -34,6 +34,7 @@ internal fun needsNativeProbe(uri: Uri, mime: String?, name: String? = null, cue
     }
 }
 
+private val cueExtensions = setOf("mp3", "opus", "ogg")
 private val nativeExtensions = setOf("ape", "alac", "m4a", "mp4", "wma", "dsf", "dff")
 
 /** 打开的 native 实例只持有独立的只读 fd，调用方负责在本地文件读租约内关闭。 */
@@ -56,6 +57,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
                 6 -> "audio/dff"
                 7 -> MimeTypes.AUDIO_MPEG
                 8 -> MimeTypes.AUDIO_AAC
+                9 -> MimeTypes.AUDIO_OPUS
                 else -> error("未知扩展音频编码")
             },
             sampleRate = info[3].toInt(), bitrate = info[6].toInt().takeIf { it > 0 } ?: -1,
@@ -135,7 +137,7 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
             val rateValid = if (rawDsd) info[0] in 352_800L..6_144_000L else info[0] in 1L..768_000L
             val sampleSizeValid = rawDsd || info[8] == 2L || info[8] == 4L
             if (!rateValid || info[1] !in 1L..2L || info[2] !in 1L..Long.MAX_VALUE / 1000 ||
-                info[7] !in 1L..8L || !sampleSizeValid
+                info[7] !in 1L..9L || !sampleSizeValid
             ) {
                 NativeAudio.close(handle)
                 return null

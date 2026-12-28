@@ -11,6 +11,7 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +22,34 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class MeloraDsdExtractorTest {
+    @Test fun xingPeekOnlyMasksKnownEncoderNamesAndPreservesTrim() {
+        fun frame(encoder: String, flags: Int, tagOffset: Int): ByteArray {
+            val frame = ByteBuffer.allocate(417)
+            frame.putInt(0xFFFB9000.toInt()) // MPEG-1 Layer III，44.1 kHz 立体声。
+            frame.position(36)
+            frame.put("Xing".toByteArray()).putInt(flags)
+            frame.position(tagOffset)
+            frame.put(encoder.toByteArray())
+            frame.putInt(tagOffset + 20, (576 shl 12) or 128)
+            return frame.array()
+        }
+        for ((flags, offset) in listOf(15 to 156, 3 to 52, 0 to 44)) {
+            for (encoder in listOf("Lavc", "LAME", "Lavf", "test")) {
+                val input = frame(encoder, flags, offset)
+                val expected = input.copyOf()
+                if (encoder != "test") expected[offset] = 0
+                input.useRawXingTrim()
+                assertArrayEquals(expected, input)
+            }
+        }
+        val tag = frame("LAME", 15, 156)
+        for (other in listOf(tag.copyOf(179), tag.apply { this[36] = 0 })) {
+            val original = other.copyOf()
+            other.useRawXingTrim()
+            assertArrayEquals(original, other)
+        }
+    }
+
     @Test fun acceptsOnlyStandardDsdByteRatesFromBothFamilies() {
         for (base in listOf(44_100, 48_000)) {
             for (multiple in 0..256) {

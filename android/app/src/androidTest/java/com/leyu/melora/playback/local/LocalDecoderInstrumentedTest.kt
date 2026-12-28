@@ -136,6 +136,7 @@ class LocalDecoderInstrumentedTest {
     @Test fun compressedCueSeeksMatchSequentialPcmWithoutChangingWholeFiles() {
         for ((name, codec, frames) in listOf(
             Triple("fixture-128.mp3", "MP3", 44_100),
+            Triple("fixture-lyrics.opus", "Opus", 12_000),
             Triple("fixture-lyrics.m4a", "AAC", 12_000),
             Triple("fixture-itunsmpb-aac.m4a", "AAC", 12_000),
         )) {
@@ -532,7 +533,52 @@ class LocalDecoderInstrumentedTest {
     }
 
     @Test fun opusEosWritesOnlyAudibleFrames() {
-        assertEquals(24_000L, play(listOf(fixture("audio/fixture-lyrics.opus")), listOf(null)))
+        val song = fixture("audio/fixture-lyrics.opus")
+        // 250 ms 单声道，20 ms 一包，预跳过 6.5 ms。覆盖首包、跨包、包边界和最后一包。
+        for (seekMs in listOf(0L, 4L, 14L, 20L, 239L, 249L)) {
+            assertEquals("seek=$seekMs", (250 - seekMs) * 48 * 2, play(listOf(song), listOf(null), startMs = seekMs))
+        }
+    }
+
+    @Test fun opusSeekAfterPreparingKeepsTheLastAudibleSamples() {
+        val song = fixture("audio/fixture-lyrics.opus")
+        for (seekMs in listOf(20L, 239L, 249L)) {
+            val bytes = play(listOf(song), listOf(null), startMs = seekMs, seekWhenReady = true)
+            assertEquals("seek=$seekMs", (250 - seekMs) * 48 * 2, bytes)
+        }
+    }
+
+    @Test fun opusCueRejectsAnUnverifiedEndPage() {
+        val file = fixture("audio/fixture-lyrics.opus")
+        val data = file.readBytes()
+        file.writeBytes(data + byteArrayOf(0))
+        val uri = Uri.fromFile(file)
+        assertNull(DecodedAudio.open(context, uri, playback = true, cue = true)?.use { it.metadata })
+        assertArrayEquals(file.readBytes(), read(DataSpec(uri)))
+    }
+
+    @Test fun opusCueCutsAcrossPreSkipAndPacketEdges() {
+        val file = fixture("audio/fixture-lyrics.opus")
+        val clips = listOf(CueTrack(1, 0, 151), CueTrack(2, 151, 178), CueTrack(3, 178, null))
+        for ((clip, ms) in clips.zip(listOf(151L, 27L, 72L))) {
+            assertEquals(ms * 96, play(listOf(file), listOf("Opus"), clips = listOf(clip)))
+        }
+        assertEquals(250L * 96, play(clips.map { file }, clips.map { "Opus" }, clips = clips))
+    }
+
+    @Test fun cueWithOnlyFileNamesKeepsOneOutputAcrossContiguousCuts() {
+        val clips = listOf(CueTrack(1, 0, 70), CueTrack(2, 70, 130), CueTrack(3, 130, 200))
+        // 200 ms 单声道，24 位 ALAC 由 32 位 PCM 承载，其余样本为 16 位。
+        for ((name, codec, expectedBytes) in listOf(
+            Triple("fixture-lyrics.m4a", "AAC", 9_600L * 2),
+            Triple("fixture-alac.m4a", "ALAC", 8_820L * 4),
+            Triple("fixture-v2.wma", "WMA", 8_820L * 2),
+            Triple("scheduling-short-blocks.ogg", null, 9_600L * 2),
+        )) {
+            val file = fixture("audio/$name")
+            val bytes = play(clips.map { file }, clips.map { codec }, clips = clips)
+            assertEquals(name, expectedBytes, bytes)
+        }
     }
 
     @Test fun flacClipWritesOnlySamplesBetweenCueBoundaries() {
@@ -544,6 +590,32 @@ class LocalDecoderInstrumentedTest {
         val clips = listOf(CueTrack(1, 0, 400), CueTrack(2, 400, 413), CueTrack(3, 413, null))
         assertEquals(1_146L, play(listOf(file), listOf("MP3"), clips = listOf(clips[1])))
         assertEquals(88_200L, play(clips.map { file }, clips.map { "MP3" }, clips = clips))
+    }
+
+    @Test fun mp3UsesOriginalXingTrimWhenSwitchingTracks() {
+        val song = fixture("audio/fixture-128.mp3")
+        val bytes = play(listOf(song, song), listOf(null, null)) { format ->
+            assertEquals(576, format.encoderDelay)
+            assertEquals(1_404, format.encoderPadding)
+        }
+        assertEquals(2L * 44_100 * 2, bytes)
+    }
+
+    @Test fun mp3ShortPaddingKeepsTheSeekMapInSyncWithPcm() {
+        val song = fixture("audio/fixture-128.mp3")
+        // 该样本包含 40 个音频帧。把 Info 中的 12 位尾填充改为 128，覆盖小于 529 的情况。
+        val data = song.readBytes()
+        val tag = data.toString(Charsets.ISO_8859_1).indexOf("Lavc")
+        assertTrue(tag > 0)
+        data[tag + 22] = (data[tag + 22].toInt() and 0xF0).toByte()
+        data[tag + 23] = 128.toByte()
+        song.writeBytes(data)
+        val frames = 40 * 1152 - 576 - 128
+        val bytes = play(listOf(song), listOf(null), expectedDurationMs = frames * 1000L / 44_100) {
+            assertEquals(576, it.encoderDelay)
+            assertEquals(128, it.encoderPadding)
+        }
+        assertEquals(frames * 2L, bytes)
     }
 
     @Test fun wavClipWritesOnlySamplesBetweenCueBoundaries() {
@@ -615,6 +687,8 @@ class LocalDecoderInstrumentedTest {
         codecs: List<String?>,
         startMs: Long = 0,
         clips: List<CueTrack> = emptyList(),
+        seekWhenReady: Boolean = false,
+        expectedDurationMs: Long? = null,
         checkSelected: ((Format) -> Unit)? = null,
     ): Long {
         val items = files.mapIndexed { index, file ->
@@ -640,6 +714,12 @@ class LocalDecoderInstrumentedTest {
                 val measuring = RenderersFactory { handler, video, audio, text, metadata ->
                     renderers.createRenderers(handler, video, audio, text, metadata).map { renderer ->
                         if (renderer !== probe.renderer) renderer else object : ForwardingRenderer(renderer) {
+                            override fun resetPosition(positionUs: Long, sampleStreamIsResetToKeyFrame: Boolean) {
+                                super.resetPosition(positionUs, sampleStreamIsResetToKeyFrame)
+                                // 准备期间可能已写入首批 PCM，只统计实际定位后的输出。
+                                if (seekWhenReady) totalBytes = 0L
+                            }
+
                             override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
                                 val before = probe.snapshot
                                 super.render(positionUs, elapsedRealtimeUs)
@@ -667,18 +747,30 @@ class LocalDecoderInstrumentedTest {
                         }
                     }
                     override fun onPlayerError(error: PlaybackException) { failure = error; done.countDown() }
+                    private var seekPending = seekWhenReady
+
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (seekPending && playbackState == Player.STATE_READY) {
+                            seekPending = false
+                            player.seekTo(startMs)
+                            player.play()
+                        }
                         if (playbackState == Player.STATE_ENDED) done.countDown()
                     }
                 })
-                player.setMediaItems(items, 0, startMs)
+                player.setMediaItems(items, 0, if (seekWhenReady) 0L else startMs)
                 player.prepare()
-                player.play()
+                if (!seekWhenReady) player.play()
             }
             assertTrue("播放未结束", done.await(25, TimeUnit.SECONDS))
             failure?.let { throw it }
             if (clips.size > 1) assertEquals("同源分轨不应重开音轨", 1, opened)
             checkSelected?.invoke(requireNotNull(selected))
+            if (expectedDurationMs != null) {
+                var durationMs = C.TIME_UNSET
+                instrumentation.runOnMainSync { durationMs = player.duration }
+                assertEquals(expectedDurationMs, durationMs)
+            }
             items.forEachIndexed { index, item ->
                 val result = requireNotNull(TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri))
                 assertEquals(files[index].name, codecs[index], result.decodedSource?.codecLabel)

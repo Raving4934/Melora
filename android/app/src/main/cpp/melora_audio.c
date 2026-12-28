@@ -16,6 +16,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avstring.h>
+#include <libavutil/crc.h>
 #include <libavutil/dict.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/mathematics.h>
@@ -41,6 +42,7 @@ enum MeloraCodec {
     CODEC_DFF,
     CODEC_MP3,
     CODEC_AAC,
+    CODEC_OPUS,
 };
 
 typedef struct MeloraAudio {
@@ -136,6 +138,8 @@ static int64_t seek_input(void *context, int64_t offset, int whence)
 static enum MeloraCodec supported_codec(const char *container, enum AVCodecID id, bool cue)
 {
     // 仅分轨需要在裁剪之前解开完整的压缩帧，整曲仍由平台解码。
+    if (cue && id == AV_CODEC_ID_OPUS && strcmp(container, "ogg") == 0)
+        return CODEC_OPUS;
     if (cue && id == AV_CODEC_ID_MP3 && strcmp(container, "mp3") == 0)
         return CODEC_MP3;
     if (cue && id == AV_CODEC_ID_AAC && av_match_name("mov", container))
@@ -192,7 +196,7 @@ static bool pick_stream(MeloraAudio *audio, bool cue)
             audio->stream = stream;
         }
     }
-    if (!audio->stream || (mov && audio_tracks != 1))
+    if (!audio->stream || ((mov || audio->codec == CODEC_OPUS) && audio_tracks != 1))
         return false;
 
     for (unsigned index = 0; index < format->nb_streams; index++) {
@@ -233,7 +237,7 @@ static int source_bit_depth(const MeloraAudio *audio)
 {
     if (is_dsd(audio))
         return 1;
-    if (audio->codec == CODEC_WMA || audio->codec == CODEC_MP3 || audio->codec == CODEC_AAC)
+    if (audio->codec == CODEC_WMA || audio->codec == CODEC_MP3 || audio->codec == CODEC_AAC || audio->codec == CODEC_OPUS)
         return 0;
     const int raw_depth = audio->decoder->bits_per_raw_sample;
     if (raw_depth > 0 && raw_depth <= 32)
@@ -266,8 +270,62 @@ static int64_t aac_gapless_frames(const MeloraAudio *audio, int64_t frames)
     return (int64_t)samples;
 }
 
+// 串接的 Ogg 可能复用同一个 AVStream，但末页的采样位置只属于最后一段。
+// 只接受首尾同一条逻辑流的分轨。用独立的短读检查末页，不改变解码器的读取位置。
+static int64_t opus_frames(const MeloraAudio *audio)
+{
+    enum { HEADER = 27, MAX_PAGE = HEADER + 255 + 255 * 255 };
+    const AVStream *stream = audio->stream;
+    const int64_t origin = stream->start_time;
+    const int skip = stream->codecpar->initial_padding;
+    uint8_t first[HEADER];
+    if (origin < 0 || skip < 0 || stream->time_base.num != 1 || stream->time_base.den != 48000 ||
+        audio->output_rate != 48000 || audio->length < HEADER ||
+        pread(audio->fd, first, HEADER, audio->start_offset) != HEADER ||
+        memcmp(first, "OggS", 4) || first[4] || first[5] != 2)
+        return -1;
+
+    int64_t frames = -1;
+    const int size = FFMIN(audio->length, MAX_PAGE);
+    uint8_t *tail = av_malloc(size);
+    if (!tail)
+        return -1;
+    const int64_t offset = audio->start_offset + audio->length - size;
+    if (pread(audio->fd, tail, size, offset) == size) {
+        for (int i = size - HEADER; i >= 0; i--) {
+            uint8_t *page = tail + i;
+            if (memcmp(page, "OggS", 4) || page[4] || (page[5] & ~1) != 4)
+                continue;
+            int bytes = HEADER + page[26];
+            if (bytes > size - i)
+                continue;
+            for (int j = 0; j < page[26]; j++)
+                bytes += page[HEADER + j];
+            if (bytes != size - i)
+                continue;
+            const uint32_t crc = AV_RB32(page + 22);
+            AV_WB32(page + 22, 0);
+            const uint32_t actual = av_crc(av_crc_get_table(AV_CRC_32_IEEE), 0, page, bytes);
+            AV_WB32(page + 22, crc);
+            if (actual != crc)
+                continue;
+            const uint64_t end = AV_RL64(page + 6);
+            if (AV_RL32(page + 14) != AV_RL32(first + 14) || end > INT64_MAX || (int64_t)end <= origin)
+                break;
+            const int64_t span = (int64_t)end - origin;
+            if (stream->duration == (int64_t)end || stream->duration == span)
+                frames = span - skip;
+            break;
+        }
+    }
+    av_free(tail);
+    return frames;
+}
+
 static int64_t duration_frames(const MeloraAudio *audio)
 {
+    if (audio->codec == CODEC_OPUS)
+        return opus_frames(audio);
     const AVRational output_time_base = {1, audio->output_rate};
     /* DSF 采样数只由 data 块承载；块末的对齐填充和后附 ID3 都不能增加时长。 */
     if (audio->codec == CODEC_DSF) {
@@ -552,9 +610,9 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length, boo
         audio->decoder->sample_rate <= 0 || audio->decoder->ch_layout.nb_channels <= 0)
         goto failed;
 
-    // HE-AAC 的扩展采样率和多声道 AAC 留给平台，避免降混或改变输出规格。
-    if (audio->codec == CODEC_AAC &&
-        (audio->decoder->profile != AV_PROFILE_AAC_LOW || audio->decoder->ch_layout.nb_channels > 2))
+    // HE-AAC 的扩展采样率和多声道分轨留给平台，避免降混或改变输出规格。
+    if ((audio->codec == CODEC_AAC && audio->decoder->profile != AV_PROFILE_AAC_LOW) ||
+        ((audio->codec == CODEC_OPUS || audio->codec == CODEC_AAC) && audio->decoder->ch_layout.nb_channels > 2))
         goto failed;
 
     audio->raw_dsd = want_raw_dsd &&
@@ -578,6 +636,8 @@ static MeloraAudio *open_audio(int fd, int64_t start_offset, int64_t length, boo
     }
     audio->total_frames = duration_frames(audio);
     if (audio->total_frames <= 0 || fill_pcm(audio) <= 0)
+        goto failed;
+    if (audio->codec == CODEC_OPUS && audio->origin_pts != audio->stream->start_time)
         goto failed;
     audio->deadline = 0;
     return audio;
