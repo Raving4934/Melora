@@ -34,13 +34,18 @@ class PlaybackSpeedSeamTest {
                     val cut = 12_007 + 17 * phase
                     val pcm = sine(cut + 12_003, channels, phase)
                     val raw = renderSections(referenceChain(), pcm, channels, cut, target)
+                    // 仍由 Media3 独立校验时长和脉冲，反相稳态样本与独立起播的两段对照。
+                    val steady = if (channels == 1) raw else Sections(
+                        stereoSegment(pcm.copyOf(cut * channels), 1.25f),
+                        stereoSegment(pcm.copyOfRange(cut * channels, pcm.size), target),
+                    )
                     val fixed = renderSections(PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), pcm, channels, cut, target)
                     assertEquals(raw.before.size, fixed.before.size)
                     assertEquals(raw.after.size, fixed.after.size)
                     val stableOffset = CHANNEL_WINDOW_FRAMES * channels
-                    assertArrayEquals(raw.before.copyOf(raw.before.size - stableOffset),
+                    assertArrayEquals(steady.before.copyOf(steady.before.size - stableOffset),
                         fixed.before.copyOf(fixed.before.size - stableOffset))
-                    assertArrayEquals(raw.after.copyOfRange(stableOffset, raw.after.size),
+                    assertArrayEquals(steady.after.copyOfRange(stableOffset, steady.after.size),
                         fixed.after.copyOfRange(stableOffset, fixed.after.size))
 
                     val steadyP99 = steadyDifferenceP99(raw.before, channels)
@@ -131,11 +136,21 @@ class PlaybackSpeedSeamTest {
             this[cut * channels] = 28_000
             this[cut * channels + 1] = -22_000
         }
+        val start = cut * channels
         val raw = renderSections(referenceChain(), pcm, channels, cut, target = 1.25f, initialSpeed = 1f)
         val fixed = renderSections(PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), pcm, channels, cut,
             target = 1.25f, initialSpeed = 1f)
-        assertArrayEquals(raw.before, fixed.before)
-        assertArrayEquals(raw.after, fixed.after)
+        assertEquals(raw.after.size, fixed.after.size)
+        assertArrayEquals(pcm.copyOf(start), fixed.before)
+        assertArrayEquals(pcm.copyOfRange(start, start + channels), fixed.after.copyOf(channels))
+        assertArrayEquals(stereoSegment(pcm.copyOfRange(start, pcm.size), 1.25f), fixed.after)
+    }
+
+    // 反相声道混合后相消，Rust 会改用左声道找周期并调整重叠位置。
+    private fun stereoSegment(samples: ShortArray, speed: Float): ShortArray {
+        if (speed == 1f) return samples
+        val pcm = Pipeline(PlaybackAudioProcessorChain(PcmEffectsAudioProcessor()), 2, speed)
+        return (pcm.write(samples) + pcm.drain()).also { pcm.reset() }
     }
 
     @Test
