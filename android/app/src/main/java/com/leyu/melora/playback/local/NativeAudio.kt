@@ -38,16 +38,16 @@ private val nativeExtensions = setOf("ape", "alac", "m4a", "mp4", "wma", "dsf", 
 
 /** 打开的 native 实例只持有独立的只读 fd，调用方负责在本地文件读租约内关闭。 */
 internal class DecodedAudio private constructor(private var handle: Long, info: LongArray) : Closeable {
-    private val rate = info[0].toInt()
-    private val channels = info[1].toInt()
-    private val frames = info[2]
-    private val codec = info[7].toInt()
-    private val sampleSize = info[8].toInt()
-    private val isRawDsd = sampleSize == 1 && (codec == 4 || codec == 6) && channels == 2
-    private val frameSize = channels * sampleSize
+    data class Layout(
+        val rate: Int, val channels: Int, val frames: Long, val codec: Int, val sampleSize: Int, val sourceLength: Long,
+    )
+
+    val layout = Layout(info[0].toInt(), info[1].toInt(), info[2], info[7].toInt(), info[8].toInt(), info[9])
+    private val isRawDsd = layout.sampleSize == 1 && (layout.codec == 4 || layout.codec == 6) && layout.channels == 2
+    private val frameSize = layout.channels * layout.sampleSize
     val metadata = LocalAudioFileMetadata(
         AudioSpecification(
-            when (codec) {
+            when (layout.codec) {
                 1 -> "audio/ape"
                 2 -> "audio/alac"
                 3 -> "audio/x-ms-wma"
@@ -61,15 +61,15 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
             sampleRate = info[3].toInt(), bitrate = info[6].toInt().takeIf { it > 0 } ?: -1,
             bitDepth = info[4].toInt().takeIf { it > 0 } ?: -1, channelCount = info[5].toInt(),
         ),
-        frames * 1000L / rate,
+        layout.frames * 1000L / layout.rate,
     )
 
     // PCM 使用标准 WAV/RF64；立体声 DSD 使用内部 MDSD 原始帧头，绝不伪装成普通 WAV PCM。
     private val header by lazy {
-        if (isRawDsd) dsdHeader(rate, channels, frames, codec)
-        else pcmHeader(rate, channels, sampleSize, frames)
+        if (isRawDsd) dsdHeader(layout.rate, layout.channels, layout.frames, layout.codec)
+        else pcmHeader(layout.rate, layout.channels, layout.sampleSize, layout.frames)
     }
-    val length: Long get() = header.size + frames * frameSize
+    val length: Long get() = header.size + layout.frames * frameSize
     private var position = 0L
 
     @Synchronized
@@ -113,12 +113,15 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
 
     companion object {
 
-        fun open(context: Context, uri: Uri, playback: Boolean, cue: Boolean = false): DecodedAudio? {
+        fun open(
+            context: Context, uri: Uri, playback: Boolean, cue: Boolean = false, knownLayout: Layout? = null,
+        ): DecodedAudio? {
             if (uri.scheme != "file" && uri.scheme != "content") return null
-            val info = LongArray(9)
+            val info = LongArray(10)
             val handle = try {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
-                    NativeAudio.open(fd.parcelFileDescriptor.fd, fd.startOffset, fd.length, info, playback, cue)
+                    NativeAudio.open(fd.parcelFileDescriptor.fd, fd.startOffset, fd.length, info, playback, cue,
+                        knownLayout?.frames ?: 0L)
                 } ?: return null
             } catch (_: IOException) {
                 return null
@@ -137,14 +140,21 @@ internal class DecodedAudio private constructor(private var handle: Long, info: 
                 NativeAudio.close(handle)
                 return null
             }
-            return DecodedAudio(handle, info)
+            val audio = DecodedAudio(handle, info)
+            if (knownLayout != null && audio.layout != knownLayout) {
+                audio.close()
+                return null
+            }
+            return audio
         }
     }
 }
 
 private object NativeAudio {
     init { System.loadLibrary("melora_audio") }
-    external fun open(fd: Int, startOffset: Long, length: Long, info: LongArray, playback: Boolean, cue: Boolean): Long
+    external fun open(
+        fd: Int, startOffset: Long, length: Long, info: LongArray, playback: Boolean, cue: Boolean, knownFrames: Long,
+    ): Long
     external fun read(handle: Long, target: ByteArray, offset: Int, size: Int): Int
     external fun seek(handle: Long, sample: Long): Boolean
     external fun close(handle: Long)

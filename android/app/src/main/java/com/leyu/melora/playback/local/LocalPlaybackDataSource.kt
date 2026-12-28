@@ -11,6 +11,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.leyu.melora.playback.TrackRegistry
+import java.io.IOException
 
 /** 在文件读租约内打开扩展格式，常见格式和网络请求原样交给默认数据源。 */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -18,8 +19,11 @@ internal class LocalPlaybackDataSource(
     private val context: Context,
     private val upstream: DataSource,
 ) : DataSource {
+    private class CueSelection(val resolution: TrackRegistry.Resolution, val layout: DecodedAudio.Layout?)
+
     private val pcm = PcmSource()
     private var active: DataSource = upstream
+    private var cueSelection: CueSelection? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -28,23 +32,37 @@ internal class LocalPlaybackDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
+        var selection: CueSelection? = null
         if (uri.scheme == "file" || uri.scheme == "content") {
             val resolution = dataSpec.customData as? TrackRegistry.Resolution
-            val song = resolution?.localFile ?: LocalMediaStore.findByUri(uri.toString())
-            val type = song?.mimeType ?: if (uri.scheme == "content") {
-                runCatching { context.contentResolver.getType(uri) }.getOrNull()
-            } else null
-            val cue = resolution?.cue == true
-            if (needsNativeProbe(uri, type, song?.probedDocumentName, cue)) {
-                val audio = DecodedAudio.open(context, uri, playback = true, cue = cue)
-                if (audio != null) {
-                    pcm.audio = audio
-                    active = pcm
-                    resolution?.decodedSource = audio.metadata.spec
+            val cue = resolution?.takeIf { it.cue }
+            val previous = cueSelection?.takeIf { it.resolution === cue }
+            val audio = if (previous != null) {
+                // 重开的字节位置来自此播放期的 seekMap，沿用首次成功打开的布局。
+                previous.layout?.let { layout ->
+                    DecodedAudio.open(context, uri, playback = true, cue = true, knownLayout = layout)
+                        ?: throw IOException("本地分轨音频无法重新打开")
                 }
+            } else {
+                val song = resolution?.localFile ?: LocalMediaStore.findByUri(uri.toString())
+                val type = song?.mimeType ?: if (uri.scheme == "content") {
+                    runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                } else null
+                val decoded = if (needsNativeProbe(uri, type, song?.probedDocumentName, cue != null)) {
+                    DecodedAudio.open(context, uri, playback = true, cue = cue != null)
+                } else null
+                selection = cue?.let { CueSelection(it, decoded?.layout) }
+                decoded
+            }
+            if (audio != null) {
+                pcm.audio = audio
+                active = pcm
+                resolution?.decodedSource = audio.metadata.spec
             }
         }
-        return active.open(dataSpec)
+        val length = active.open(dataSpec)
+        if (selection != null) cueSelection = selection
+        return length
     }
 
     override fun getUri(): Uri? = active.uri

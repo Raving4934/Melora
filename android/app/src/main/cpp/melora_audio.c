@@ -2,10 +2,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <jni.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -27,7 +29,7 @@ enum {
     OPEN_TIMEOUT_US = 5 * AV_TIME_BASE,
     SEEK_TIMEOUT_US = 3 * AV_TIME_BASE,
     READ_TIMEOUT_US = 5 * AV_TIME_BASE,
-    INFO_SIZE = 9,
+    INFO_SIZE = 10,
 };
 
 enum MeloraCodec {
@@ -240,6 +242,30 @@ static int source_bit_depth(const MeloraAudio *audio)
     return coded_depth > 0 && coded_depth <= 32 ? coded_depth : 0;
 }
 
+static int64_t aac_gapless_frames(const MeloraAudio *audio, int64_t frames)
+{
+    const AVDictionaryEntry *tag = av_dict_get(audio->format->metadata, "iTunSMPB", NULL, AV_DICT_MATCH_CASE);
+    uint64_t reserved, priming, padding, samples;
+    int end[4];
+    if (!tag || frames <= 0 ||
+        sscanf(tag->value, "%16"SCNx64"%n %16"SCNx64"%n %16"SCNx64"%n %16"SCNx64"%n",
+               &reserved, &end[0], &priming, &end[1], &padding, &end[2], &samples, &end[3]) != 4)
+        return frames;
+    for (int i = 0; i < 4; i++) {
+        const char next = tag->value[end[i]];
+        if ((i < 3 || next) && !av_isspace(next))
+            return frames;
+    }
+
+    // 无编辑列表时，容器时长仍包含解码器按 iTunSMPB 丢弃的首尾样本。
+    // 同时写入两种标记的文件通常已把 duration 缩到有效区间。
+    if (!samples || samples >= (uint64_t)frames ||
+        priming != (uint64_t)audio->stream->codecpar->initial_padding ||
+        priming > (uint64_t)frames - samples || padding != (uint64_t)frames - samples - priming)
+        return frames;
+    return (int64_t)samples;
+}
+
 static int64_t duration_frames(const MeloraAudio *audio)
 {
     const AVRational output_time_base = {1, audio->output_rate};
@@ -263,6 +289,8 @@ static int64_t duration_frames(const MeloraAudio *audio)
         frames = av_rescale_q(audio->stream->duration, audio->stream->time_base, output_time_base);
     if (frames <= 0 && audio->format->duration > 0)
         frames = av_rescale_q(audio->format->duration, AV_TIME_BASE_Q, output_time_base);
+    if (audio->codec == CODEC_AAC)
+        frames = aac_gapless_frames(audio, frames);
     return frames > 0 ? frames : -1;
 }
 
@@ -578,7 +606,8 @@ static int64_t measure_tail_frames(MeloraAudio *audio)
 }
 
 JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_open(
-    JNIEnv *env, jobject self, jint fd, jlong start_offset, jlong length, jlongArray info, jboolean playback, jboolean cue)
+    JNIEnv *env, jobject self, jint fd, jlong start_offset, jlong length, jlongArray info,
+    jboolean playback, jboolean cue, jlong known_frames)
 {
     (void)self;
     if (!info || (*env)->GetArrayLength(env, info) < INFO_SIZE)
@@ -589,20 +618,22 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_open(
     const bool estimated_mp3 = audio->codec == CODEC_MP3 &&
         audio->format->duration_estimation_method == AVFMT_DURATION_FROM_BITRATE;
     if (playback && (audio->codec == CODEC_WMA || audio->codec == CODEC_WMA_LOSSLESS || estimated_mp3)) {
-        const int64_t frames = measure_tail_frames(audio);
-        if (!frames) {
-            close_audio(audio);
-            return 0;
-        }
-        audio->deadline = av_gettime_relative() + SEEK_TIMEOUT_US;
-        if (seek_audio(audio, 0, 0) <= 0) {
-            close_audio(audio);
-            audio = open_audio(fd, start_offset, length, cue);
-            if (!audio)
+        if (known_frames <= 0) {
+            known_frames = measure_tail_frames(audio);
+            if (!known_frames) {
+                close_audio(audio);
                 return 0;
+            }
+            audio->deadline = av_gettime_relative() + SEEK_TIMEOUT_US;
+            if (seek_audio(audio, 0, 0) <= 0) {
+                close_audio(audio);
+                audio = open_audio(fd, start_offset, length, cue);
+                if (!audio)
+                    return 0;
+            }
+            audio->deadline = 0;
         }
-        audio->deadline = 0;
-        audio->total_frames = frames;
+        audio->total_frames = known_frames;
     }
 
     const int64_t source_rate = (int64_t)audio->decoder->sample_rate * (is_dsd(audio) ? 8 : 1);
@@ -617,6 +648,7 @@ JNIEXPORT jlong JNICALL Java_com_leyu_melora_playback_local_NativeAudio_open(
         declared_bitrate > 0 ? declared_bitrate : FFMAX(audio->decoder->bit_rate, 0),
         audio->codec,
         audio->frame_bytes / audio->output_channels,
+        audio->length,
     };
     (*env)->SetLongArrayRegion(env, info, 0, INFO_SIZE, values);
     if ((*env)->ExceptionCheck(env)) {

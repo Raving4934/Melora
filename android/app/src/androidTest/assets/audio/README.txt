@@ -21,6 +21,10 @@ Generated 660 Hz tones for embedded lyrics write and readback tests.
 ffmpeg -f lavfi -i sine=frequency=660:sample_rate=48000:duration=0.25 -metadata title=Melora -c:a aac -movflags +faststart -b:a 48k fixture-lyrics.m4a
 ffmpeg -f lavfi -i sine=frequency=660:sample_rate=48000:duration=0.25 -metadata title=Melora -c:a libopus -b:a 48k fixture-lyrics.opus
 
+AAC-LC CUE fixture with padding signaled by iTunSMPB. The container declares 14,336 PCM sample frames, including 12,000 audible frames.
+ffmpeg -f lavfi -i sine=frequency=733:sample_rate=48000:duration=0.25 -map_metadata -1 itunsmpb-input.wav
+fdkaac -G 0 -b 48000 -o fixture-itunsmpb-aac.m4a itunsmpb-input.wav
+
 Generated tones for native playback, seeking, and system decoder handoff.
 ffmpeg -f lavfi -i sine=frequency=532:sample_rate=44100:duration=1 -sample_fmt s32p -c:a alac fixture-alac.m4a
 ffmpeg -f lavfi -i sine=frequency=382:sample_rate=44100:duration=1 -c:a wmav2 -b:a 96k fixture-v2.wma

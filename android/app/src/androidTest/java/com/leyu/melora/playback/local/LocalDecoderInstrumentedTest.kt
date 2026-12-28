@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -136,6 +137,7 @@ class LocalDecoderInstrumentedTest {
         for ((name, codec, frames) in listOf(
             Triple("fixture-128.mp3", "MP3", 44_100),
             Triple("fixture-lyrics.m4a", "AAC", 12_000),
+            Triple("fixture-itunsmpb-aac.m4a", "AAC", 12_000),
         )) {
             val file = fixture("audio/$name")
             val uri = Uri.fromFile(file)
@@ -146,6 +148,7 @@ class LocalDecoderInstrumentedTest {
                 val spec = DataSpec(TrackRegistry.songUri(track.uid))
                 val pcm = read(spec)
                 assertEquals(name, 44 + frames * 2, pcm.size)
+                assertEquals(name, frames * 2, ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).getInt(40))
                 assertEquals(codec, TrackRegistry.resolved(track.uid, spec.uri)?.decodedSource?.codecLabel)
                 for (offset in listOf(44, 45, 4_139, pcm.size - 1, 44)) {
                     val end = minOf(pcm.size, offset + 1_031)
@@ -156,6 +159,38 @@ class LocalDecoderInstrumentedTest {
                 TrackRegistry.forget(listOf(track.uid))
             }
         }
+    }
+
+    @Test fun cueMp3KeepsItsByteLayoutAcrossReopens() {
+        val file = fixture("audio/fixture-128.mp3")
+        // 跳过此夹具的 ID3 和 Info 帧，保留不带时长表的完整 MPEG 音频帧。
+        val original = file.readBytes().let { it.copyOfRange(528, it.size) }
+        file.writeBytes(original)
+        val uri = Uri.fromFile(file)
+        val resolution = TrackRegistry.Resolution("local", "localmedia", localUri = uri.toString(), cue = true)
+        val spec = DataSpec.Builder().setUri(uri).setCustomData(resolution).build()
+        val source = LocalPlaybackDataSource(context, DefaultDataSource.Factory(context).createDataSource())
+        val pcm = read(spec, source)
+        assertEquals(44 + 46_080 * 2, pcm.size)
+        val offset = 50_003
+        val range = spec.subrange(offset.toLong(), 511)
+        val expected = pcm.copyOfRange(offset, offset + 511)
+        assertArrayEquals(expected, read(range, source))
+
+        // 先改变源长度，再让原生探测失败。两种情况都不能用 WAV 的偏移去找 MP3 字节。
+        val nearStart = spec.subrange(48, 511)
+        file.appendBytes(byteArrayOf(0))
+        assertThrows(IOException::class.java) { read(nearStart, source) }
+        val undecodable = ByteArray(original.size)
+        file.writeBytes(undecodable)
+        assertThrows(IOException::class.java) { read(nearStart, source) }
+
+        val fallback = LocalPlaybackDataSource(context, DefaultDataSource.Factory(context).createDataSource())
+        val fallbackSpec = spec.buildUpon().setCustomData(resolution.copy()).build()
+        assertArrayEquals(undecodable, read(fallbackSpec, fallback))
+        file.writeBytes(original)
+        assertArrayEquals(expected, read(range, source))
+        assertArrayEquals(original.copyOfRange(44, 555), read(fallbackSpec.subrange(44, 511), fallback))
     }
 
     @Test fun alacRangeIsSampleAccurateIncludingUnalignedOffsetsAndEndOfInput() {
@@ -473,8 +508,7 @@ class LocalDecoderInstrumentedTest {
         assertArrayEquals(before.copyOfRange(54321, 54832), read(spec.subrange(54321, 511)))
     }
 
-    private fun read(spec: DataSpec): ByteArray {
-        val source = factory.createDataSource()
+    private fun read(spec: DataSpec, source: DataSource = factory.createDataSource()): ByteArray {
         val result = ByteArrayOutputStream()
         try {
             source.open(spec)
