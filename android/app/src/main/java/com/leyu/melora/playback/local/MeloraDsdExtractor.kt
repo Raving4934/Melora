@@ -19,6 +19,10 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.flac.FlacExtractor
+import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.ogg.OggExtractor
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -39,25 +43,34 @@ internal fun meloraExtractorsFactory(): ExtractorsFactory {
         val base = defaults.createExtractors()
         Array(base.size + 1) { index ->
             if (index == 0) return@Array MeloraDsdExtractor()
-            val extractor = base[index - 1]
-            if (extractor is FlacExtractor) SeekableFlacExtractor(extractor) else extractor
+            when (val extractor = base[index - 1]) {
+                is FlacExtractor, is OggExtractor, is MatroskaExtractor, is Mp4Extractor, is FragmentedMp4Extractor ->
+                    SeekableFlacExtractor(extractor)
+                else -> extractor
+            }
         }
     }
 }
 
 // Media3 的 SampleQueue 对 audio/flac 会整帧丢弃定位点之前的数据。
-// 仅在内部标记裸 FLAC 帧需要预读，让队列保留覆盖定位点的帧交给解码器裁剪。
+// 仅标记容器内的 FLAC 音轨，让队列保留覆盖定位点的帧交给解码器裁剪。
 private const val MELORA_FLAC_MIME_TYPE = "audio/x-melora-flac"
 internal val Format.sourceMimeType: String?
     get() = if (sampleMimeType == MELORA_FLAC_MIME_TYPE) MimeTypes.AUDIO_FLAC else sampleMimeType
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private class SeekableFlacExtractor(source: FlacExtractor) : ForwardingExtractor(source) {
+private class SeekableFlacExtractor(source: Extractor) : ForwardingExtractor(source) {
     override fun init(output: ExtractorOutput) {
         super.init(object : ForwardingExtractorOutput(output) {
-            override fun track(id: Int, type: Int) = object : ForwardingTrackOutput(super.track(id, type)) {
-                override fun format(format: Format) {
-                    super.format(format.buildUpon().setSampleMimeType(MELORA_FLAC_MIME_TYPE).build())
+            override fun track(id: Int, type: Int): TrackOutput {
+                val target = super.track(id, type)
+                if (type != C.TRACK_TYPE_AUDIO) return target
+                return object : ForwardingTrackOutput(target) {
+                    override fun format(format: Format) {
+                        super.format(if (format.sampleMimeType == MimeTypes.AUDIO_FLAC) {
+                            format.buildUpon().setSampleMimeType(MELORA_FLAC_MIME_TYPE).build()
+                        } else format)
+                    }
                 }
             }
         })

@@ -394,7 +394,8 @@ data class AudioSpecification(
             if (format.sampleMimeType == com.leyu.melora.playback.local.MELORA_DSD_MIME_TYPE) {
                 return AudioSpecification("audio/dsd", format.sampleRate * 8, format.averageBitrate, bitDepth = 1, channelCount = format.channelCount)
             }
-            return AudioSpecification(format.sourceMimeType, format.sampleRate, format.averageBitrate, pcmDepth(format.pcmEncoding), format.channelCount)
+            val bitDepth = format.flacStreamInfo()?.bitsPerSample ?: pcmDepth(format.pcmEncoding)
+            return AudioSpecification(format.sourceMimeType, format.sampleRate, format.averageBitrate, bitDepth, format.channelCount)
         }
 
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

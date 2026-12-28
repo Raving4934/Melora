@@ -8,18 +8,21 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ForwardingRenderer
+import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.MeloraDataSourceFactory
 import com.leyu.melora.playback.PlaybackController
-import com.leyu.melora.playback.AudioOutputProbe
 import com.leyu.melora.playback.AudioOutputSignal
+import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.DsdToPcmPipeline
 import com.leyu.melora.playback.EmbeddedLyrics
@@ -95,6 +98,12 @@ class LocalDecoderInstrumentedTest {
                 val sampleBytes = expected.size / 32
                 decoder.decode(input.apply { position(1) }, 250).get()
                 assertEquals(20 * sampleBytes - 1, decoder.decode(input, 250).remaining())
+                val clip = decoder.decode(input.apply { position(1) }, 250, 500)
+                assertEquals(12 * sampleBytes, clip.position())
+                assertEquals(24 * sampleBytes, clip.limit())
+                clip.get()
+                assertEquals(12 * sampleBytes - 1, decoder.decode(input).remaining())
+                assertEquals(0, decoder.decode(input.apply { position(1) }, 500, 500).limit())
                 assertEquals(0, decoder.decode(input.apply { position(1) }, 667).limit())
                 assertEquals(sampleBytes, decoder.decode(input.apply { position(1) }, 646).remaining())
                 decoder.flush()
@@ -450,36 +459,100 @@ class LocalDecoderInstrumentedTest {
         play(files.map { fixture("audio/$it") }, listOf("ALAC", null, "WMA", null))
     }
 
-    @Test fun flacSeekInsideFinalBlockWritesOnlyRemainingSamples() {
-        // 1 秒的 48 kHz 单声道静音，最后一个 FLAC 块从 960 ms 开始。
+    @Test fun flacClipWritesOnlySamplesBetweenCueBoundaries() {
         val file = fixture("audio/fixture-16.flac")
-        assertEquals(20L * 48 * 2, play(listOf(file), listOf(null), startMs = 980))
+        fun bytes(vararg cuts: Long, seek: Long = 0): Long {
+            val clips = cuts.asList().zipWithNext { start, end ->
+                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()
+            }
+            return play(clips.map { file }, clips.map { null }, startMs = seek, clips = clips)
+        }
+        // 两个切点均在同一个 96 ms 的块内。逐段检查，不能由相邻轨的多写和少写抵消。
+        assertEquals(400L * 96, bytes(0, 400))
+        assertEquals(13L * 96, bytes(400, 413))
+        assertEquals(9L * 96, bytes(400, 413, seek = 4))
+        assertEquals(587L * 96, bytes(413, 1000))
+        assertEquals(96_000L, bytes(0, 400, 413, 1000))
+        assertEquals(96_000L, bytes(0, 400, 800, 1000))
+    }
+
+    @Test fun flacSeekKeepsTheOverlappingBlockAcrossContainers() {
+        // 同一秒 48 kHz 单声道静音，最后一个 FLAC 块从 960 ms 开始。
+        for (name in listOf("fixture-16.flac", "fixture-16-flac.ogg", "fixture-16-flac.m4a", "fixture-16-flac.mka")) {
+            val file = fixture("audio/$name")
+            for (start in listOf(500L, 980L)) {
+                assertEquals("$name at $start", (1000 - start) * 48 * 2, play(listOf(file), listOf(null), start))
+            }
+        }
+    }
+
+    @Test fun unsupportedDefaultFlacTrackFallsBackToPlayableAac() {
+        val file = fixture("audio/fixture-flac-fallback.mka")
+        val bytes = play(listOf(file), listOf(null)) { format ->
+            assertEquals(MimeTypes.AUDIO_AAC, format.sampleMimeType)
+            assertEquals(48_000, format.sampleRate)
+        }
+        assertTrue(bytes > 0)
+    }
+
+    @Test fun mp4FlacReportsSourceDepthIndependentlyOfDeviceOutput() {
+        val file = fixture("audio/fixture-24-flac.m4a")
+        val bytes = play(listOf(file), listOf(null)) { format ->
+            assertEquals(MimeTypes.AUDIO_FLAC, format.sourceMimeType)
+            assertEquals(24, AudioSpecification.fromFormat(format).bitDepth)
+        }
+        assertTrue(bytes > 0)
     }
 
     private fun play(
         files: List<File>,
         codecs: List<String?>,
         startMs: Long = 0,
+        clips: List<MediaItem.ClippingConfiguration> = emptyList(),
+        checkSelected: ((Format) -> Unit)? = null,
     ): Long {
-        val items = files.map { file ->
-            val uid = "local_" + root.name + file.name
+        val items = files.mapIndexed { index, file ->
+            val uid = "local_" + root.name + file.name + index
             val raw = JSONObject().put("localUri", Uri.fromFile(file).toString())
             TrackRegistry.register(UiTrack(uid, file.name, "", "", LocalSong.SOURCE, raw = raw))
-            MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid)).build()
+            MediaItem.Builder().setMediaId(uid).setUri(TrackRegistry.songUri(uid))
+                .apply { if (clips.isNotEmpty()) setClippingConfiguration(clips[index]) }.build()
         }
         val done = CountDownLatch(1)
         var failure: PlaybackException? = null
+        var selected: Format? = null
         lateinit var player: ExoPlayer
-        lateinit var probe: AudioOutputProbe
+        var totalBytes = 0L
         try {
             instrumentation.runOnMainSync {
                 val effects = PcmEffectsAudioProcessor()
                 val renderers = PlaybackRenderersFactory(context, effects)
-                probe = renderers.outputProbe
-                player = ExoPlayer.Builder(context, renderers)
+                val probe = renderers.outputProbe
+                // 预读下一轨、重开输出都会清零探针。在播放线程逐轮累计，不能只看末轨快照。
+                val measuring = RenderersFactory { handler, video, audio, text, metadata ->
+                    renderers.createRenderers(handler, video, audio, text, metadata).map { renderer ->
+                        if (renderer !== probe.renderer) renderer else object : ForwardingRenderer(renderer) {
+                            override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+                                val before = probe.snapshot
+                                super.render(positionUs, elapsedRealtimeUs)
+                                probe.sample(head = null, minimumFrames = 1)
+                                val after = probe.snapshot
+                                totalBytes += after.writtenBytes -
+                                    if (after.generation == before.generation) before.writtenBytes else 0L
+                            }
+                        }
+                    }.toTypedArray()
+                }
+                player = ExoPlayer.Builder(context, measuring)
                     .setMediaSourceFactory(DefaultMediaSourceFactory(factory, meloraExtractorsFactory())).build()
                 player.volume = 0f
                 player.addListener(object : Player.Listener {
+                    override fun onTracksChanged(tracks: Tracks) {
+                        for (group in tracks.groups) {
+                            if (group.type != C.TRACK_TYPE_AUDIO) continue
+                            for (i in 0 until group.length) if (group.isTrackSelected(i)) selected = group.getTrackFormat(i)
+                        }
+                    }
                     override fun onPlayerError(error: PlaybackException) { failure = error; done.countDown() }
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_ENDED) done.countDown()
@@ -491,16 +564,12 @@ class LocalDecoderInstrumentedTest {
             }
             assertTrue("播放未结束", done.await(25, TimeUnit.SECONDS))
             failure?.let { throw it }
+            checkSelected?.invoke(requireNotNull(selected))
             items.forEachIndexed { index, item ->
                 val result = requireNotNull(TrackRegistry.resolved(item.mediaId, item.localConfiguration?.uri))
                 assertEquals(files[index].name, codecs[index], result.decodedSource?.codecLabel)
             }
-            lateinit var sample: androidx.media3.exoplayer.PlayerMessage
-            instrumentation.runOnMainSync {
-                sample = player.createMessage(probe.renderer).setType(AudioOutputProbe.CHECK_OUTPUT).send()
-            }
-            assertTrue(sample.blockUntilDelivered(5_000))
-            return probe.snapshot.writtenBytes
+            return totalBytes
         } finally {
             instrumentation.runOnMainSync { player.release() }
             TrackRegistry.forget(items.map { it.mediaId })

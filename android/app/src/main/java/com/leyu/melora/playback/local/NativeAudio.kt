@@ -7,8 +7,9 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.extractor.FlacStreamMetadata
 import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.FLAC_STREAM_INFO_HEADER_BYTES
+import com.leyu.melora.playback.playableFlacStreamInfo
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -166,19 +167,11 @@ internal class NativeFlacDecoder(format: Format) : Closeable {
     val pcmFormat: Format
     private val pcm: ByteBuffer
     private val frameBytes: Int
+    private val maxBlockDurationUs: Long
     private var handle: Long
 
     init {
-        val header = format.initializationData.firstOrNull() ?: throw IOException("FLAC 缺少初始化数据")
-        val prefix = ByteBuffer.wrap(header)
-        // fLaC 标识后紧跟 34 字节 STREAMINFO，忽略最后一个元数据块标志。
-        if (header.size < 42 || prefix.getInt(0) != 0x664c6143 || (prefix.getInt(4) and Int.MAX_VALUE) != 34) {
-            throw IOException("FLAC 缺少 STREAMINFO")
-        }
-        val info = FlacStreamMetadata(header, 8)
-        if (info.bitsPerSample !in 4..32 || info.sampleRate !in 4_000..768_000 || info.maxBlockSizeSamples < 16) {
-            throw IOException("FLAC 音频规格无效")
-        }
+        val info = format.playableFlacStreamInfo() ?: throw IOException("FLAC 音频规格无效")
         val width = ((info.bitsPerSample + 7) / 8).coerceAtLeast(2)
         val encoding = when (width) {
             2 -> C.ENCODING_PCM_16BIT
@@ -195,23 +188,30 @@ internal class NativeFlacDecoder(format: Format) : Closeable {
             .setInitializationData(emptyList()).setSampleRate(info.sampleRate).setChannelCount(info.channels)
             .setChannelMask(mask).setPcmEncoding(encoding).build()
         frameBytes = info.channels * width
+        maxBlockDurationUs = info.maxBlockSizeSamples * 1_000_000L / info.sampleRate
         pcm = ByteBuffer.allocateDirect(info.maxBlockSizeSamples * frameBytes).order(ByteOrder.nativeOrder())
         pcm.limit(0)
-        handle = NativeAudio.flacOpen(header.copyOfRange(8, 42))
+        handle = NativeAudio.flacOpen(format.initializationData.first().copyOfRange(8, FLAC_STREAM_INFO_HEADER_BYTES))
         if (handle == 0L) throw IOException("FLAC 解码器初始化失败")
     }
 
-    fun decode(input: ByteBuffer, trimUs: Long = 0): ByteBuffer {
+    // 两个边界都相对原始帧起点取最近的样本，避免相邻 CUE 分轨重叠或漏掉一个样本。
+    private fun byteOffset(timeUs: Long): Int {
+        if (timeUs <= 0) return 0
+        if (timeUs > maxBlockDurationUs) return pcm.capacity()
+        return ((timeUs * pcmFormat.sampleRate + 500_000) / 1_000_000).toInt() * frameBytes
+    }
+
+    fun decode(input: ByteBuffer, trimUs: Long = 0, endUs: Long = Long.MAX_VALUE): ByteBuffer {
         if (!input.hasRemaining()) return pcm
-        // 帧时间戳按微秒取整。只有新包能裁剪，短写重试须保留已消费的位置。
-        val skip = (trimUs * pcmFormat.sampleRate + 500_000) / 1_000_000
-        if (skip >= pcm.capacity() / frameBytes) {
+        val start = byteOffset(trimUs)
+        val end = byteOffset(endUs)
+        if (start >= end) {
             pcm.limit(0)
         } else {
             val size = NativeAudio.flacDecode(handle, input, input.position(), input.remaining(), pcm)
             if (size <= 0) throw IOException("FLAC 帧解码失败 ($size)")
-            val offset = skip.toInt() * frameBytes
-            if (offset >= size) pcm.limit(0) else pcm.limit(size).position(offset)
+            if (start >= size) pcm.limit(0) else pcm.limit(minOf(size, end)).position(start)
         }
         input.position(input.limit())
         return pcm

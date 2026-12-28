@@ -4,6 +4,7 @@ import android.net.Uri
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
+import android.os.Build
 import androidx.test.filters.SdkSuppress
 import org.junit.Assume.assumeTrue
 import android.os.SystemClock
@@ -11,13 +12,18 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SinglePeriodTimeline
@@ -28,6 +34,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.local.pcmHeader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +174,97 @@ class PcmOutputInstrumentedTest {
             assertFalse(bytes.hasRemaining())
         }
         processor.reset()
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun androidPcm24FallsBackToFloatThen16BitOnlyOnRejection() {
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_24BIT).setSampleRate(48_000).setChannelCount(2).build()
+        // 左右样本的最低位均非零，Float32 必须保留该位。
+        val pcm24 = byteArrayOf(1, 0, 0x40, -1, -1, -0x41)
+        val expected = listOf(
+            C.ENCODING_PCM_24BIT to pcm24,
+            C.ENCODING_PCM_FLOAT to ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                .putFloat(0x400001 / 8_388_608f).putFloat(-0x400001 / 8_388_608f).array(),
+            C.ENCODING_PCM_16BIT to byteArrayOf(-1, 0x3f, 1, -0x40),
+        )
+        for ((index, result) in expected.withIndex()) {
+            val (encoding, samples) = result
+            val outputs = RecordingOutputs(encoding)
+            val sink = PcmOutputSink(outputs, effects, AudioOutputProbe(), PcmOutputRoute(context, effects) { }, { null })
+            try {
+                sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+                val buffer = ByteBuffer.allocateDirect(pcm24.size).order(ByteOrder.LITTLE_ENDIAN)
+                buffer.put(pcm24).flip()
+                assertTrue(sink.handleBuffer(buffer, 0, 1))
+                sink.playToEndOfStream()
+                assertEquals(expected.take(index + 1).map { it.first }, outputs.requestedEncodings)
+                assertArrayEquals("PCM encoding $encoding", samples, outputs.written.toByteArray())
+            } finally {
+                sink.release()
+            }
+        }
+    }
+
+    private class RecordingOutputs(private val acceptedEncoding: Int) : AudioOutputProvider {
+        val requestedEncodings = mutableListOf<Int>()
+        val written = ByteArrayOutputStream()
+
+        override fun getFormatSupport(config: AudioOutputProvider.FormatConfig) =
+            AudioOutputProvider.FormatSupport.Builder()
+                .setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY).build()
+
+        override fun getOutputConfig(spec: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
+            val encoding = spec.format.pcmEncoding
+            requestedEncodings += encoding
+            if (encoding == C.ENCODING_PCM_FLOAT && acceptedEncoding == C.ENCODING_PCM_16BIT) {
+                throw AudioOutputProvider.ConfigurationException("Float32 unavailable")
+            }
+            return AudioOutputProvider.OutputConfig.Builder().setEncoding(encoding)
+                .setSampleRate(spec.format.sampleRate)
+                .setChannelMask(Util.getAudioTrackChannelConfig(spec.format.channelCount))
+                .setBufferSize(8_192).setAudioSessionId(spec.audioSessionId)
+                .setAudioAttributes(spec.audioAttributes).build()
+        }
+
+        override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+            if (config.encoding != acceptedEncoding) throw AudioOutputProvider.InitializationException()
+            return object : AudioOutput {
+                override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+                    val bytes = ByteArray(buffer.remaining())
+                    buffer.get(bytes)
+                    written.write(bytes)
+                    return true
+                }
+
+                override fun getAudioSessionId() = config.audioSessionId
+                override fun getSampleRate() = config.sampleRate
+                override fun getPositionUs() = Long.MAX_VALUE
+                override fun getBufferSizeInFrames() = 1_024L
+                override fun getPlaybackParameters() = PlaybackParameters.DEFAULT
+                override fun isOffloadedPlayback() = false
+                override fun isStalled() = false
+                override fun play() = Unit
+                override fun pause() = Unit
+                override fun stop() = Unit
+                override fun flush() = Unit
+                override fun release() = Unit
+                override fun setVolume(volume: Float) = Unit
+                override fun addListener(listener: AudioOutput.Listener) = Unit
+                override fun removeListener(listener: AudioOutput.Listener) = Unit
+                override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = Unit
+                override fun setOffloadDelayPadding(delayInFrames: Int, paddingInFrames: Int) = Unit
+                override fun setOffloadEndOfStream() = Unit
+                override fun attachAuxEffect(effectId: Int) = Unit
+                override fun setAuxEffectSendLevel(level: Float) = Unit
+                override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) = Unit
+            }
+        }
+
+        override fun addListener(listener: AudioOutputProvider.Listener) = Unit
+        override fun removeListener(listener: AudioOutputProvider.Listener) = Unit
+        override fun release() = Unit
     }
 
     /** 全零样本。仅连接 USB DAC 时核对系统的真实支持列表，不能用音量衰减模拟原始输出。 */
@@ -405,8 +503,8 @@ class PcmOutputInstrumentedTest {
                 player.prepare()
                 player.play()
             }
-            val first = await(0) { it.decoded.startsWith("24 bit") }
-            assertTrue(first.output, first.output.startsWith("24 bit") || first.output.startsWith("Float32"))
+            val first = await(0) { it.output.isNotEmpty() }
+            assertWideTrackFormat(first, 24)
             assertTrue(first.output.contains(" · 96 kHz · "))
             val opened = tracks.get()
             main { player.pause(); player.seekTo(1300); player.play() }
@@ -438,19 +536,13 @@ class PcmOutputInstrumentedTest {
             await(0) { it.output == first.output && !it.processing.contains("1.5") }
             assertEquals("切速不应重建音轨", opened, tracks.get())
             main { player.seekTo(1, 5000) }
-            val second = await(1) { it.decoded.startsWith("32 bit") }
-            assertFalse(second.output, second.output.startsWith("16 bit"))
+            assertWideTrackFormat(await(1) { it.output.isNotEmpty() }, 32)
             await(2) { it.output.startsWith("16 bit") }
             effects.select(manual.preset)
             await(2) { it.output.startsWith("16 bit") && hall in it.processing && it.processing.contains(eq, ignoreCase = true) }
             effects.select(AudioEffects.preset(AudioEffects.OFF))
             main { player.seekTo(3, 0) }
-            val last = await(3) { it.output.isNotEmpty() }
-            assertEquals(last.decoded.substringAfter(" · "), last.output.substringAfter(" · "))
-            assertTrue(last.decoded, last.decoded.startsWith("24 bit"))
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                assertTrue(last.output, last.output.startsWith("24 bit"))
-            }
+            assertWideTrackFormat(await(3) { it.output.isNotEmpty() }, 24)
             main { player.seekTo(player.duration - 400) }
             val until = SystemClock.elapsedRealtime() + 4000
             while (main { player.playbackState != Player.STATE_ENDED } && SystemClock.elapsedRealtime() < until) {
@@ -462,5 +554,14 @@ class PcmOutputInstrumentedTest {
             (files + flac).forEach { it.delete() }
         }
         assertNull(signal.get())
+    }
+
+    private fun assertWideTrackFormat(state: OutputSignal, sourceBits: Int) {
+        val decoded = "$sourceBits bit"
+        val actual = state.output.substringBefore(" · ")
+        assertEquals(decoded, state.decoded.substringBefore(" · "))
+        assertEquals(state.decoded.substringAfter(" · "), state.output.substringAfter(" · "))
+        val native = Build.VERSION.SDK_INT >= 31 && actual == decoded
+        assertTrue("${state.decoded} -> ${state.output}", native || actual == "Float32" || actual == "16 bit")
     }
 }

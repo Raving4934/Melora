@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Timeline
@@ -29,6 +30,14 @@ import com.leyu.melora.playback.usb.selectDsdOutputMode
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun Timeline.mediaItemForPeriod(uid: Any?): MediaItem? {
+    val index = getIndexOfPeriod(uid ?: return null)
+    if (index == C.INDEX_UNSET) return null
+    val window = getPeriod(index, Timeline.Period()).windowIndex
+    return getWindow(window, Timeline.Window()).mediaItem
+}
+
 /** 在 Media3 配置输入时固定文件身份，后续排空、换设备及 DSD 交接都沿用该输入。 */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
@@ -41,13 +50,7 @@ internal class PlaybackInput(config: AudioSink.AudioSinkConfig) {
         .setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(sourceEncoding)
         .setSampleRate(if (format.sampleRate % 44_100 == 0) 88_200 else 96_000).build()
     private val channels = mapping?.length() ?: pcm.channelCount
-    val key = config.mediaPeriodId?.let { period ->
-        val timeline = config.timeline
-        val index = timeline.getIndexOfPeriod(period.periodUid)
-        if (index == C.INDEX_UNSET) return@let null
-        val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
-        timeline.getWindow(window, Timeline.Window()).mediaItem.signalKey()
-    }
+    val key = config.timeline.mediaItemForPeriod(config.mediaPeriodId?.periodUid)?.signalKey()
 
     fun preferredPcm(wide: Boolean): Format {
         val encoding = when (sourceEncoding) {

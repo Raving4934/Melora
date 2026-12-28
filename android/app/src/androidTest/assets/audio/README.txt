@@ -5,6 +5,13 @@ ffmpeg -f lavfi -i anullsrc=r=44100:cl=mono -t 1 -c:a libmp3lame -b:a 128k fixtu
 These three files include metadata: title=Fixture, artist=Test Artist, album=Fixture Album.
 Used only in the instrumentation APK for actual format/deduplication/publication tests.
 
+FLAC seek, source precision and track selection (same silence remuxed without re-encoding).
+ffmpeg -i fixture-16.flac -c copy -strict experimental -f mp4 fixture-16-flac.m4a
+ffmpeg -i fixture-16.flac -c copy fixture-16-flac.ogg
+ffmpeg -i fixture-16.flac -c copy fixture-16-flac.mka
+ffmpeg -i fixture-24.flac -c copy -strict experimental -f mp4 fixture-24-flac.m4a
+ffmpeg -f lavfi -i anullsrc=r=3000:cl=mono -f lavfi -i anullsrc=r=48000:cl=mono -map 0:a:0 -map 1:a:0 -t 1 -c:a:0 flac -sample_fmt:a:0 s16 -c:a:1 aac -b:a:1 128k -disposition:a:0 default -disposition:a:1 0 fixture-flac-fallback.mka
+
 fixture-24-no-comments.flac copies STREAMINFO and the original audio frames from
 fixture-24.flac. Remove its Vorbis comment and padding blocks and mark STREAMINFO
 as the last metadata block. Used to check FLAC audio specifications when neither

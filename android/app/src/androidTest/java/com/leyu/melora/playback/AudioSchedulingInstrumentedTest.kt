@@ -93,9 +93,11 @@ class AudioSchedulingInstrumentedTest {
         await(fixture, "后向seek后播放头真正推进") {
             fixture.player.isPlaying && fixture.player.currentPosition > backward.positionMs + 100L && concertApplied(fixture)
         }
-        for (speed in listOf(1.5f, 3f, 0.75f, 1f)) {
+        for (requested in listOf(1.5f, 3f, 0.75f, 1f)) {
+            // 保留超上限请求，核对音频时钟回报的实际倍速和合法小数倍速。
+            val speed = requested.coerceAtMost(MAX_PLAYBACK_SPEED)
             val reportsBeforeChange = fixture.effects.size
-            onMain { fixture.player.setPlaybackSpeed(speed) }
+            onMain { fixture.player.setPlaybackSpeed(requested) }
             // 参数回调先于Sonic重配；旧Applied不能证明这次flush已结束，必须等本轮的新回报。
             await(fixture, "倍速 $speed 的PCM重配完成") {
                 fixture.player.isPlaying && fixture.player.playbackParameters.speed == speed &&

@@ -2,6 +2,7 @@ package com.leyu.melora.playback
 
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -117,12 +118,84 @@ class AudioSpecificationTest {
         assertEquals("HI-RES", spec.qualityBadge?.label)
     }
 
+    @Test
+    fun selectedFlacReadsBitDepthFromStreamInfo() {
+        val containerTrack = format("audio/flac", initializationData = listOf(flacHeader()))
+        val nativeTrack = format(
+            "audio/x-melora-flac",
+            pcmEncoding = C.ENCODING_PCM_24BIT,
+            initializationData = listOf(flacHeader(bitDepth = 20)),
+        )
+
+        val containerSpec = AudioSpecification.fromFormat(containerTrack)
+        assertEquals(24, containerSpec.bitDepth)
+        assertEquals("HI-RES", containerSpec.qualityBadge?.label)
+        assertEquals(20, AudioSpecification.fromFormat(nativeTrack).bitDepth)
+    }
+
+    @Test
+    fun nonFlacFormatsDoNotReadFlacStreamInfo() {
+        val format = format(
+            "audio/raw",
+            pcmEncoding = C.ENCODING_PCM_16BIT,
+            initializationData = listOf(flacHeader()),
+        )
+
+        assertEquals(16, AudioSpecification.fromFormat(format).bitDepth)
+        assertNull(format.playableFlacStreamInfo())
+    }
+
+    @Test
+    fun malformedOrMissingStreamInfoCannotDeclareFlacPlaybackSupport() {
+        assertNull(format("audio/flac").playableFlacStreamInfo())
+        val header = flacHeader()
+        val malformedHeaders = listOf(
+            header.copyOf(header.size - 1),
+            header.copyOf().apply { this[0] = 0 },
+            header.copyOf().apply { this[4] = 4 },
+            header.copyOf().apply { this[7] = 35 },
+            flacHeader(sampleRate = 0),
+            flacHeader(bitDepth = 3),
+        )
+
+        for (malformed in malformedHeaders) {
+            val format = format("audio/flac", initializationData = listOf(malformed))
+            assertNull(format.playableFlacStreamInfo())
+            assertEquals(Format.NO_VALUE, AudioSpecification.fromFormat(format).bitDepth)
+        }
+    }
+
+    @Test
+    fun flacPlaybackRequiresSupportedSampleRateAndBlockSize() {
+        for (rate in listOf(PCM_PROCESSING_RATES.first, 768_000)) {
+            val header = flacHeader(sampleRate = rate, maxBlockSize = 16).apply { this[4] = 0 }
+            val format = format("audio/flac", initializationData = listOf(header))
+            assertEquals(rate, format.playableFlacStreamInfo()?.sampleRate)
+        }
+
+        for (header in listOf(flacHeader(sampleRate = 3_000), flacHeader(sampleRate = 768_001), flacHeader(maxBlockSize = 15))) {
+            val format = format("audio/flac", initializationData = listOf(header))
+            assertNull(format.playableFlacStreamInfo())
+            assertEquals(24, parseFlacAudioMetadata(header)?.spec?.bitDepth)
+        }
+    }
+
+    private fun flacHeader(sampleRate: Int = 44_100, bitDepth: Int = 24, maxBlockSize: Int = 4_096): ByteArray =
+        ByteArray(FLAC_STREAM_INFO_HEADER_BYTES).apply {
+            "664c614380000022".hexToByteArray().copyInto(this)
+            val streamInfo = (sampleRate.toLong() shl 44) or (1L shl 41) or
+                ((bitDepth - 1L) shl 36) or sampleRate.toLong()
+            ByteBuffer.wrap(this).putShort(8, maxBlockSize.toShort()).putShort(10, maxBlockSize.toShort())
+                .putLong(18, streamInfo)
+        }
+
     private fun format(
         mimeType: String,
         averageBitrate: Int = Format.NO_VALUE,
         peakBitrate: Int = Format.NO_VALUE,
         pcmEncoding: Int = Format.NO_VALUE,
         channelCount: Int = Format.NO_VALUE,
+        initializationData: List<ByteArray> = emptyList(),
     ): Format = Format.Builder()
         .setSampleMimeType(mimeType)
         .setSampleRate(44_100)
@@ -130,5 +203,6 @@ class AudioSpecificationTest {
         .setPeakBitrate(peakBitrate)
         .setPcmEncoding(pcmEncoding)
         .setChannelCount(channelCount)
+        .setInitializationData(initializationData)
         .build()
 }
