@@ -1215,6 +1215,23 @@ class LocalMediaTest {
         assertEquals(songs, search.filter("春日"))
     }
 
+    @Test fun localSearchNarrowsByPositionAndRestoresCandidatesWhenQueryWidens() {
+        val title = localSong("a", title = "Blue Whale")
+        val artist = localSong("b", title = "First", artist = "Blue")
+        val fileName = localSong("b", title = "Blue", uri = "file:///Blue-Whale.mp3")
+        val library = listOf(artist, title, fileName, title)
+        val search = LocalSongSearch(library)
+        assertEquals(library, search.filter("blue"))
+        val narrowed = search.filter("blue whale")
+        assertEquals(listOf(title, title), narrowed)
+        assertTrue(search.filter("  BLUE WHALE  ") === narrowed)
+        assertTrue(search.filter("blue whale?").isEmpty())
+        assertTrue(search.filter("blue whale?!").isEmpty())
+        assertEquals(narrowed, search.filter("blue whale"))
+        assertEquals(library, search.filter("blue"))
+        assertEquals(listOf(fileName), search.filter("blue-whale.mp3"))
+    }
+
     private fun withIndexFiles(test: (File, Context) -> Unit) {
         val root = Files.createTempDirectory("local-index-recovery").toFile()
         val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }

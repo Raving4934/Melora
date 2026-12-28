@@ -5,30 +5,49 @@ import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.AudioQualityBadge
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.text.Normalizer
+import java.util.BitSet
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReferenceArray
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 一次搜索只对应一份有序曲库。换词时新旧查询可并行，只规整实际查到的字段。 */
+/** 一份搜索只对应一个有序曲库快照。查询收窄时沿用上次命中的位置。 */
 internal class LocalSongSearch(private val songs: List<LocalSong>) {
     private val fields = arrayOf<(LocalSong) -> String>(
         LocalSong::title, LocalSong::artist, LocalSong::album, { it.uri.substringAfterLast('/') },
     )
     private val keys by lazy { AtomicReferenceArray<String>(songs.size * fields.size) }
+    @Volatile private var last: Match? = null
+
+    private class Match(val query: String, val slots: BitSet, val songs: List<LocalSong>)
 
     fun filter(query: String): List<LocalSong> {
         val text = query.trim().lowercase(Locale.ROOT)
         if (text.isEmpty()) return songs
+        val previous = last
+        if (previous?.query == text) return previous.songs
+        val candidates = previous?.slots?.takeIf { text.contains(previous.query) }
+        val matches = BitSet()
+        val result = ArrayList<LocalSong>()
         val cache = keys
-        return songs.filterIndexed { index, song ->
-            for (field in fields.indices) {
-                val slot = index * fields.size + field
-                val key = cache[slot] ?: fields[field](song).lowercase(Locale.ROOT).also { cache.lazySet(slot, it) }
-                if (text in key) return@filterIndexed true
+        // 新词包含旧词时，旧词首次命中之前的字段也不可能命中新词。
+        var slot = candidates?.nextSetBit(0) ?: 0
+        while (slot in 0 until cache.length()) {
+            val position = slot / fields.size
+            val song = songs[position]
+            val end = (position + 1) * fields.size
+            for (i in slot until end) {
+                val key = cache[i] ?: fields[i % fields.size](song).lowercase(Locale.ROOT).also { cache.lazySet(i, it) }
+                if (text in key) {
+                    matches.set(i)
+                    result.add(song)
+                    break
+                }
             }
-            false
+            slot = candidates?.nextSetBit(end) ?: end
         }
+        last = Match(text, matches, result)
+        return result
     }
 }
 
