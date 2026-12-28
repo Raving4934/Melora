@@ -127,6 +127,21 @@ class RebufferRecoveryTest {
         assertEquals(FIND_ALTERNATIVE, tick(81_000))
     }
 
+    @Test fun settingsAndSeekabilityAreRecheckedWhenARecoveryResultArrives() {
+        var seekable = true
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            when (method.name) {
+                "isCurrentMediaItemSeekable" -> seekable
+                else -> error("意外读取 ${method.name}")
+            }
+        } as Player
+        assertTrue(player.canUseRebufferSource(true, "flac") { "flac" })
+        assertFalse(player.canUseRebufferSource(true, "flac") { "128k" })
+        assertFalse(player.canUseRebufferSource(false, "flac") { "flac" })
+        seekable = false
+        assertFalse(player.canUseRebufferSource(true, "flac") { "flac" })
+    }
+
     @Test fun localTracksNeverStartNetworkRecovery() {
         played()
         for (time in 1000L..60_000L step 500) assertEquals(NONE, tick(time, online = false))

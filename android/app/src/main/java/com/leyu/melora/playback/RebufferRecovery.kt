@@ -175,10 +175,16 @@ internal val Player.wantsPlayback: Boolean
 internal val Player.isRecoverableBuffering: Boolean
     get() = wantsPlayback && playbackState == Player.STATE_BUFFERING
 
+internal fun Player.isBufferingWindow(expected: PlaybackWindow): Boolean =
+    isRecoverableBuffering && expected.isSameItem(currentPlaybackWindow())
+
+internal inline fun Player.canUseRebufferSource(
+    autoSwitch: Boolean, expectedQuality: String, currentQuality: () -> String,
+): Boolean = autoSwitch && isCurrentMediaItemSeekable && expectedQuality == currentQuality()
+
 /** 换资源而非换歌曲：保留队列/当前位置，不调用play覆盖暂停；只在仍重缓冲时接管。 */
 internal fun restartBufferedMediaItem(player: Player, expected: PlaybackWindow, selectSource: () -> Boolean): Boolean {
-    if (!player.isRecoverableBuffering ||
-        !expected.isSameItem(player.currentPlaybackWindow()) || !selectSource()) return false
+    if (!player.isBufferingWindow(expected) || !selectSource()) return false
     val index = player.currentMediaItemIndex
     val position = player.currentPosition.coerceAtLeast(0)
     player.stop() // 清掉旧读取/缓冲，但保留队列与playWhenReady；不在URI中塞入第二条资源路由。

@@ -710,6 +710,15 @@ object PlaybackController {
                 val preference = NetworkState.playQuality(context)
                 val generation = recoveryGeneration
                 val resolverGeneration = SourceResolver.cacheGeneration
+                val key = item.playbackSlotKey()
+                fun isCurrentAttempt(): Boolean =
+                    generation == recoveryGeneration && controller === player && controller?.isConnected == true &&
+                        resolverGeneration == SourceResolver.cacheGeneration &&
+                        TrackRegistry.slot(key) === slot && slot.resolution === resolution &&
+                        player.canUseRebufferSource(MeloraSettings.autoSwitchSource.value, preference) {
+                            NetworkState.playQuality(context)
+                        }
+
                 rebufferRecovery.attemptStarted(previousResource)
                 val excludedResources = rebufferRecovery.excludedResources
                 recoveryJob = scope.launch(start = CoroutineStart.LAZY) {
@@ -719,11 +728,10 @@ object PlaybackController {
                             SourceResolver.resolve(context, song, quality, allowSwitch = true,
                                 purpose = SourceResolver.Purpose.REBUFFER, excludedResources = excludedResources)
                         }
-                        if (generation != recoveryGeneration || controller !== player ||
-                            !MeloraSettings.autoSwitchSource.value || !player.isCurrentMediaItemSeekable ||
-                            NetworkState.playQuality(context) != preference) return@launch
-                        if (restartBufferedMediaItem(player, window) {
-                            slot.reselect(resolution, TrackRegistry.NextSource.Alternative(preference, alternative, resolverGeneration))
+                        if (isCurrentAttempt() && restartBufferedMediaItem(player, window) {
+                            slot.reselect(
+                                resolution, TrackRegistry.NextSource.Alternative(preference, alternative, resolverGeneration),
+                            )
                         }) {
                             completed = true
                             showMessage("当前音源较慢，已尝试同音质备用资源", Kind.Recovery)
@@ -731,9 +739,7 @@ object PlaybackController {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        if (generation == recoveryGeneration && player.isRecoverableBuffering &&
-                            window.isSameItem(player.currentPlaybackWindow())
-                        ) {
+                        if (isCurrentAttempt() && player.isBufferingWindow(window)) {
                             completed = true
                             showMessage("当前音源较慢，可继续缓存或手动降低音质", Kind.Recovery)
                         }
