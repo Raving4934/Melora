@@ -8,12 +8,15 @@ import com.leyu.melora.playback.DeletedLocalFiles
 import com.leyu.melora.playback.NativeDsp
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.replaceFile
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sha256Hex
 import com.leyu.melora.playback.writeFileAtomically
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.nio.file.Files
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -36,6 +40,8 @@ import org.json.JSONObject
  */
 object LocalMediaStore {
     private const val FILE_NAME = "local_media.json"
+    private const val RECOVERY_SUFFIX = ".recovery"
+    private const val READ_BUFFER_SIZE = 32 * 1024
     private const val DURATION_TOLERANCE_MS = 5_000L
     private val lock = Any()
     private val audioSpecificationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,18 +61,35 @@ object LocalMediaStore {
             _songs.value = value.songs
         }
     @Volatile private var appContext: Context? = null
+    // 读取或建索引中途失败时，保留上次发布的快照，并阻止写入覆盖磁盘原件。
+    private var indexNeedsRead = false
 
-    fun init(context: Context) {
+    fun init(context: Context) = synchronized(lock) {
         val app = context.applicationContext
         appContext = app
-        val loaded = readIndex(File(app.filesDir, FILE_NAME))
-        synchronized(lock) {
-            val prepared = prepareIndex(loaded)
-            if (prepared.songs != loaded) persist(prepared.songs)
-            durableBeforeEnrichment = null
-            index = prepared
-            refreshLibrary()
+        loadIndexLocked(app)
+    }
+
+    private fun loadIndexLocked(context: Context) {
+        indexNeedsRead = true
+        val prepared = try {
+            val loaded = readIndex(File(context.filesDir, FILE_NAME))
+            prepareIndex(loaded).also { if (it.songs != loaded) persist(it.songs) }
+        } catch (error: OutOfMemoryError) {
+            throw IOException("内存不足，无法读取本地曲库索引", error)
         }
+        publishIndexLocked(prepared)
+        refreshLibrary()
+    }
+
+    private fun retryIndexReadLocked() {
+        if (indexNeedsRead) appContext?.let(::loadIndexLocked)
+    }
+
+    private fun publishIndexLocked(prepared: PreparedIndex) {
+        indexNeedsRead = false
+        durableBeforeEnrichment = null
+        index = prepared
     }
 
     fun setScanning(value: Boolean) { scanning.value = value }
@@ -86,6 +109,7 @@ object LocalMediaStore {
     internal fun discardIndexEntry(id: String) = mutate { songs -> songs.filterNot { it.id == id } }
 
     internal fun removeDeleted(files: DeletedLocalFiles) = synchronized(lock) {
+        retryIndexReadLocked()
         commitLocked(index.songs.filterNot { it.id in files.ids || it.uri in files.uris }, files)
     }
 
@@ -104,6 +128,7 @@ object LocalMediaStore {
         modifiedAt: Long = 0L,
     ): LocalSong = synchronized(lock) {
         require(uri.isNotBlank()) { "下载文件 URI 不能为空" }
+        retryIndexReadLocked()
         val current = index.songs
         val existing = findByUri(uri)
         val registered = buildDownloadedSong(
@@ -130,6 +155,7 @@ object LocalMediaStore {
         require(song.id == expected.id && song.uri == expected.uri)
         return retryIndexWrite { retry ->
             synchronized(lock) {
+                retryIndexReadLocked()
                 val latest = index.byId[expected.id]
                 if (latest == null || !expected.sameTagVersion(latest)) {
                     // 索引可能已提交，失败的是后续用户库保存。重试只能刷新已提交版本的引用。
@@ -197,19 +223,45 @@ object LocalMediaStore {
     /** 捕获一次扫描/补全使用的索引基线；提交时会在同一锁内与当前索引三方合并。 */
     internal fun snapshot(): PreparedIndex = synchronized(lock) { index }
 
+    internal fun snapshotForScan(): PreparedIndex = synchronized(lock) {
+        try {
+            retryIndexReadLocked()
+        } catch (_: InvalidIndexException) {
+            // 原件格式损坏时仍可扫描所有来源，以便归档原件后重建。
+        }
+        index
+    }
+
     /**
      * 在索引锁内合并 baseline、单次 IO 得到的 scanned 与当前索引：
      * - baseline 中存在、当前已删除的条目不重新加入；
      * - 当前相对 baseline 的更新优先保留；
      * - 扫描开始后新增的当前条目和本次扫描新发现的条目都保留。
      * 读取失败的来源由扫描器回填其 baseline 条目，因此不会被误判为空来源而清除。
+     * 从损坏索引重建时返回 true，扫描器据此跳过本轮队列清理。
      */
     internal fun commitScanned(
         baseline: PreparedIndex,
         scanned: List<LocalSong>,
         missing: List<LocalMediaReference> = emptyList(),
-    ) = synchronized(lock) {
+        canRebuild: Boolean = false,
+    ): Boolean = synchronized(lock) {
+        val rebuilding = try {
+            retryIndexReadLocked()
+            false
+        } catch (error: InvalidIndexException) {
+            if (!canRebuild) throw error
+            true
+        }
         val merged = mergeScanned(baseline, scanned)
+        if (rebuilding) {
+            val prepared = prepareIndex(merged)
+            preserveUnreadableIndex(File(checkNotNull(appContext).filesDir, FILE_NAME))
+            persist(prepared.songs)
+            publishIndexLocked(prepared)
+            refreshLibrary()
+            return@synchronized true
+        }
         val confirmed = missing.takeIf { it.isNotEmpty() }?.let {
             val remainingIds = merged.mapTo(hashSetOf(), LocalSong::id)
             val remainingUris = merged.mapTo(hashSetOf(), LocalSong::uri)
@@ -217,10 +269,18 @@ object LocalMediaStore {
             DeletedLocalFiles(deleted.mapTo(hashSetOf(), LocalMediaReference::id), deleted.mapTo(hashSetOf(), LocalMediaReference::uri))
         }
         commitLocked(merged, confirmed, rescan = true)
-        appContext?.let { pruneLocalFillFiles(it, index.songs) }
+        appContext?.let { context ->
+            // 恢复文件可能仍引用原索引的歌词和封面。
+            val recoveryFiles = context.filesDir.list { _, name ->
+                name.startsWith("$FILE_NAME.") && name.endsWith(RECOVERY_SUFFIX)
+            }
+            if (recoveryFiles?.isEmpty() == true) pruneLocalFillFiles(context, index.songs)
+        }
+        false
     }
 
     internal fun publishScannedSpecifications(baseline: PreparedIndex, scanned: List<LocalSong>) = synchronized(lock) {
+        retryIndexReadLocked()
         val merged = mergeScanned(baseline, scanned)
         if (merged != index.songs) {
             val prepared = prepareIndex(merged)
@@ -230,6 +290,7 @@ object LocalMediaStore {
     }
 
     internal fun saveScannedSpecifications() = synchronized(lock) {
+        retryIndexReadLocked()
         val before = durableBeforeEnrichment ?: return@synchronized
         try {
             persist(index.songs)
@@ -358,6 +419,7 @@ object LocalMediaStore {
     }
 
     private fun mutate(transform: (List<LocalSong>) -> List<LocalSong>) = synchronized(lock) {
+        retryIndexReadLocked()
         commitLocked(transform(index.songs))
     }
 
@@ -366,8 +428,7 @@ object LocalMediaStore {
         val prepared = updated.takeUnless { it == previous.songs }?.let(::prepareIndex)?.takeUnless { it.songs == previous.songs }
         if (prepared != null) {
             persist(prepared.songs)
-            durableBeforeEnrichment = null
-            index = prepared
+            publishIndexLocked(prepared)
         }
         // 上次标签编辑可能已写入索引但未能更新用户库，重扫时仍须核对引用。
         if (prepared != null || deleted != null || rescan) UserLibrary.refreshLocalSongs(index.byId, previous.byId, deleted)
@@ -392,52 +453,87 @@ object LocalMediaStore {
     // 根对象仅保留数组序号，让 JSONObject 裁决转义键、重复键和非数组覆盖。
     // 完整校验根对象后才发布歌曲，截断文件不能留下已读的前几批。
     internal fun readIndex(file: File): List<LocalSong> {
-        if (!file.isFile) return emptyList()
-        return runCatching {
-            file.inputStream().use { input ->
+        val stream = try {
+            file.inputStream()
+        } catch (error: FileNotFoundException) {
+            if (Files.notExists(file.toPath())) return emptyList()
+            throw error
+        }
+        try {
+            stream.use { input ->
                 val root = StringBuilder()
                 val arrays = ArrayList<ArrayList<LocalSong>>()
-                var buffer = ByteArray(32 * 1024)
+                var buffer = ByteArray(READ_BUFFER_SIZE)
                 var size = 0
                 var depth = 0
                 while (true) {
-                    if (size == buffer.size) buffer = buffer.copyOf(size * 2)
+                    if (size == buffer.size) {
+                        val extra = input.available().coerceIn(1, size)
+                        buffer = buffer.copyOf(size + extra)
+                    }
                     val read = input.read(buffer, size, buffer.size - size)
                     if (read > 0) size += read
                     val end = NativeDsp.indexBoundary(buffer, size, depth)
                     if (end < 0) {
-                        if (read < 0) break
+                        if (read < 0) throw InvalidIndexException("本地曲库索引不完整")
                         continue
                     }
                     val separator = buffer[end].toInt().toChar()
-                    if (depth == 2) {
-                        buffer[end] = ']'.code.toByte()
-                        val batch = JSONArray(buffer.decodeToString(0, end + 1))
+                    val inArray = depth == 2
+                    if (inArray) buffer[end] = ']'.code.toByte()
+                    val text = buffer.decodeToString(0, if (inArray) end + 1 else end)
+                    if (!inArray && separator == '}') {
+                        val key = JSONObject(root.append(text).append('}').toString()).optJSONArray("songs")
+                            ?: throw InvalidIndexException("本地曲库索引缺少有效的 songs 数组")
+                        return arrays[key.getInt(0)]
+                    }
+
+                    depth = if (inArray && separator == ']') 1 else 2
+                    // 原地复用分隔符。长记录结束后先缩小缓冲区，再交给 Android JSON 解析。
+                    val consumed = if (depth == 2) end else end + 1
+                    val remaining = size - consumed
+                    val next = if (buffer.size > READ_BUFFER_SIZE && remaining < READ_BUFFER_SIZE) {
+                        ByteArray(READ_BUFFER_SIZE)
+                    } else buffer
+                    buffer = buffer.copyInto(next, 0, consumed, size)
+                    size = remaining
+                    if (depth == 2) buffer[0] = '['.code.toByte()
+
+                    if (inArray) {
+                        val batch = JSONArray(text)
                         val songs = arrays.last()
                         for (i in 0 until batch.length()) {
                             LocalSong.fromJson(batch.optJSONObject(i) ?: continue)?.let(songs::add)
                         }
-                        if (separator == ']') depth = 1
                     } else {
-                        root.append(buffer.decodeToString(0, end))
-                        if (separator == '}') {
-                            val key = JSONObject(root.append('}').toString()).optJSONArray("songs")
-                            return@use if (key == null) emptyList() else arrays[key.getInt(0)]
-                        }
-                        root.append('[').append(arrays.size).append(']')
+                        root.append(text).append('[').append(arrays.size).append(']')
                         arrays.add(ArrayList())
-                        depth = 2
                     }
-                    // 原地复用数组分隔符作为下一批的左括号，避免复制整批 UTF-16 字符串。
-                    val consumed = if (depth == 2) end else end + 1
-                    buffer.copyInto(buffer, 0, consumed, size)
-                    size -= consumed
-                    if (depth == 2) buffer[0] = '['.code.toByte()
                 }
-                emptyList()
             }
-        }.getOrElse { emptyList() }
+        } catch (_: JSONException) {
+            throw InvalidIndexException("本地曲库索引格式损坏")
+        } catch (error: StackOverflowError) {
+            throw IOException("本地曲库索引嵌套层级过深", error)
+        } catch (error: LinkageError) {
+            throw IOException("本地曲库索引解析模块不可用", error)
+        }
     }
+
+    private fun preserveUnreadableIndex(file: File) {
+        val temp = File.createTempFile("$FILE_NAME.", "$RECOVERY_SUFFIX.tmp", file.parentFile)
+        try {
+            temp.outputStream().use { output ->
+                file.inputStream().use { it.copyTo(output) }
+                output.fd.sync()
+            }
+            replaceFile(temp, temp.resolveSibling(temp.name.removeSuffix(".tmp")), requireAtomicMove = true)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private class InvalidIndexException(message: String) : IOException(message)
 
     private fun buildDownloadedSong(
         song: OnlineSong,
@@ -540,11 +636,15 @@ object LocalMediaStore {
 
     private fun persist(snapshot: List<LocalSong>) {
         val context = appContext ?: return
-        writeFileAtomically(File(context.filesDir, FILE_NAME)) { output ->
-            val writer = output.bufferedWriter()
-            val header = """{"version":1,"savedAt":${System.currentTimeMillis()},"songs":["""
-            snapshot.joinTo(writer, separator = ",", prefix = header, postfix = "]}") { it.toJson().toString() }
-            writer.flush()
+        try {
+            writeFileAtomically(File(context.filesDir, FILE_NAME)) { output ->
+                val writer = output.bufferedWriter()
+                val header = """{"version":1,"savedAt":${System.currentTimeMillis()},"songs":["""
+                snapshot.joinTo(writer, separator = ",", prefix = header, postfix = "]}") { it.toJson().toString() }
+                writer.flush()
+            }
+        } catch (error: OutOfMemoryError) {
+            throw IOException("内存不足，无法保存本地曲库索引", error)
         }
     }
 

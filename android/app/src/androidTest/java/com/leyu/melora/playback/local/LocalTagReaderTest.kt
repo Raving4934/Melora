@@ -103,7 +103,7 @@ class LocalTagReaderTest {
             assertEquals(listOf("old", "second"), songs.map { it.id })
             assertEquals("It's [a],b", songs.first().title)
             index.writeText("{songs:[$row],songs:{}}")
-            assertTrue(LocalMediaStore.readIndex(index).isEmpty())
+            org.junit.Assert.assertThrows(java.io.IOException::class.java) { LocalMediaStore.readIndex(index) }
         } finally {
             index.delete()
         }

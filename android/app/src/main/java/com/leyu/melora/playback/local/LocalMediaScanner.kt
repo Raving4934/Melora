@@ -69,7 +69,7 @@ object LocalMediaScanner {
             withContext(Dispatchers.IO) {
                 val appContext = context.applicationContext
                 LocalMediaStore.withScanning {
-                    val baseline = LocalMediaStore.snapshot()
+                    val baseline = LocalMediaStore.snapshotForScan()
                     val references = UserLibrary.localMediaReferences()
                     val priorFiles = (baseline.songs.asSequence().map { LocalMediaReference(it.id, it.uri, it.folder) } + references)
                         .distinctBy { it.id to it.uri }.toList()
@@ -104,7 +104,8 @@ object LocalMediaScanner {
                         }
                         if (incomplete) failedSources++
                     }
-                    if (MeloraSettings.localUseMediaStore.value) {
+                    val useMediaStore = MeloraSettings.localUseMediaStore.value
+                    if (useMediaStore) {
                         val libraryFolders by lazy(LazyThreadSafetyMode.NONE) {
                             references.asSequence().filter {
                                 it.folder.isNotBlank() && it.mediaStoreVolume == AGGREGATE_MEDIA_VOLUME
@@ -164,8 +165,11 @@ object LocalMediaScanner {
                     }
                     currentCoroutineContext().ensureActive()
                     // 提交时在 LocalMediaStore 锁内合并 baseline/scanned/current，冲突不重做 IO。
-                    LocalMediaStore.commitScanned(baseline, scanned, deleted)
-                    com.leyu.melora.playback.PlaybackController.checkLocalQueue(appContext)
+                    val rebuilt = LocalMediaStore.commitScanned(
+                        baseline, scanned, deleted,
+                        canRebuild = failedSources == 0 && (useMediaStore || folders.isNotEmpty()),
+                    )
+                    if (!rebuilt) com.leyu.melora.playback.PlaybackController.checkLocalQueue(appContext)
                     ScanResult(LocalMediaStore.count, failedSources)
                 }
             }

@@ -46,14 +46,88 @@ class LocalMediaTest {
             file.writeText(document)
             assertEquals(songs, LocalMediaStore.readIndex(file))
             file.writeText(document.dropLast(1))
-            assertTrue(LocalMediaStore.readIndex(file).isEmpty())
+            assertThrows(IOException::class.java) { LocalMediaStore.readIndex(file) }
             file.writeText("""{"songs":[$rows,{"id":"bad"}""")
+            assertThrows(IOException::class.java) { LocalMediaStore.readIndex(file) }
+            file.writeText("")
+            assertThrows(IOException::class.java) { LocalMediaStore.readIndex(file) }
+            file.writeText("{" + " ".repeat(32 * 1024 - 1))
+            assertThrows(IOException::class.java) { LocalMediaStore.readIndex(file) }
+            for (invalid in listOf("{}", """{"songs":{}}""", """{"songs":null}""")) {
+                file.writeText(invalid)
+                assertThrows(IOException::class.java) { LocalMediaStore.readIndex(file) }
+            }
+            file.writeText("""{"songs":[]}""")
             assertTrue(LocalMediaStore.readIndex(file).isEmpty())
             file.writeText("""{"songs":[$rows]}""")
             assertEquals(songs, LocalMediaStore.readIndex(file))
         } finally {
             file.delete()
         }
+    }
+
+    @Test
+    fun downloadRetriesUnreadIndexAndKeepsOriginalMetadata() = withIndexFiles { root, context ->
+        val previous = localSong(id = "previous", infoFilled = true).copy(
+            libraryLyrics = "a".repeat(64),
+            tagEditId = "b".repeat(16),
+            manualFields = LocalFillFields.ALL,
+        )
+        val document = """{"songs":[${previous.toJson()}]}"""
+        val damaged = document.dropLast(1)
+        val index = File(root, "local_media.json").apply { writeText(damaged) }
+        val downloaded = online(name = "后续下载")
+        val spec = AudioSpecification("audio/mpeg", 44_100, 320_000)
+
+        repeat(2) {
+            assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
+            assertThrows(IOException::class.java) {
+                LocalMediaStore.registerDownloaded(downloaded, "file:///download.mp3", spec, 1000, 10, "download.mp3")
+            }
+            assertEquals(damaged, index.readText())
+        }
+
+        index.writeText(document)
+        val registered = LocalMediaStore.registerDownloaded(downloaded, "file:///download.mp3", spec, 1000, 10, "download.mp3")
+        assertEquals(listOf(previous, registered), LocalMediaStore.songs.value)
+        assertEquals(listOf(previous, registered), LocalMediaStore.readIndex(index))
+    }
+
+    @Test
+    fun completeScanArchivesCorruptIndexAndProtectsItsAttachments() = withIndexFiles { root, context ->
+        val lyricId = "a".repeat(64)
+        val previous = localSong(id = "previous").copy(libraryLyrics = lyricId)
+        val damaged = """{"songs":[${previous.toJson()}]"""
+        val index = File(root, "local_media.json").apply { writeText(damaged) }
+        val attachment = File(File(root, "local_fill").apply { mkdir() }, "$lyricId.lrc")
+        attachment.writeText("旧歌词")
+        assertTrue(attachment.setLastModified(1000))
+        assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
+        val baseline = LocalMediaStore.snapshotForScan()
+        val scanned = listOf(localSong(id = "rescanned"))
+
+        assertThrows(IOException::class.java) { LocalMediaStore.commitScanned(baseline, scanned) }
+        assertEquals(damaged, index.readText())
+
+        assertTrue(LocalMediaStore.commitScanned(baseline, scanned, canRebuild = true))
+        val recovery = root.listFiles().orEmpty().single { it.extension == "recovery" }
+        assertEquals(damaged, recovery.readText())
+        assertEquals(scanned, LocalMediaStore.readIndex(index))
+        LocalMediaStore.init(context)
+        assertFalse(LocalMediaStore.commitScanned(LocalMediaStore.snapshotForScan(), scanned))
+        assertTrue(attachment.isFile)
+    }
+
+    @Test
+    fun scanDoesNotReplaceAnIndexThatCouldNotBeOpened() = withIndexFiles { root, context ->
+        val index = File(root, "local_media.json").apply { mkdir() }
+        assertThrows(IOException::class.java) { LocalMediaStore.init(context) }
+        assertThrows(IOException::class.java) { LocalMediaStore.snapshotForScan() }
+        assertThrows(IOException::class.java) {
+            LocalMediaStore.commitScanned(LocalMediaStore.snapshot(), emptyList(), canRebuild = true)
+        }
+        assertTrue(index.isDirectory)
+        assertTrue(root.list().orEmpty().none { it.endsWith(".recovery") })
     }
 
     @Test
@@ -1112,6 +1186,19 @@ class LocalMediaTest {
         assertEquals(listOf(second), search.filter("LIVE"))
         assertTrue(search.filter("车站Live").isEmpty())
         assertEquals(songs, search.filter("春日"))
+    }
+
+    private fun withIndexFiles(test: (File, Context) -> Unit) {
+        val root = Files.createTempDirectory("local-index-recovery").toFile()
+        val contextField = LocalMediaStore.javaClass.getDeclaredField("appContext").apply { isAccessible = true }
+        val previousContext = contextField.get(LocalMediaStore)
+        try {
+            test(root, IndexFilesContext(root))
+        } finally {
+            LocalMediaStore.init(IndexFilesContext(File(root, "empty").apply { mkdir() }))
+            contextField.set(LocalMediaStore, previousContext)
+            root.deleteRecursively()
+        }
     }
 
     private fun localSong(
