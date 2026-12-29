@@ -80,8 +80,10 @@ object Recommender {
             acceptCached = { !refresh || it.size >= SONG_LIMIT },
         ) {
             val retained = OnlineCache.peek<List<OnlineSong>>(key).orEmpty()
+            val profile = MusicProfile(daily = true)
             buildMusicCandidates(
-                artistSeeds = discoveryArtistSeeds(4, 1, day),
+                profile = profile,
+                artistSeeds = discoveryArtistSeeds(4, 1, day, profile),
                 fallbackBoards = listOf("16", "17", "93"),
                 known = captureKnownSongs(),
                 search = { seed -> cachedSongSearch(context, "kw", seed, 1, 25, refresh) },
@@ -105,12 +107,14 @@ object Recommender {
             context, DISCOVER_GUESS_KEY, DISCOVER_SONG_TTL_MS, songListCodec,
             force = refresh, onCached = onCached,
         ) {
+            val profile = MusicProfile(daily = false)
             buildGuessSongs(
+                profile = profile,
                 known = captureKnownSongs(),
                 fallbackBoards = guessFallbackBoards,
                 daily = { dailyForDay(context, day, refresh) },
                 artist = { orderSeed ->
-                    loadArtistCandidates(discoveryArtistSeeds(1, 4, day), orderSeed) { seed ->
+                    loadArtistCandidates(discoveryArtistSeeds(1, 4, day, profile), orderSeed) { seed ->
                         cachedSongSearch(context, "kw", seed, 1, 25, refresh)
                     }
                 },
@@ -304,10 +308,11 @@ object Recommender {
         board: suspend (String) -> List<OnlineSong>,
         day: Long,
         previous: List<OnlineSong> = emptyList(),
+        profile: MusicProfile = MusicProfile(daily = false),
     ): List<OnlineSong> = coroutineScope {
         val shown = previous.takeIf { it.isNotEmpty() }?.let { RecordingIndex(it.asSequence()) }
         val orderSeed = previous.fold(day) { seed, song -> seed * 31 + song.uid.hashCode() }
-        val artistCandidates = async { artist(orderSeed) }
+        val artistCandidates = async { profile.rank(artist(orderSeed)) }
         val dailyCandidates = async { daily() }
         val excluded = known()
         val prefetchedFallback = async {
@@ -317,7 +322,7 @@ object Recommender {
         }
         val dailySongs = dailyCandidates.await()
         selectMusic(artistCandidates.await(), SongSelection(excluded, SONG_LIMIT, dailySongs), shown) {
-            prefetchedFallback.await() ?: loadFallbackCandidates(fallbackBoards, orderSeed, board)
+            profile.rank(prefetchedFallback.await() ?: loadFallbackCandidates(fallbackBoards, orderSeed, board))
         }
     }
 
@@ -337,10 +342,11 @@ object Recommender {
         board: suspend (String) -> List<OnlineSong>,
         day: Long,
         retained: List<OnlineSong> = emptyList(),
+        profile: MusicProfile = MusicProfile(daily = true),
     ): List<OnlineSong> {
-        val artistCandidates = loadArtistCandidates(artistSeeds, day, search)
+        val artistCandidates = profile.rank(loadArtistCandidates(artistSeeds, day, search))
         val selection = SongSelection(known(), SONG_LIMIT, retained = retained)
-        return selectMusic(artistCandidates, selection) { loadFallbackCandidates(fallbackBoards, day, board) }
+        return selectMusic(artistCandidates, selection) { profile.rank(loadFallbackCandidates(fallbackBoards, day, board)) }
     }
 
     private suspend fun selectMusic(
@@ -607,7 +613,7 @@ object Recommender {
     private fun collectionCardKey(item: OnlinePlaylist): String =
         if (item.isBookAlbum) item.id else "${item.source}_${item.id}"
 
-    private fun discoveryArtistSeeds(favoriteWeight: Int, recentWeight: Int, day: Long): List<String> {
+    private fun discoveryArtistSeeds(favoriteWeight: Int, recentWeight: Int, day: Long, profile: MusicProfile): List<String> {
         val affinities = buildList {
             UserLibrary.favoriteArtists.value.take(20).forEach { add(it.name to 2.0) }
             UserLibrary.favoriteAlbums.value.take(20).forEach { add(it.artist to 0.75) }
@@ -623,6 +629,7 @@ object Recommender {
             recentWeight,
             day,
             affinities,
+            profile,
         )
     }
 
@@ -633,6 +640,7 @@ object Recommender {
         recentWeight: Int,
         day: Long? = null,
         affinities: List<Pair<String, Double>> = emptyList(),
+        profile: MusicProfile? = null,
     ): List<String> {
         val names = HashMap<String, String>()
         val scores = linkedMapOf<String, Double>()
@@ -649,6 +657,7 @@ object Recommender {
         favorites.musicEntries().take(80).forEachIndexed { index, song -> add(song.singer, favoriteWeight * 0.5.pow(index / 60.0)) }
         recents.musicEntries().take(40).forEachIndexed { index, song -> add(song.singer, recentWeight * 0.5.pow(index / 10.0)) }
         affinities.forEach { (credit, weight) -> add(credit, favoriteWeight * weight) }
+        profile?.adjustSeeds(scores, names)
         val ranked = scores.entries.sortedByDescending { it.value }.map { names.getValue(it.key) }
         if (day == null || ranked.size <= 4) return ranked.take(4)
         // 保留前三位主要偏好，第四次查询在接下来五位中按天轮换。
