@@ -71,6 +71,72 @@ class LocalMediaTest {
     }
 
     @Test
+    fun indexRoundTripsLargeRowsAcrossReopenEditsAndRescans() = withIndexFiles { root, context ->
+        val file = File(root, "local_media.json")
+        val source = List(420) { localSong("track$it", title = """曲目 $it 😃 ],[ " \\""") }
+        LocalMediaStore.init(context)
+        LocalMediaStore.replaceAll(source)
+        LocalMediaStore.init(context)
+        val updated = source.toMutableList()
+        updated[179] = updated[179].copy(title = "新标题".repeat(12000))
+        updated.add(localSong("extra"))
+        LocalMediaStore.replaceAll(updated)
+        assertEquals(updated, LocalMediaStore.readIndex(file))
+        LocalMediaStore.init(context)
+        updated.removeAt(4)
+        updated[100] = updated[100].copy(title = "修改后的曲目")
+        LocalMediaStore.replaceAll(updated)
+        assertEquals(updated, LocalMediaStore.readIndex(file))
+        val reordered = updated.take(210).reversed()
+        LocalMediaStore.replaceAll(reordered)
+        LocalMediaStore.init(context)
+        assertEquals(reordered, LocalMediaStore.songs.value)
+    }
+
+    @Test
+    fun previousIndexBlocksAreOnlyAnEncodingCache() = withIndexFiles { root, context ->
+        val file = File(root, "local_media.json")
+        val songs = MutableList(64) { localSong("track$it", title = "title-$it") }
+        file.writeText(songs.joinToString(prefix = """{"version":1,"songs":[""", postfix = "]}") {
+            it.toJson().put("legacy", true).put("sampleRate", "44100").toString()
+        })
+        LocalMediaStore.init(context)
+        songs.add(localSong("extra"))
+        LocalMediaStore.replaceAll(songs)
+        val first = JSONObject(file.readText()).getJSONArray("songs").getJSONObject(0)
+        assertFalse(first.has("legacy"))
+        assertTrue(first.get("sampleRate") is Number)
+
+        // 等长损坏、原列表复用和尾部截断均不能把旧字节带入新快照。
+        file.writeText(file.readText().replace("title-0", "other-0"))
+        songs[36] = songs[36].copy(title = "新标题")
+        LocalMediaStore.replaceAll(songs)
+        assertEquals(songs, LocalMediaStore.readIndex(file))
+        file.writeText(file.readText().take(200))
+        songs.removeAt(64)
+        LocalMediaStore.replaceAll(songs)
+        assertEquals(songs, LocalMediaStore.readIndex(file))
+    }
+
+    @Test
+    fun stagedChangesInOtherBlocksSurviveAFailedCommitAndRetry() = withIndexFiles { root, context ->
+        val songs = List(48) { localSong("id$it", sampleRate = 0) }
+        LocalMediaStore.init(context)
+        LocalMediaStore.replaceAll(songs)
+        val measured = listOf(songs.first().copy(sampleRate = 48000)) + songs.drop(1)
+        LocalMediaStore.publishScannedSpecifications(LocalMediaStore.snapshot(), measured)
+        val edited = measured.dropLast(1) + measured.last().copy(title = "已编辑")
+        val pending = File(root, "local_media.json.tmp").apply { mkdir() }
+        assertThrows(IOException::class.java) { LocalMediaStore.replaceAll(edited) }
+        val file = File(root, "local_media.json")
+        assertEquals(songs, LocalMediaStore.readIndex(file))
+        assertEquals(measured, LocalMediaStore.songs.value)
+        pending.delete()
+        LocalMediaStore.replaceAll(edited)
+        assertEquals(edited, LocalMediaStore.readIndex(file))
+    }
+
+    @Test
     fun downloadRetriesUnreadIndexAndKeepsOriginalMetadata() = withIndexFiles { root, context ->
         val previous = localSong(id = "previous", infoFilled = true).copy(
             libraryLyrics = "a".repeat(64),

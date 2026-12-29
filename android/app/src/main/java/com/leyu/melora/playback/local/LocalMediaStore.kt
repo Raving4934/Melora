@@ -15,8 +15,11 @@ import com.leyu.melora.playback.writeFileAtomically
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.Locale
+import java.util.zip.CRC32
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,7 @@ import org.json.JSONObject
 object LocalMediaStore {
     private const val FILE_NAME = "local_media.json"
     private const val RECOVERY_SUFFIX = ".recovery"
+    private const val BLOCK_SONGS = 16
     private const val READ_BUFFER_SIZE = 32 * 1024
     private const val DURATION_TOLERANCE_MS = 5_000L
     private val lock = Any()
@@ -62,6 +66,8 @@ object LocalMediaStore {
     @Volatile private var appContext: Context? = null
     // 读取或建索引中途失败时，保留上次发布的快照，并阻止写入覆盖磁盘原件。
     private var indexNeedsRead = false
+    // 只复用本进程已成功提交的完整块。旧文件第一次重写仍按 LocalSong 规范化。
+    private var diskBlocks = emptyList<Block>()
 
     fun init(context: Context) = synchronized(lock) {
         val app = context.applicationContext
@@ -71,6 +77,7 @@ object LocalMediaStore {
 
     private fun loadIndexLocked(context: Context) {
         indexNeedsRead = true
+        diskBlocks = emptyList()
         val prepared = try {
             val loaded = readIndex(File(context.filesDir, FILE_NAME))
             prepareIndex(loaded).also { if (it.songs != loaded) persist(it.songs) }
@@ -433,7 +440,8 @@ object LocalMediaStore {
     private fun prepareIndex(list: List<LocalSong>): PreparedIndex {
         val idIndex = LinkedHashMap<String, LocalSong>(list.size)
         for (song in list) idIndex[song.id] = preserveLocalEnrichment(song, idIndex[song.id])
-        val unique = if (idIndex.size == list.size) list else idIndex.values.toList()
+        // 固定已提交的顺序，避免调用方复用可变列表时把改动误判为未变化。
+        val unique = idIndex.values.toList()
         val uriIndex = HashMap<String, LocalSong>()
         val titleIndex = HashMap<String, MutableList<LocalSong>>()
         unique.forEach { song ->
@@ -626,18 +634,85 @@ object LocalMediaStore {
         write(true)
     }
 
-    private fun persist(snapshot: List<LocalSong>) {
-        val context = appContext ?: return
-        try {
-            writeFileAtomically(File(context.filesDir, FILE_NAME)) { output ->
-                val writer = output.bufferedWriter()
-                val header = """{"version":1,"savedAt":${System.currentTimeMillis()},"songs":["""
-                snapshot.joinTo(writer, separator = ",", prefix = header, postfix = "]}") { it.toJson().toString() }
-                writer.flush()
+    private class Block(val offset: Long, val size: Long, val checksum: Long) {
+        // 旧文件仅作编码缓存。缺失、截断或内容改变时用完整内存快照重新编码。
+        fun read(source: RandomAccessFile, buffer: ByteArray): Boolean {
+            if (size > buffer.size) return false
+            return try {
+                source.seek(offset)
+                source.readFully(buffer, 0, size.toInt())
+                CRC32().apply { update(buffer, 0, size.toInt()) }.value == checksum
+            } catch (_: IOException) {
+                false
             }
+        }
+    }
+
+    // 编码和旧块复用共享一条输出流，边写边统计区间，不持有整批曲目的 JSON。
+    private class IndexOutput(private val out: OutputStream) : OutputStream() {
+        val crc = CRC32()
+        var position = 0L
+        override fun write(value: Int) {
+            out.write(value)
+            crc.update(value)
+            position++
+        }
+        override fun write(data: ByteArray, off: Int, len: Int) {
+            out.write(data, off, len)
+            crc.update(data, off, len)
+            position += len
+        }
+    }
+
+    private fun persist(snapshot: List<LocalSong>) {
+        val file = File(appContext?.filesDir ?: return, FILE_NAME)
+        try {
+            val next = ArrayList<Block>(snapshot.size / BLOCK_SONGS)
+            writeFileAtomically(file) { output ->
+                val sink = output.buffered(READ_BUFFER_SIZE)
+                val source = if (diskBlocks.isEmpty()) null else try {
+                    RandomAccessFile(file, "r")
+                } catch (_: FileNotFoundException) {
+                    null
+                }
+                source.use { writeRows(snapshot, IndexOutput(sink), it, next) }
+                sink.flush()
+            }
+            diskBlocks = next
         } catch (error: OutOfMemoryError) {
             throw IOException("内存不足，无法保存本地曲库索引", error)
         }
+    }
+
+    private fun writeRows(
+        songs: List<LocalSong>,
+        out: IndexOutput,
+        source: RandomAccessFile?,
+        blocks: MutableList<Block>,
+    ) {
+        val previous = (durableBeforeEnrichment ?: index).songs
+        val buffer = ByteArray(READ_BUFFER_SIZE)
+        val writer = out.bufferedWriter()
+        writer.write("""{"version":1,"savedAt":${System.currentTimeMillis()},"songs":[""")
+        writer.flush()
+        for (start in songs.indices step BLOCK_SONGS) {
+            if (start > 0) out.write(','.code)
+            val end = minOf(songs.size, start + BLOCK_SONGS)
+            val old = diskBlocks.getOrNull(start / BLOCK_SONGS)
+            val offset = out.position
+            out.crc.reset()
+            if (old != null && source != null && end <= previous.size && end - start == BLOCK_SONGS &&
+                (start until end).all { previous[it] == songs[it] } && old.read(source, buffer)
+            ) {
+                out.write(buffer, 0, old.size.toInt())
+            } else {
+                songs.subList(start, end).joinTo(writer, separator = ",") { it.toJson().toString() }
+                writer.flush()
+            }
+            if (end - start == BLOCK_SONGS) blocks.add(Block(offset, out.position - offset, out.crc.value))
+        }
+        writer.write("]}")
+        writer.flush()
     }
 
     internal class PreparedIndex(
