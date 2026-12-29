@@ -126,6 +126,7 @@ internal object LibraryDatabase {
         if (old == null) execSQL("DELETE FROM main.items")
         rows("favorites", old?.favorites, next.favorites) { it.raw }
         rows("recents", old?.recents, next.recents) { it.raw }
+        rows("musicSignals", old?.signals, next.signals, MusicSignal::toJson)
         rows("favoritePlaylists", old?.favoritePlaylists, next.favoritePlaylists) { it.raw }
         rows("favoriteAlbums", old?.favoriteAlbums, next.favoriteAlbums) { it.toJson() }
         rows("favoriteArtists", old?.favoriteArtists, next.favoriteArtists) { it.toJson() }
@@ -448,7 +449,9 @@ internal object LibraryDatabase {
                 val root = healthy ?: legacy(backup)?.takeIf { it.hasReadableLibraryCollections() } ?: return loaded
                 if (healthy == null) preserve(primary)
                 val returned = UserLibrary.decode(root)
-                val merged = RecordSyncMerge.mergeRollback(readBaseline(baseline), loaded.snapshot, returned)
+                val merged = RecordSyncMerge.mergeRollback(readBaseline(baseline), loaded.snapshot, returned).apply {
+                    if (historyClearedAt > loaded.snapshot.historyClearedAt) resetMusic() else signals = loaded.snapshot.signals
+                }
                 if (!RecordSyncMerge.contentEquals(UserLibrary.buildRoot(loaded.snapshot), UserLibrary.buildRoot(merged))) {
                     val file = save(loaded.file, null, loaded.snapshot, merged, loaded.recovery, verify = true)
                     committed = Loaded(file, merged, loaded.recovery)
@@ -481,7 +484,10 @@ internal object LibraryDatabase {
         val backup = other(file)
         if (a != null && b != null) {
             readable(file)?.let { current ->
-                return reconcile(old, Loaded(file, UserLibrary.decode(current), current.opt(RECOVERY_ID) as? String))
+                val snapshot = UserLibrary.decode(current).apply {
+                    signals = MusicTaste.decode(current.optJSONArray("musicSignals"))
+                }
+                return reconcile(old, Loaded(file, snapshot, current.opt(RECOVERY_ID) as? String))
             }
         }
         val saved = if (interrupted) null else readable(backup)
@@ -494,7 +500,9 @@ internal object LibraryDatabase {
         val recovering = healthy == null || first.exists() || (second.exists() && !interrupted)
         val recovery = if (recovering) UUID.randomUUID().toString() else healthy.opt(RECOVERY_ID) as? String
         if (migrating && healthy == null && fallback == null) repairLegacy(root)
-        val snapshot = UserLibrary.decode(root)
+        val snapshot = UserLibrary.decode(root).apply {
+            if (!migrating) signals = MusicTaste.decode(root.optJSONArray("musicSignals"))
+        }
         // 两个槽都不可用时也能从回装快照恢复。先保留损坏文件，再发布备份和主库。
         try {
             if (migrating) {
