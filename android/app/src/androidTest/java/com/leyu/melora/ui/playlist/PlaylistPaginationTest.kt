@@ -123,7 +123,7 @@ class PlaylistPaginationTest {
             page(number).copy(hasMore = false)
         }
         compose.awaitStable(compose.onNodeWithText("网络连接失败，请检查网络后重试"))
-        compose.onNodeWithText("点击重试").performClick()
+        compose.onNodeWithText(context.getString(R.string.catalog_retry)).performClick()
         compose.awaitStable(compose.onNodeWithText("测试歌单 1"))
         compose.runOnIdle { assertEquals(listOf(1, 1), calls.toList()) }
     }

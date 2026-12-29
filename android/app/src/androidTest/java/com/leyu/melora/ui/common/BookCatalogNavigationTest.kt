@@ -31,6 +31,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import java.io.File
 import java.nio.file.Files
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -178,7 +179,7 @@ class BookCatalogNavigationTest {
             compose.awaitStable(search)
             compose.onNodeWithText(checkNotNull(failure.message)).assertIsDisplayed()
             compose.onNodeWithText("目录第1集").assertDoesNotExist()
-            compose.onNodeWithText("点击重试").assertDoesNotExist()
+            compose.onNodeWithText(testContext.getString(R.string.catalog_retry)).assertDoesNotExist()
             compose.onNodeWithText(alternative.name).assertDoesNotExist()
 
             search.performClick()
@@ -204,7 +205,7 @@ class BookCatalogNavigationTest {
         list.performScrollToNode(hasText("搜索其他版本"))
         compose.onNodeWithText(checkNotNull(failure.message)).assertIsDisplayed()
         compose.onNodeWithText("搜索其他版本").assertIsDisplayed().assertHasClickAction()
-        compose.onNodeWithText("点击重试").assertDoesNotExist()
+        compose.onNodeWithText(testContext.getString(R.string.catalog_retry)).assertDoesNotExist()
     }
 
     @Test fun transientBookFailureCanBeRetriedWithoutSuggestingOtherVersions() {
@@ -213,7 +214,7 @@ class BookCatalogNavigationTest {
             if (attempts++ == 0) error("目录暂时连不上")
             page(number)
         }
-        val retry = compose.onNodeWithText("点击重试")
+        val retry = compose.onNodeWithText(testContext.getString(R.string.catalog_retry))
         compose.awaitStable(retry)
         compose.onNodeWithText("搜索其他版本").assertDoesNotExist()
         retry.performClick()
@@ -877,7 +878,7 @@ class BookCatalogNavigationTest {
 
         restoration.emulateSavedInstanceStateRestore()
 
-        val retry = compose.onNodeWithText("点击重试")
+        val retry = compose.onNodeWithText(testContext.getString(R.string.catalog_retry))
         compose.awaitStable(retry)
         assertEquals(listOf(1, 2, 2), requests.toList())
         failAnchor.set(false)
@@ -1362,7 +1363,7 @@ class BookCatalogNavigationTest {
             fun pull() = list.performTouchInput {
                 swipeDown(startY = height * 0.25f, endY = height * 0.9f)
             }
-            val refreshing = compose.onNodeWithContentDescription(testContext.getString(com.leyu.melora.R.string.refresh_busy))
+            val refreshing = compose.onNodeWithContentDescription(testContext.getString(R.string.refresh_busy))
             pull()
             compose.waitUntil(5_000) { requests.size == 2 }
             compose.awaitStable(refreshing)

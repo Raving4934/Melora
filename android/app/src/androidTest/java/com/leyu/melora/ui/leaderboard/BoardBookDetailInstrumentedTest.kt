@@ -11,6 +11,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.KwBookApi
@@ -32,6 +34,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class BoardBookDetailInstrumentedTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val mounted = mutableStateOf(true)
     private val fixtureId = System.nanoTime()
     private val chartId = "fixture-$fixtureId"
@@ -82,7 +85,7 @@ class BoardBookDetailInstrumentedTest {
             }
         }
         compose.awaitStable(compose.onNodeWithText("榜单暂时读取失败"))
-        compose.onNodeWithText("点击重试").performClick()
+        compose.onNodeWithText(context.getString(R.string.catalog_retry)).performClick()
         val secondBook = compose.onNodeWithText("榜单作品 2")
         compose.awaitStable(secondBook)
         secondBook.performClick()

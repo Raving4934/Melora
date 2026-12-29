@@ -10,6 +10,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -18,6 +20,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ErrorStateRetryLayoutTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun pendingRetryKeepsErrorAndButtonPositionAndRejectsRepeatedTaps() {
         val pending = mutableStateOf(false)
@@ -32,16 +35,16 @@ class ErrorStateRetryLayoutTest {
             }
         }
         val originalMessage = compose.onNodeWithText(message).fetchSemanticsNode().boundsInRoot
-        val originalButton = compose.onNodeWithText("点击重试").fetchSemanticsNode().boundsInRoot
-        compose.onNodeWithText("点击重试").performClick()
+        val originalButton = compose.onNodeWithText(context.getString(R.string.catalog_retry)).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText(context.getString(R.string.catalog_retry)).performClick()
         compose.onNodeWithText(message).assertIsDisplayed()
-        val retry = compose.onNodeWithText("正在重试…").assertIsNotEnabled()
+        val retry = compose.onNodeWithText(context.getString(R.string.catalog_retrying)).assertIsNotEnabled()
         assertEquals(originalMessage, compose.onNodeWithText(message).fetchSemanticsNode().boundsInRoot)
         assertEquals(originalButton.top, retry.fetchSemanticsNode().boundsInRoot.top, 1f)
         assertEquals(originalButton.center.x, retry.fetchSemanticsNode().boundsInRoot.center.x, 1f)
         retry.performTouchInput { repeat(10) { click() } }
         compose.runOnIdle { assertEquals(1, requests); pending.value = false }
-        compose.onNodeWithText("点击重试").performClick()
+        compose.onNodeWithText(context.getString(R.string.catalog_retry)).performClick()
         compose.runOnIdle { assertEquals(2, requests) }
     }
 }
