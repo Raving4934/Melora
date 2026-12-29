@@ -35,7 +35,10 @@
     <string name="audio_delete_action">Delete local file</string>
     <string name="audio_delete_title">Delete local audio?</string>
     <string name="audio_delete_song">The audio file for “%1$s” will be permanently deleted from this device. This cannot be undone.</string>
-    <string name="audio_delete_batch">%1$d audio files will be permanently deleted from this device. This cannot be undone.</string>
+    <plurals name="audio_delete_batch">
+        <item quantity="one">%1$d audio file will be permanently deleted from this device. This cannot be undone.</item>
+        <item quantity="other">%1$d audio files will be permanently deleted from this device. This cannot be undone.</item>
+    </plurals>
     <string name="audio_delete_download">“%1$s” will be permanently deleted from this device and its download record removed. This cannot be undone.</string>
     <string name="audio_delete_confirm">Delete</string>
     <string name="audio_delete_cancel">Cancel</string>

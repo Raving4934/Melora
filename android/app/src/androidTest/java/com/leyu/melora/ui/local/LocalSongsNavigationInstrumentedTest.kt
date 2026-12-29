@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.LocalPlaybackFile
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
@@ -85,6 +87,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LocalSongsNavigationInstrumentedTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var list: LazyGridState
     private val selection = SongSelectionState()
     private val field = mutableStateOf(LocalSortField.FileName)
@@ -413,9 +416,9 @@ class LocalSongsNavigationInstrumentedTest {
         compose.awaitStable(compose.onNodeWithText("全选"))
         compose.onNodeWithText("全选").performClick()
         compose.onNodeWithText("永久删除").performClick()
-        val warning = compose.onNodeWithText("将从设备中永久删除 2 个音频文件，此操作无法撤销。")
+        val warning = compose.onNodeWithText(context.resources.getQuantityString(R.plurals.audio_delete_batch, 2, 2))
         compose.awaitStable(warning)
-        compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(hasText(context.getString(R.string.audio_delete_cancel)) and hasAnyAncestor(isDialog())).performClick()
         compose.awaitStable(compose.onNodeWithText("永久删除"))
         warning.assertDoesNotExist()
         compose.onNodeWithText("已选中 2 项").assertIsDisplayed()
@@ -432,9 +435,9 @@ class LocalSongsNavigationInstrumentedTest {
         val delete = compose.onNodeWithText("永久删除")
         compose.awaitStable(delete)
         delete.performClick()
-        val warning = compose.onNodeWithText("将从设备中永久删除《${target.title}》的音频文件，此操作无法撤销。")
+        val warning = compose.onNodeWithText(context.getString(R.string.audio_delete_song, target.title))
         compose.awaitStable(warning)
-        compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(hasText(context.getString(R.string.audio_delete_cancel)) and hasAnyAncestor(isDialog())).performClick()
         compose.awaitStable(more)
         warning.assertDoesNotExist()
         compose.onNodeWithText(target.title).assertIsDisplayed()

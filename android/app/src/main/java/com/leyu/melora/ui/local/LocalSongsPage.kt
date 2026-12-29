@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.local
 
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.leyu.melora.R
 import com.leyu.melora.ui.common.ChromeTitle
@@ -349,7 +350,7 @@ internal fun LocalSongsPage(
             message = if (targets.size == 1) {
                 stringResource(R.string.audio_delete_song, selected.first().title)
             } else {
-                stringResource(R.string.audio_delete_batch, targets.size)
+                pluralStringResource(R.plurals.audio_delete_batch, targets.size, targets.size)
             },
             confirmText = stringResource(R.string.audio_delete_confirm),
             cancelText = stringResource(R.string.audio_delete_cancel),

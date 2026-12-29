@@ -35,7 +35,9 @@
     <string name="audio_delete_action">删除本地文件</string>
     <string name="audio_delete_title">删除本地文件？</string>
     <string name="audio_delete_song">将从设备中永久删除《%1$s》的音频文件，此操作无法撤销。</string>
-    <string name="audio_delete_batch">将从设备中永久删除 %1$d 个音频文件，此操作无法撤销。</string>
+    <plurals name="audio_delete_batch">
+        <item quantity="other">将从设备中永久删除 %1$d 个音频文件，此操作无法撤销。</item>
+    </plurals>
     <string name="audio_delete_download">将从设备中永久删除「%1$s」，同时移除下载记录。此操作无法撤销。</string>
     <string name="audio_delete_confirm">确认删除</string>
     <string name="audio_delete_cancel">取消</string>
