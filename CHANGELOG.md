@@ -17,7 +17,7 @@
 【发现与播放页】
 
 - 在「发现」打开「私人漫游」即可连续听歌。每日推荐与猜你喜欢会参考实际收听和跳过记录，听歌偏好可以单独清除。
-- 长按封面可切换「流体光晕」和「液态星球」。改善横屏、分屏下的播放布局及迷你长歌词显示。从信息页收起播放器后，再次打开回到封面页。
+- 长按封面可切换「流体光晕」和「液态星球」。改善分屏布局和迷你歌词长句显示，修复部分横屏窗口底部操作按钮被裁切的问题。从信息页收起播放器后，再次打开回到封面页。
 - 歌曲菜单支持系统分享。本地歌曲分享音频文件，支持的在线歌曲分享平台链接。
 - 改善侧栏模式下收起播放页时的停顿，减少从迷你播放条斜向上滑时误切歌。切换歌单、听书榜单与分类书库时保留原有封面，减少整页闪白。
 
@@ -33,6 +33,7 @@
 Android 版本号为 0.3.4，versionCode 为 34。完整提交区间见 [android-v0.3.3 至 android-v0.3.4][Android 0.3.4]。
 
 - 起播解析与母带、HR 选源。[`6e4e2c77`](https://github.com/Raving4934/Melora/commit/6e4e2c771963ffc8f84621cdd0ea7b0e7c7356a8)
+- 横屏播放操作栏。[`89f8be02`](https://github.com/Raving4934/Melora/commit/89f8be029b756b4b3029b558ca8ec4ca2b5f093e)
 - 信号链、USB 与调音。[`59c5d5a1`](https://github.com/Raving4934/Melora/commit/59c5d5a16eb41b99fa123a3a03ec758e49b43f69)、[`5a42fb7f`](https://github.com/Raving4934/Melora/commit/5a42fb7fd48ebe33148b9b419584001836985439)、[`2ba2064c`](https://github.com/Raving4934/Melora/commit/2ba2064c09d7e8f2d9647d126633367c60175c4f)、[`fda71f0b`](https://github.com/Raving4934/Melora/commit/fda71f0b045efe06e425230e5348c4e93420c7f8)、[`948773cd`](https://github.com/Raving4934/Melora/commit/948773cdc28a67ffd82985463cc607e01719dff8)、[`410eb0b3`](https://github.com/Raving4934/Melora/commit/410eb0b375874452776d06691426fedca0d0cfac)
 - 解码、音频处理与定位。[`8b15e967`](https://github.com/Raving4934/Melora/commit/8b15e96781e6085ce249a4bdce2914253545761a)、[`bb75f93a`](https://github.com/Raving4934/Melora/commit/bb75f93a2195e3f1ff155731de657f87b2c001ff)、[`638789e1`](https://github.com/Raving4934/Melora/commit/638789e1a957a9da6ce4f17efdeefb02ca2601fd)、[`dfb8335f`](https://github.com/Raving4934/Melora/commit/dfb8335f27f9f801b202a816c81a8e9cf6788b3b)、[`7aa84d96`](https://github.com/Raving4934/Melora/commit/7aa84d962869552c2f14d40d3305daefe12b7852)、[`ccc64467`](https://github.com/Raving4934/Melora/commit/ccc644674ed5a538e28275826735d6df84a73198)、[`6c783873`](https://github.com/Raving4934/Melora/commit/6c783873ac7e07cce395e0611964bc61ee88d2d0)
 - 漫游、推荐与分享。[`b181470c`](https://github.com/Raving4934/Melora/commit/b181470c61fa5d5260cb3971017f9aa8c4d2724b)、[`5a0696e1`](https://github.com/Raving4934/Melora/commit/5a0696e12b9a1bb4c2175f9722b01ea1c2940ea9)、[`ca96393a`](https://github.com/Raving4934/Melora/commit/ca96393a9137ace94296ad0c436d721a0002112b)、[`ba2b448d`](https://github.com/Raving4934/Melora/commit/ba2b448dbac363a8eb67a725fcdf15efde5de911)
