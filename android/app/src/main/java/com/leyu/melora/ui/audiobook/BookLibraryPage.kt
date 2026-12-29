@@ -48,66 +48,59 @@ internal fun BookLibraryPage(
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
     var selectedCategory by rememberSaveable { mutableStateOf("0") }
     var selectedSort by rememberSaveable { mutableStateOf("") }
-    var metadata by remember(selectedCategory) { mutableStateOf<LibraryMetadata?>(null) }
+    var metadata by remember { mutableStateOf<LibraryMetadata?>(null) }
     var error by remember(selectedCategory) { mutableStateOf<String?>(null) }
-    var loading by remember(selectedCategory) { mutableStateOf(true) }
     var retry by remember { mutableIntStateOf(0) }
     // 打开时固定本次可选项，后台排序到达后在下次打开时展示。
     var filterOptions by remember { mutableStateOf<LibraryMetadata?>(null) }
 
     LaunchedEffect(selectedCategory, retry) {
         error = null
-        loading = true
-        try {
-            runCatchingCancellable {
-                val categories = OnlineCache.bookLibraryTags(context, load = loadCategories)
-                val category = categories.firstOrNull { it.id == selectedCategory }
-                    ?: checkNotNull(categories.firstOrNull()) { "听书分类读取失败，请重试" }
-                // 排序读取失败时仍可选择其他题材；不同题材的元数据不会混用。
-                metadata = LibraryMetadata(categories, category)
-                val sorts = OnlineCache.bookLibraryTags(context, category.id) { loadSorts(category.id) }
-                check(sorts.isNotEmpty()) { "听书排序读取失败，请重试" }
-                LibraryMetadata(categories, category, sorts)
-            }.onSuccess { metadata = it }
-                .onFailure { error = it.catalogMessage("听书分类读取失败，请重试") }
-        } finally {
-            loading = false
-        }
+        runCatchingCancellable {
+            val categories = OnlineCache.bookLibraryTags(context, load = loadCategories)
+            val category = categories.firstOrNull { it.id == selectedCategory }
+                ?: checkNotNull(categories.firstOrNull()) { "听书分类读取失败，请重试" }
+            // 排序读取失败时仍可选择其他题材；不同题材的元数据不会混用。
+            metadata = LibraryMetadata(categories, category)
+            val sorts = OnlineCache.bookLibraryTags(context, category.id) { loadSorts(category.id) }
+            check(sorts.isNotEmpty()) { "听书排序读取失败，请重试" }
+            LibraryMetadata(categories, category, sorts)
+        }.onSuccess { metadata = it }
+            .onFailure { error = it.catalogMessage("听书分类读取失败，请重试") }
     }
 
     val current = metadata
     // 保留用户选择；某题材不支持该排序时只对当前题材使用官方首选项。
     val sort = current?.sorts?.firstOrNull { it.id == selectedSort } ?: current?.sorts?.firstOrNull()
-    val header: @Composable (LazyListState?) -> Unit = { listState ->
-        BookLibraryHeader(
-            category = current?.category?.name ?: "分类", enabled = current != null,
-            expanded = filterOptions != null, listState = listState,
-            onBack = onBack, onFilters = { filterOptions = current },
-        )
-    }
-    if (current != null && sort != null) {
-        BookCatalogContent(
-            cacheKey = "book.library.${current.category.id}.${sort.id}",
-            loadPage = { loadBooks(current.category.id, sort.id, it) },
-            onOpen = onOpen,
-            primaryHeader = { header(it) },
-            pullEnabled = pullEnabled,
-            emptyMessage = "这个分类暂无作品",
-            padding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
-        )
-    } else {
-        ChromeScaffold(expectedTopBarHeight = chromeTitleHeight(), topBar = { header(null) }) {
-            Box(Modifier.fillMaxSize().padding(chromeContentPadding(PaddingValues(16.dp))), contentAlignment = Alignment.Center) {
-                if (error != null) ErrorState(checkNotNull(error), onRetry = { retry++ }, retrying = loading)
-                else MeloraWaitingIndicator(Modifier.size(24.dp), color = BrandBlue, strokeWidth = 2.dp)
-            }
-        }
-    }
+    BookCatalogContent(
+        cacheKey = if (current != null && sort != null) "book.library.${current.category.id}.${sort.id}" else null,
+        loadPage = { loadBooks(checkNotNull(current).category.id, checkNotNull(sort).id, it) },
+        onOpen = onOpen,
+        primaryHeader = { listState ->
+            BookLibraryHeader(
+                category = current?.category?.name ?: "分类", enabled = current != null,
+                expanded = filterOptions != null, listState = listState,
+                onBack = onBack, onFilters = { filterOptions = current },
+            )
+        },
+        pullEnabled = pullEnabled,
+        emptyMessage = "这个分类暂无作品",
+        padding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp),
+        metadataError = error,
+        onRetryMetadata = { retry++ },
+    )
     filterOptions?.let { options ->
         BookOptionsSheet(
             title = if (options.sorts.isEmpty()) "小说分类" else "分类与排序",
             options = options.categories, selectedId = options.category.id,
-            onSelect = { filterOptions = null; selectedCategory = it },
+            onSelect = { id ->
+                filterOptions = null
+                if (id != selectedCategory) {
+                    // 直接换成新分类名，等待新排序时仍可继续切换分类。
+                    metadata = LibraryMetadata(options.categories, options.categories.first { it.id == id })
+                    selectedCategory = id
+                }
+            },
             onDismiss = { filterOptions = null },
             sorts = options.sorts, selectedSortId = sort?.id.orEmpty(),
             onSelectSort = { filterOptions = null; selectedSort = it },
@@ -117,16 +110,16 @@ internal fun BookLibraryPage(
 
 @Composable
 private fun BookLibraryHeader(
-    category: String, enabled: Boolean, expanded: Boolean, listState: LazyListState?,
+    category: String, enabled: Boolean, expanded: Boolean, listState: LazyListState,
     onBack: () -> Unit, onFilters: () -> Unit,
 ) {
-    val titleModifier = listState?.let { Modifier.titleScrollToTop(rememberFastScrollToTop(it)) } ?: Modifier
+    val scrollToTop = rememberFastScrollToTop(listState)
     Row(
         Modifier.fillMaxWidth().background(chromeHeaderColor()).height(chromeTitleHeight()).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChromeBackButton(onBack, "返回听书")
-        Box(Modifier.weight(1f).fillMaxHeight().then(titleModifier), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.weight(1f).fillMaxHeight().titleScrollToTop(scrollToTop), contentAlignment = Alignment.CenterStart) {
             ChromeTitle("分类书库", fontSize = 18.sp)
         }
         ChromeActionSurface(

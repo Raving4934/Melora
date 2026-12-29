@@ -6,15 +6,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -23,16 +27,19 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -297,6 +304,78 @@ class BookLibraryNavigationTest {
         awaitBook("42", "pubDate")
     }
 
+    @Test fun failedSortsRetryTheSelectedCategoryWithoutRequestingTheOldBooks() {
+        show(loadSorts = { category ->
+            if (category == "42" && sortCalls.count { it == category } == 1) error("timeout")
+            sorts
+        })
+        awaitBook("0", "tsScore")
+        choose("都市传说")
+        compose.awaitStable(compose.onNodeWithText("请求超时，请稍后重试"))
+        compose.onNodeWithText("都市传说").assertIsDisplayed()
+        compose.onNodeWithText(bookName("0", "tsScore", 1)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.catalog_retry)).performClick()
+        awaitBook("42", "tsScore")
+        assertEquals(listOf("0", "42", "42"), sortCalls.toList())
+        assertEquals(listOf(BookRequest("0", "tsScore", 1), BookRequest("42", "tsScore", 1)), bookCalls.toList())
+    }
+
+    @Test fun categoryKeepsOldCardsVisibleButInactiveWhileTheNewSortsLoad() {
+        val pendingSorts = CompletableDeferred<List<KwBookApi.BookTag>>()
+        val opened = mutableListOf<String>()
+        show(
+            loadSorts = { if (it == "42") pendingSorts.await() else sorts },
+            onOpen = { opened += it.name },
+        )
+
+        val oldName = bookName("0", "tsScore", 1)
+        val oldLabel = compose.onNodeWithText(oldName, useUnmergedTree = true)
+        val list = compose.onNode(hasScrollToIndexAction())
+        val root = compose.onRoot()
+        compose.awaitStable(compose.onNode(hasText(oldName) and hasClickAction()))
+        val (oldBounds, viewport, rootBounds) = compose.boundsInSameFrame(oldLabel, list, root)
+        val option = openOption("都市传说")
+
+        try {
+            compose.mainClock.autoAdvance = false
+            option.performClick()
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+            }
+            compose.waitUntil(5_000) { "42" in sortCalls }
+            compose.mainClock.advanceTimeByFrame()
+
+            oldLabel.assertIsDisplayed()
+            compose.onNodeWithText(oldName).assertDoesNotExist()
+            list.assertDoesNotExist()
+            val body = viewport.translate(-rootBounds.topLeft)
+            root.performTouchInput {
+                click(oldBounds.center - rootBounds.topLeft)
+                swipe(
+                    Offset(body.center.x, body.top + body.height * 0.85f),
+                    Offset(body.center.x, body.top + body.height * 0.25f),
+                )
+            }
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(oldBounds, compose.boundsInSameFrame(oldLabel.assertIsDisplayed()).single())
+            compose.runOnIdle {
+                assertTrue(opened.isEmpty())
+                assertEquals(listOf(BookRequest("0", "tsScore", 1)), bookCalls.toList())
+            }
+        } finally {
+            pendingSorts.complete(sorts)
+            compose.mainClock.autoAdvance = true
+        }
+
+        val newName = bookName("42", "tsScore", 1)
+        val replacement = compose.onNode(hasText(newName) and hasClickAction())
+        compose.awaitStable(replacement)
+        oldLabel.assertDoesNotExist()
+        replacement.performClick()
+        compose.runOnIdle { assertEquals(listOf(newName), opened) }
+    }
+
     @Test fun lateCategoryMetadataAndBookPageCannotReplaceTheNewCategoryOrRefillCancelledCaches() {
         val oldBooks = CompletableDeferred<KwBookApi.BookPage>()
         val oldSorts = CompletableDeferred<List<KwBookApi.BookTag>>()
@@ -357,13 +436,14 @@ class BookLibraryNavigationTest {
     private fun show(
         loadSorts: suspend (String) -> List<KwBookApi.BookTag> = { sorts },
         loadBooks: suspend (BookRequest) -> KwBookApi.BookPage = { page(it) },
+        onOpen: (OnlinePlaylist) -> Unit = {},
     ) {
         compose.setContent {
             MeloraTheme {
                 if (mounted.value) CompositionLocalProvider(LocalContext provides context) {
                     Box(Modifier.size(360.dp, 600.dp)) {
                         BookLibraryPage(
-                            onBack = {}, onOpen = {},
+                            onBack = {}, onOpen = onOpen,
                             loadCategories = { categoryCalls += Unit; categories },
                             loadSorts = { category -> sortCalls += category; loadSorts(category) },
                             loadBooks = { category, sort, number ->
@@ -379,15 +459,20 @@ class BookLibraryNavigationTest {
     }
 
     private fun choose(label: String, alreadySelected: Boolean = false) {
+        val option = openOption(label)
+        if (alreadySelected) option.assertIsSelected()
+        option.performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        compose.awaitStable(compose.onNodeWithContentDescription("选择听书分类和排序"))
+    }
+
+    private fun openOption(label: String): SemanticsNodeInteraction {
         val button = compose.onNodeWithContentDescription("选择听书分类和排序")
         compose.awaitStable(button)
         button.performClick()
         val option = compose.onNode(hasText(label) and hasAnyAncestor(isDialog()))
         compose.awaitStable(option)
-        if (alreadySelected) option.assertIsSelected()
-        option.performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
-        compose.awaitStable(compose.onNodeWithContentDescription("选择听书分类和排序"))
+        return option
     }
 
     private fun awaitBook(category: String, sort: String) {

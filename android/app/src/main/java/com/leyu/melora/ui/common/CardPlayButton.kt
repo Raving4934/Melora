@@ -80,12 +80,13 @@ fun CardPlayButton(
     faceModifier: Modifier = Modifier,
     playLabel: String = "播放",
     songs: List<OnlineSong>? = null,
+    enabled: Boolean = true,
 ) {
     val (_, playing, loading) = rememberQueuePlayback(queueId)
     Box(
         modifier = modifier
             .clickable(
-                enabled = !loading,
+                enabled = enabled && !loading,
                 role = Role.Button,
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },

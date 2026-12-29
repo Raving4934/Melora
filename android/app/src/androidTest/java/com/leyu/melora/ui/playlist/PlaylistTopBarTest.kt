@@ -1,15 +1,22 @@
 package com.leyu.melora.ui.playlist
 
+import android.animation.ValueAnimator
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -20,25 +27,30 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.espresso.Espresso.pressBack
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.Tag
 import com.leyu.melora.playback.sdk.TagInfo
 import com.leyu.melora.ui.MainPageHeader
 import com.leyu.melora.ui.boundsInSameFrame
+import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.catalogPlatformsFit
 import com.leyu.melora.ui.theme.MeloraTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -194,7 +206,69 @@ class PlaylistTopBarTest {
         }
     }
 
-    private fun showHeader(widthDp: Int = 380, scale: Float = 1f, tab: State<Int> = mutableStateOf(3)) {
+    @Test fun platformPickerFadeRetainsLayoutAndCancelsTouchOnTheExitingPicker() {
+        assertPlatformPickerFade(3, "歌单") { MeloraSettings.playlistPlatform.value }
+    }
+
+    @Test fun leaderboardPlatformPickerFadeRetainsLayoutAndCancelsTouchOnTheExitingPicker() {
+        val originalBoard = MeloraSettings.leaderboardPlatform.value
+        try {
+            MeloraSettings.updateLeaderboardPlatform("kg")
+            assertPlatformPickerFade(1, "排行榜") { MeloraSettings.leaderboardPlatform.value }
+        } finally {
+            MeloraSettings.updateLeaderboardPlatform(originalBoard)
+        }
+    }
+
+    private fun assertPlatformPickerFade(tab: Int, titleLabel: String, selectedPlatform: () -> String) {
+        assumeTrue(ValueAnimator.areAnimatorsEnabled() && !MeloraSettings.eInkMode.value)
+        var navigationClicks = 0
+        showHeader(tab = mutableStateOf(tab), navigationIcon = {
+            IconButton(onClick = { navigationClicks++ }) {
+                Icon(MeloraIcons.Menu, "打开侧栏")
+            }
+        })
+        val navigation = compose.onNodeWithContentDescription("打开侧栏")
+        val title = compose.onNodeWithText(titleLabel, useUnmergedTree = true)
+        val filter = compose.onNodeWithContentDescription("切换平台")
+        val picker = compose.onNodeWithTag("catalog-platforms")
+        val marker = compose.onNodeWithTag("after-catalog-header")
+        val original = compose.boundsInSameFrame(navigation, title, filter, marker)
+
+        compose.mainClock.autoAdvance = false
+        try {
+            filter.performClick()
+            compose.mainClock.advanceTimeBy(64)
+            navigation.assertDoesNotExist()
+            filter.assertDoesNotExist()
+            compose.onNodeWithContentDescription("切换平台", useUnmergedTree = true).assertExists()
+            val enteringBounds = compose.boundsInSameFrame(picker, marker)
+            compose.mainClock.advanceTimeBy(200)
+            assertEquals(enteringBounds, compose.boundsInSameFrame(picker.assertIsDisplayed(), marker))
+            assertEquals(original.last(), enteringBounds.last())
+
+            compose.onNodeWithText("企鹅音乐").performTouchInput { down(center) }
+            pressBack()
+            compose.mainClock.advanceTimeBy(64)
+            picker.assertDoesNotExist()
+            compose.onNodeWithTag("catalog-platforms", useUnmergedTree = true).assertExists()
+            compose.onRoot().performTouchInput { up() }
+            assertEquals("kg", selectedPlatform())
+            assertEquals(original, compose.boundsInSameFrame(navigation, title, filter, marker))
+
+            navigation.performTouchInput { click() }
+            compose.runOnIdle { assertEquals(1, navigationClicks) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun showHeader(
+        widthDp: Int = 380,
+        scale: Float = 1f,
+        tab: State<Int> = mutableStateOf(3),
+        navigationIcon: @Composable () -> Unit = { Box(Modifier.size(48.dp)) },
+    ) {
         width.value = widthDp.dp
         fontScale.floatValue = scale
         compose.setContent {
@@ -202,13 +276,14 @@ class PlaylistTopBarTest {
                 BoxWithConstraints {
                     val density = minOf(LocalDensity.current.density, constraints.maxWidth / maxOf(380, widthDp).toFloat())
                     CompositionLocalProvider(LocalDensity provides Density(density, fontScale.floatValue)) {
-                        Box(Modifier.width(width.value)) {
+                        Column(Modifier.width(width.value)) {
                             MainPageHeader(
                                 tab = tab.value,
                                 wide = catalogPlatformsFit(width.value, fontScale.floatValue),
                                 onTitleClick = {},
-                                navigationIcon = { Box(Modifier.size(48.dp)) },
+                                navigationIcon = navigationIcon,
                             )
+                            Spacer(Modifier.size(1.dp).testTag("after-catalog-header"))
                         }
                     }
                 }

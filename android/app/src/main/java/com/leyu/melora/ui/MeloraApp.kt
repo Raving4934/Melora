@@ -85,8 +85,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -109,6 +112,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
@@ -310,91 +314,133 @@ internal fun MainPageHeader(
     wide: Boolean = false,
     isDetail: Boolean = false,
 ) {
-    val inline = wide && (tab == 1 || tab == 3)
+    val catalog = tab == 1 || tab == 3
+    val inline = wide && catalog
     var picking by remember(tab, inline) { mutableStateOf(false) }
     PageBackHandler(enabled = picking) { picking = false }
     val openPicker: (() -> Unit)? = if (inline) null else ({ picking = true })
     val titleHeight = chromeTitleHeight()
-    TopAppBar(
-        modifier = Modifier.height(titleHeight),
-        windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
-        // 栏内材质由共享框架统一处理，文字和按钮始终保持清晰。
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = chromeHeaderColor()),
-        title = {
-            Row(
-                Modifier.fillMaxWidth().fillMaxHeight(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!picking) {
-                    val title = if (tab == 3) Modifier else Modifier.weight(1f)
-                    Row(
-                        title.fillMaxHeight().titleScrollToTop(onTitleClick),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (titleContent != null) titleContent() else ChromeTitle(
-                            if (inline && tab == 3) "歌单广场" else tabs[tab].label,
-                            primary = !isDetail,
-                            fontWeight = if (inline) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 19.sp,
-                            color = TextDark,
-                        )
-                        if (tab == 1) {
-                            BoxWithConstraints {
-                                if (maxWidth >= with(LocalDensity.current) { 44.sp.toDp() } + 10.dp) {
-                                    Text(
-                                        "每日更新", Modifier.padding(start = 8.dp),
-                                        color = TextGray, fontSize = if (inline) 13.sp else 11.sp, maxLines = 1,
-                                    )
+    val containerColor = chromeHeaderColor()
+
+    @Composable
+    fun Header(showPicker: Boolean, containerColor: Color) {
+        TopAppBar(
+            modifier = Modifier.height(titleHeight),
+            windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
+            // 栏内材质由共享框架统一处理，文字和按钮始终保持清晰。
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = containerColor),
+            title = {
+                Row(
+                    Modifier.fillMaxWidth().fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!showPicker) {
+                        val title = if (tab == 3) Modifier else Modifier.weight(1f)
+                        Row(
+                            title.fillMaxHeight().titleScrollToTop(onTitleClick),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (titleContent != null) titleContent() else ChromeTitle(
+                                if (inline && tab == 3) "歌单广场" else tabs[tab].label,
+                                primary = !isDetail,
+                                fontWeight = if (inline) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 19.sp,
+                                color = TextDark,
+                            )
+                            if (tab == 1) {
+                                BoxWithConstraints {
+                                    if (maxWidth >= with(LocalDensity.current) { 44.sp.toDp() } + 10.dp) {
+                                        Text(
+                                            "每日更新", Modifier.padding(start = 8.dp),
+                                            color = TextGray, fontSize = if (inline) 13.sp else 11.sp, maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if (picking) {
-                    PlatformUnderlineRow(leaderboard = tab == 1, inline = false, onDismiss = { picking = false })
-                }
-                if (!picking && tab == 3) {
-                    PlaylistTopBarFilter(onOpenPlatformPicker = openPicker)
-                }
-            }
-        },
-        navigationIcon = { if (!picking) navigationIcon() },
-        actions = {
-            if (inline) {
-                if (tab == 3) {
-                    Spacer(Modifier.padding(horizontal = 8.dp).width(1.dp).height(16.dp).background(MeloraAppearance.divider))
-                }
-                PlatformUnderlineRow(leaderboard = tab == 1, inline = true, onDismiss = {})
-            } else if (!picking) when (tab) {
-                1 -> LeaderboardPlatformFilter { picking = true }
-                2, 4 -> if (onSearch != null) {
-                    if (tab == 4 && wide) {
-                        Surface(
-                            onClick = onSearch,
-                            modifier = Modifier.padding(end = 12.dp).width(204.dp),
-                            color = MeloraAppearance.card,
-                            border = MeloraAppearance.cardBorder,
-                            shape = CircleShape,
-                        ) {
-                            Row(
-                                Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(MeloraIcons.Search, null, Modifier.size(18.dp), tint = TextGray)
-                                Text("搜索听书", fontSize = 14.sp, color = TextGray, maxLines = 1)
-                            }
-                        }
-                    } else {
-                        IconButton(onClick = onSearch) {
-                            Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = chromeActionTint())
-                        }
+                    if (showPicker) {
+                        PlatformUnderlineRow(leaderboard = tab == 1, inline = false, onDismiss = { picking = false })
+                    }
+                    if (!showPicker && tab == 3) {
+                        PlaylistTopBarFilter(onOpenPlatformPicker = openPicker)
                     }
                 }
-                else -> Unit
+            },
+            navigationIcon = { if (!showPicker) navigationIcon() },
+            actions = {
+                if (inline) {
+                    if (tab == 3) {
+                        Spacer(Modifier.padding(horizontal = 8.dp).width(1.dp).height(16.dp).background(MeloraAppearance.divider))
+                    }
+                    PlatformUnderlineRow(leaderboard = tab == 1, inline = true, onDismiss = {})
+                } else if (!showPicker) when (tab) {
+                    1 -> LeaderboardPlatformFilter { picking = true }
+                    2, 4 -> if (onSearch != null) {
+                        if (tab == 4 && wide) {
+                            Surface(
+                                onClick = onSearch,
+                                modifier = Modifier.padding(end = 12.dp).width(204.dp),
+                                color = MeloraAppearance.card,
+                                border = MeloraAppearance.cardBorder,
+                                shape = CircleShape,
+                            ) {
+                                Row(
+                                    Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(MeloraIcons.Search, null, Modifier.size(18.dp), tint = TextGray)
+                                    Text("搜索听书", fontSize = 14.sp, color = TextGray, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            IconButton(onClick = onSearch) {
+                                Icon(MeloraIcons.Search, if (tab == 4) "搜索听书" else "搜索", tint = chromeActionTint())
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            },
+        )
+    }
+
+    if (!catalog || inline || MeloraAppearance.isEInk || !ValueAnimator.areAnimatorsEnabled()) {
+        Header(picking, containerColor)
+        return
+    }
+
+    // 底板和高度由外层固定，两个状态各自保留原有导航和标题排版。
+    Box(Modifier.fillMaxWidth().height(titleHeight).background(containerColor)) {
+        for (showPicker in listOf(false, true)) {
+            val active = showPicker == picking
+            AnimatedVisibility(
+                visible = active,
+                modifier = Modifier
+                    .zIndex(if (active) 1f else 0f)
+                    .then(
+                        if (active) Modifier else Modifier
+                            .clearAndSetSemantics {}
+                            .focusProperties { canFocus = false },
+                    )
+                    // 监听在手势开始前已安装，返回时也能取消仍按在旧平台选项上的手势。
+                    .pointerInput(showPicker) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (showPicker != picking) event.changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+                // 两行文字的位置不同，错开淡入和淡出，避免标题与平台名重影。
+                enter = fadeIn(tween(115, delayMillis = 35)),
+                exit = fadeOut(tween(90)),
+            ) {
+                Header(showPicker, Color.Transparent)
             }
-        },
-    )
+        }
+    }
 }
 
 internal fun drawerTarget(offset: Float, width: Float, velocity: Float): Float = when {

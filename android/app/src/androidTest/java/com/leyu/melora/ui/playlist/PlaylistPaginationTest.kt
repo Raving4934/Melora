@@ -16,21 +16,27 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
@@ -45,6 +51,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.LoadMoreFooter
 import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -566,6 +573,94 @@ class PlaylistPaginationTest {
         }
     }
 
+    @Test fun retainedCardsIgnoreTapsAndSwipesDuringPlatformSwitch() {
+        val first = CachedPlaylistPage(page(1, count = 6).list, page = 1, hasMore = true)
+        OnlineCache.put(key, first)
+        resetPage("tx", "hot", tag)
+        val request = PageRequest("tx", "hot", tag, 1)
+        val response = CompletableDeferred<PlaylistPage>()
+        val replacement = page(1, "tx", "QQ 歌单", count = 1).copy(hasMore = false)
+        showCatalog(showFilter = false) { source, _, _, number ->
+            if (source == "tx" && number == 1) response.await() else page(number, source)
+        }
+
+        val oldLabel = compose.onNodeWithText("测试歌单 1", useUnmergedTree = true)
+        compose.awaitStable(oldLabel)
+        val root = compose.onRoot()
+        val (oldBounds, viewport, rootBounds) = compose.boundsInSameFrame(oldLabel, list(), root)
+        try {
+            compose.mainClock.autoAdvance = false
+            switchPlatformWithPausedClock("tx")
+            compose.waitUntil(5_000) { request in catalogCalls }
+            oldLabel.assertIsDisplayed()
+            compose.onNodeWithText("测试歌单 1").assertDoesNotExist()
+            list().assertDoesNotExist()
+
+            val body = viewport.translate(-rootBounds.topLeft)
+            root.performTouchInput {
+                click(oldBounds.center - rootBounds.topLeft)
+                swipe(
+                    Offset(body.center.x, body.top + body.height * 0.9f),
+                    Offset(body.center.x, body.top + body.height * 0.2f),
+                )
+            }
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("collection-song-list", useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(oldBounds, compose.boundsInSameFrame(oldLabel.assertIsDisplayed()).single())
+        } finally {
+            response.complete(replacement)
+            compose.mainClock.autoAdvance = true
+        }
+
+        compose.awaitStable(compose.onNode(hasText("QQ 歌单 1") and hasClickAction()))
+        oldLabel.assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(request), catalogCalls.toList())
+            assertEquals(first, OnlineCache.peek<CachedPlaylistPage>(key))
+        }
+    }
+
+    @Test fun rapidPlatformSwitchKeepsTheCachedDestinationWhenThePreviousResponseArrives() {
+        OnlineCache.put(key, CachedPlaylistPage(page(1, count = 1).list, page = 1, hasMore = false))
+        val pendingKey = resetPage("tx", "hot", tag)
+        val destinationKey = resetPage("kg", "hot", tag)
+        val cached = CachedPlaylistPage(page(1, "kg", "缓存歌单", count = 1).list, page = 1, hasMore = false)
+        OnlineCache.put(destinationKey, cached)
+        val request = PageRequest("tx", "hot", tag, 1)
+        val response = CompletableDeferred<PlaylistPage>()
+        val returned = CompletableDeferred<Unit>()
+        val latePage = page(1, "tx", "迟到歌单", count = 1).copy(hasMore = false)
+        showCatalog(showFilter = false) { source, _, _, number ->
+            check(source == "tx" && number == 1)
+            try { withContext(NonCancellable) { response.await() } }
+            finally { returned.complete(Unit) }
+        }
+
+        try {
+            compose.awaitStable(compose.onNodeWithText("测试歌单 1"))
+            compose.mainClock.autoAdvance = false
+            switchPlatformWithPausedClock("tx")
+            compose.waitUntil(5_000) { request in catalogCalls }
+            switchPlatformWithPausedClock("kg")
+            compose.mainClock.autoAdvance = true
+
+            val destination = compose.onNodeWithText("缓存歌单 1")
+            compose.awaitStable(destination)
+            response.complete(latePage)
+            compose.waitUntil(5_000) { returned.isCompleted }
+            destination.assertIsDisplayed()
+            compose.onNodeWithText("迟到歌单 1", useUnmergedTree = true).assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(listOf(request), catalogCalls.toList())
+                assertEquals(cached, OnlineCache.peek<CachedPlaylistPage>(destinationKey))
+                assertNull(OnlineCache.peek<CachedPlaylistPage>(pendingKey))
+            }
+        } finally {
+            response.complete(latePage)
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
     @Test fun kugouSortClickStartsPageOneAndRejectsThePreviousSortsLateNextPage() {
         MeloraSettings.updatePlaylistPlatform("kg")
         val hotKey = resetPage("kg", "hot", tag)
@@ -698,6 +793,11 @@ class PlaylistPaginationTest {
     }
 
     private fun list() = compose.onNode(hasScrollToIndexAction())
+
+    private fun switchPlatformWithPausedClock(source: String) {
+        compose.runOnIdle { MeloraSettings.updatePlaylistPlatform(source) }
+        repeat(3) { compose.mainClock.advanceTimeByFrame() }
+    }
 
     private fun swipeToFooter() {
         repeat(12) {

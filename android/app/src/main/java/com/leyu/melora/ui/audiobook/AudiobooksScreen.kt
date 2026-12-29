@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.audiobook
 
+import android.content.Context
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.bookAlbumOf
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -218,33 +219,23 @@ fun AudiobooksScreen(
 
 private enum class BookLoad { Idle, Initial, Refresh, More }
 
-/** 书库、榜单与创作者作品各自持有状态，共用加载/分页/卡片渲染链路。 */
-@Composable
-internal fun BookCatalogContent(
-    cacheKey: String,
-    loadPage: suspend (Int) -> KwBookApi.BookPage,
-    onOpen: (OnlinePlaylist) -> Unit,
-    primaryHeader: @Composable (LazyListState) -> Unit,
-    pullEnabled: Boolean = false,
-    emptyMessage: String = "暂无相关内容",
-    padding: PaddingValues = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp),
-) = key(cacheKey) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    var snapshot by remember { mutableStateOf(OnlineCache.peek<BookCatalogSnapshot>(cacheKey) ?: BookCatalogSnapshot()) }
+private class BookCatalogGrid(
+    val listState: LazyListState,
+    private val cacheKey: String?,
+    metadataError: String?,
+    exclusions: State<Map<String, KwBookAvailability.Block>>,
+) {
+    var snapshot by mutableStateOf(cacheKey?.let { OnlineCache.peek<BookCatalogSnapshot>(it) } ?: BookCatalogSnapshot())
+    private var retainedBooks by mutableStateOf<List<OnlinePlaylist>?>(null)
     // 同一份原始快照负责续页和缓存。打开目录后才确认失效的作品只从可见卡片中移除。
-    val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
-    var retainedBooks by remember { mutableStateOf<List<OnlinePlaylist>?>(null) }
-    val visibleBooks = remember(snapshot, retainedBooks, exclusions) {
-        KwBookAvailability.visible(retainedBooks ?: snapshot.items, exclusions)
-    }
-    var loadState by remember { mutableStateOf(if (snapshot.page == 0) BookLoad.Initial else BookLoad.Idle) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var firstPageGeneration by remember { mutableIntStateOf(0) }
-    var retryOnly by remember { mutableStateOf(false) }
+    val visibleBooks by derivedStateOf { KwBookAvailability.visible(retainedBooks ?: snapshot.items, exclusions.value) }
+    var loadState by mutableStateOf(if (snapshot.page == 0 && metadataError == null) BookLoad.Initial else BookLoad.Idle)
+    var error by mutableStateOf(metadataError)
+    var firstPageGeneration by mutableIntStateOf(0)
+    var retryOnly by mutableStateOf(false)
 
-    suspend fun load(number: Int) {
+    suspend fun load(context: Context, number: Int, loadPage: suspend (Int) -> KwBookApi.BookPage) {
+        if (cacheKey == null) return
         val token = OnlineCache.capturePageSnapshot(cacheKey)
         val requestContext = currentCoroutineContext()
         var loaded = snapshot
@@ -286,29 +277,55 @@ internal fun BookCatalogContent(
             loadState = BookLoad.Idle
         }
     }
-    fun refresh() {
-        if (loadState != BookLoad.Idle) return
-        loadState = BookLoad.Refresh
-        scope.launch { load(1) }
-    }
-    fun loadMore() {
-        if (loadState != BookLoad.Idle || !snapshot.hasMore) return
-        loadState = BookLoad.More
-        scope.launch { load(snapshot.page + 1) }
-    }
-    LaunchedEffect(Unit) {
+}
+
+/** 分类与排序未就绪时 cacheKey 为空，沿用同一过渡与骨架计时，不提前请求作品。 */
+@Composable
+internal fun BookCatalogContent(
+    cacheKey: String?,
+    loadPage: suspend (Int) -> KwBookApi.BookPage,
+    onOpen: (OnlinePlaylist) -> Unit,
+    primaryHeader: @Composable (LazyListState) -> Unit,
+    pullEnabled: Boolean = false,
+    emptyMessage: String = "暂无相关内容",
+    padding: PaddingValues = PaddingValues(16.dp, 0.dp, 16.dp, 24.dp),
+    metadataError: String? = null,
+    onRetryMetadata: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val exclusions = KwBookAvailability.exclusions.collectAsStateWithLifecycle()
+    val listState = key(cacheKey, metadataError) { rememberLazyListState() }
+    val grid = remember(listState) { BookCatalogGrid(listState, cacheKey, metadataError, exclusions) }
+    // 请求生命周期只跟当前筛选条件绑定，退场动画不会延长旧请求。
+    val scope = key(grid) { rememberCoroutineScope() }
+    LaunchedEffect(grid) {
+        if (cacheKey == null) return@LaunchedEffect
         KwBookAvailability.prune()
-        if (snapshot.page == 0) {
-            OnlineCache.hydrateBookPage(context, cacheKey)?.let {
-                snapshot = it
-            }
+        if (grid.snapshot.page == 0) {
+            OnlineCache.hydrateBookPage(context, cacheKey)?.let { grid.snapshot = it }
         }
         val cached = OnlineCache.get<BookCatalogSnapshot>(cacheKey, bookCatalogTtlMs(cacheKey))
-        if (cached != null) { snapshot = cached; loadState = BookLoad.Idle } else {
-            loadState = BookLoad.Initial
-            load(1)
+        if (cached != null) {
+            grid.snapshot = cached
+            grid.loadState = BookLoad.Idle
+        } else {
+            grid.loadState = BookLoad.Initial
+            grid.load(context, 1, loadPage)
         }
     }
+    fun refresh() {
+        if (grid.loadState != BookLoad.Idle) return
+        if (cacheKey == null) return onRetryMetadata()
+        grid.loadState = BookLoad.Refresh
+        scope.launch { grid.load(context, 1, loadPage) }
+    }
+    fun loadMore() {
+        if (grid.loadState != BookLoad.Idle || !grid.snapshot.hasMore) return
+        grid.loadState = BookLoad.More
+        scope.launch { grid.load(context, grid.snapshot.page + 1, loadPage) }
+    }
+    val waiting = grid.loadState == BookLoad.Initial && grid.visibleBooks.isEmpty() && grid.error == null
+    val skeleton = rememberSkeletonVisible(Unit, waiting)
     ChromeScaffold(
         modifier = Modifier.fillMaxSize(),
         expectedTopBarHeight = chromeTitleHeight(),
@@ -316,18 +333,19 @@ internal fun BookCatalogContent(
     ) {
         PullRefreshContainer(
             scrollState = listState,
-            enabled = pullEnabled,
-            refreshing = loadState == BookLoad.Refresh,
+            enabled = pullEnabled && cacheKey != null && !waiting && !skeleton,
+            refreshing = grid.loadState == BookLoad.Refresh,
             onRefresh = ::refresh,
         ) {
-            BookGrid(
-                state = listState, playlists = visibleBooks, page = snapshot.page,
-                loading = loadState == BookLoad.Initial || loadState == BookLoad.Refresh,
-                error = error, hasMore = snapshot.hasMore, loadingMore = loadState == BookLoad.More,
-                onRetry = ::refresh, onLoadMore = ::loadMore, onOpen = onOpen,
-                firstPageGeneration = firstPageGeneration, retryOnly = retryOnly,
-                padding = padding, emptyMessage = emptyMessage,
-            )
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val direction = LocalLayoutDirection.current
+                val width = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
+                val columns = responsiveGridColumns(width, horizontalSpacing = CatalogGridSpacing)
+                val contentPadding = chromeContentPadding(padding)
+                CatalogGridTransition(grid, waiting, skeleton, columns, contentPadding) { shown, active ->
+                    BookGrid(shown, active, columns, contentPadding, emptyMessage, ::refresh, ::loadMore, onOpen)
+                }
+            }
         }
     }
 }
@@ -473,56 +491,55 @@ internal fun BookOptionsSheet(
 
 @Composable
 private fun BookGrid(
-    state: LazyListState, playlists: List<OnlinePlaylist>, page: Int, loading: Boolean, error: String?,
-    hasMore: Boolean, loadingMore: Boolean, onRetry: () -> Unit, onLoadMore: () -> Unit,
-    onOpen: (OnlinePlaylist) -> Unit, firstPageGeneration: Int, retryOnly: Boolean,
-    modifier: Modifier = Modifier,
-    padding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-    emptyMessage: String = "暂无相关内容",
+    grid: BookCatalogGrid, active: Boolean, columns: Int, padding: PaddingValues, emptyMessage: String,
+    onRetry: () -> Unit, onLoadMore: () -> Unit, onOpen: (OnlinePlaylist) -> Unit,
 ) {
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val direction = LocalLayoutDirection.current
-        val contentWidth = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
-        val columns = responsiveGridColumns(contentWidth, horizontalSpacing = CatalogGridSpacing)
-        val footerKey = "more:$page:${playlists.size}"
-        val waiting = loading && playlists.isEmpty() && error == null
-        val skeleton = rememberSkeletonVisible(state, waiting)
-        // 缓存首屏可同步刷新，完成代次保证相同条目仍能重新补页。
-        val pagination = key(firstPageGeneration) {
-            Modifier.loadMoreOnScroll(
-                state, enabled = hasMore && !loading && !skeleton, loading = loadingMore,
-                contentCount = playlists.size, footerKey = footerKey, fillViewport = true,
-                retryOnly = retryOnly, onLoadMore = onLoadMore,
+    val playlists = grid.visibleBooks
+    val loading = grid.loadState == BookLoad.Initial || grid.loadState == BookLoad.Refresh
+    val loadingMore = grid.loadState == BookLoad.More
+    val error = grid.error
+    val hasMore = grid.snapshot.hasMore
+    val footerKey = "more:${grid.snapshot.page}:${playlists.size}"
+    // 缓存首屏可同步刷新，完成代次保证相同条目仍能重新补页。
+    val pagination = if (!active) Modifier else key(grid.firstPageGeneration) {
+        Modifier.loadMoreOnScroll(
+            grid.listState, enabled = hasMore && !loading, loading = loadingMore,
+            contentCount = playlists.size, footerKey = footerKey, fillViewport = true,
+            retryOnly = grid.retryOnly, onLoadMore = onLoadMore,
+        )
+    }
+    LazyColumn(
+        state = grid.listState,
+        userScrollEnabled = active,
+        overscrollEffect = if (active) rememberListEdgeEffect(
+            enabled = playlists.isNotEmpty(), hasMore = hasMore || loadingMore,
+        ) else null,
+        modifier = Modifier.fillMaxSize().then(pagination),
+        contentPadding = padding,
+        verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
+    ) {
+        when {
+            error != null && playlists.isEmpty() -> item("error") {
+                Box(Modifier.fillMaxWidth().height(360.dp)) {
+                    ErrorState(error, Modifier.fillMaxSize(), onRetry = { if (active) onRetry() }, retrying = loading)
+                }
+            }
+            playlists.isEmpty() -> item("empty") {
+                Box(Modifier.fillMaxWidth().height(360.dp)) {
+                    EmptyState(if (hasMore) "当前页暂无匹配作品" else emptyMessage, Modifier.fillMaxSize())
+                }
+            }
+            else -> playlistGridItems(
+                playlists, columns, spacing = CatalogGridSpacing, enabled = active,
+                placeholder = MeloraAppearance.skeleton, onOpen = onOpen,
             )
         }
-        LazyColumn(
-            state = state,
-            overscrollEffect = rememberListEdgeEffect(
-                enabled = playlists.isNotEmpty(),
-                hasMore = hasMore || loadingMore,
-            ),
-            modifier = Modifier.fillMaxSize().then(pagination),
-            contentPadding = chromeContentPadding(padding),
-            verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
-        ) {
-            if (waiting || skeleton) {
-                if (skeleton) item("loading") {
-                    SkeletonGrid(Modifier.fillParentMaxHeight(), columns, CatalogGridSpacing)
-                }
-                return@LazyColumn
-            }
-            when {
-                error != null && playlists.isEmpty() -> item("error") { Box(Modifier.fillMaxWidth().height(360.dp)) { ErrorState(error, modifier = Modifier.fillMaxSize(), onRetry = onRetry, retrying = loading) } }
-                playlists.isEmpty() -> item("empty") { Box(Modifier.fillMaxWidth().height(360.dp)) { EmptyState(if (hasMore) "当前页暂无匹配作品" else emptyMessage, Modifier.fillMaxSize()) } }
-                else -> playlistGridItems(playlists, columns, spacing = CatalogGridSpacing, onOpen = onOpen)
-            }
-            if (hasMore) item(footerKey) {
-                LoadMoreFooter(loading = loadingMore || loading, onLoadMore = onLoadMore)
-            } else if (playlists.isNotEmpty() && !loading) item("end") {
-                Text("已加载完毕", fontSize = 12.sp, color = TextSub,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            }
+        if (hasMore) item(footerKey) {
+            LoadMoreFooter(loading = loadingMore || loading, onLoadMore = if (active) onLoadMore else null)
+        } else if (playlists.isNotEmpty() && !loading) item("end") {
+            Text("已加载完毕", fontSize = 12.sp, color = TextSub,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
 }

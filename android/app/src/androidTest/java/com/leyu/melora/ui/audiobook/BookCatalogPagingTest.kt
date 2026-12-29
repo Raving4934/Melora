@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.audiobook
 
+import android.animation.ValueAnimator
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
@@ -16,22 +17,29 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
-import kotlinx.coroutines.runBlocking
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 
@@ -55,12 +63,15 @@ class BookCatalogPagingTest {
         hasMore = hasMore, total = total,
     )
 
-    private fun show(load: suspend (Int) -> KwBookApi.BookPage) {
+    private fun show(
+        cacheKey: () -> String = { key },
+        load: suspend (Int) -> KwBookApi.BookPage,
+    ) {
         compose.setContent {
             MeloraTheme {
                 if (mounted.value) Box(Modifier.size(360.dp, 600.dp)) {
                     BookCatalogContent(
-                        cacheKey = key,
+                        cacheKey = cacheKey(),
                         loadPage = { calls += it; load(it) },
                         onOpen = {},
                         primaryHeader = { Text("测试榜单") },
@@ -68,6 +79,97 @@ class BookCatalogPagingTest {
                     )
                 }
             }
+        }
+    }
+
+    @Test fun cachedRankFadesInDarkModeAndSwitchesDirectlyInInkMode() {
+        val previousMode = MeloraAppearance.mode
+        val previousTheme = MeloraSettings.themeMode.value
+        val previousInk = MeloraSettings.eInkMode.value
+        val second = "$key.dark"
+        val selected = mutableStateOf(key)
+        OnlineCache.put(key, BookCatalogSnapshot().withPage(page(1, hasMore = false, total = 1), 1))
+        OnlineCache.put(second, BookCatalogSnapshot().withPage(page(2, hasMore = false, total = 1), 1))
+        try {
+            MeloraSettings.themeMode.value = ThemeMode.Dark
+            MeloraSettings.eInkMode.value = false
+            show(cacheKey = { selected.value }) { error("已缓存的榜单不应请求网络") }
+            compose.waitUntil(5_000) { MeloraAppearance.isDark }
+            val firstLabel = compose.onNodeWithText("测试作品 1", useUnmergedTree = true)
+            compose.awaitStable(firstLabel)
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { selected.value = second }
+            compose.mainClock.advanceTimeBy(64)
+            if (ValueAnimator.areAnimatorsEnabled()) firstLabel.assertExists() else firstLabel.assertDoesNotExist()
+            compose.onNodeWithText("测试作品 1").assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(250)
+            firstLabel.assertDoesNotExist()
+            compose.onNodeWithText("测试作品 2").assertIsDisplayed()
+
+            compose.mainClock.autoAdvance = true
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            compose.waitUntil(5_000) { MeloraAppearance.isEInk }
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { selected.value = key }
+            compose.mainClock.advanceTimeBy(64)
+            compose.onNodeWithText("测试作品 2", useUnmergedTree = true).assertDoesNotExist()
+            firstLabel.assertIsDisplayed()
+            assertEquals(emptyList<Int>(), calls.toList())
+        } finally {
+            compose.mainClock.autoAdvance = true
+            compose.runOnIdle {
+                mounted.value = false
+                MeloraSettings.themeMode.value = previousTheme
+                MeloraSettings.eInkMode.value = previousInk
+                MeloraAppearance.mode = previousMode
+            }
+        }
+    }
+
+    @Test fun rapidRankSwitchKeepsTheCachedDestinationWhenThePreviousPageReturns() {
+        val selectedKey = mutableStateOf(key)
+        val pendingKey = "$key.pending"
+        val destinationKey = "$key.destination"
+        val first = BookCatalogSnapshot().withPage(page(1, hasMore = false, total = 1), 1)
+        val cached = BookCatalogSnapshot().withPage(page(3, hasMore = false, total = 1), 1)
+        OnlineCache.put(key, first)
+        OnlineCache.put(destinationKey, cached)
+        val response = CompletableDeferred<KwBookApi.BookPage>()
+        val returned = CompletableDeferred<Unit>()
+        val late = page(2, hasMore = false, total = 1)
+        show(cacheKey = { selectedKey.value }) {
+            try { withContext(NonCancellable) { response.await() } }
+            finally { returned.complete(Unit) }
+        }
+
+        val original = compose.onNodeWithText("测试作品 1", useUnmergedTree = true)
+        try {
+            compose.awaitStable(original)
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { selectedKey.value = pendingKey }
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            compose.waitUntil(5_000) { calls.isNotEmpty() }
+            original.assertIsDisplayed()
+
+            compose.mainClock.advanceTimeBy(1_000)
+            original.assertDoesNotExist()
+            compose.runOnIdle { selectedKey.value = destinationKey }
+            compose.mainClock.autoAdvance = true
+
+            val destination = compose.onNodeWithText("测试作品 3")
+            compose.awaitStable(destination)
+            response.complete(late)
+            compose.waitUntil(5_000) { returned.isCompleted }
+            destination.assertIsDisplayed()
+            compose.onNodeWithText("测试作品 2", useUnmergedTree = true).assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(listOf(1), calls.toList())
+                assertEquals(cached, OnlineCache.peek<BookCatalogSnapshot>(destinationKey))
+                assertNull(OnlineCache.peek<BookCatalogSnapshot>(pendingKey))
+            }
+        } finally {
+            response.complete(late)
+            compose.mainClock.autoAdvance = true
         }
     }
 

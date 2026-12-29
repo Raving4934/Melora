@@ -52,6 +52,8 @@ internal fun LazyListScope.playlistGridItems(
     playlists: List<OnlinePlaylist>,
     columns: Int,
     spacing: Dp = 12.dp,
+    enabled: Boolean = true,
+    placeholder: Color = CardWhite,
     onOpen: (OnlinePlaylist) -> Unit,
 ) {
     items(
@@ -61,7 +63,7 @@ internal fun LazyListScope.playlistGridItems(
     ) { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
             row.forEach { playlist ->
-                OnlinePlaylistCard(playlist, { onOpen(playlist) }, Modifier.weight(1f))
+                OnlinePlaylistCard(playlist, { onOpen(playlist) }, Modifier.weight(1f), enabled, placeholder)
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
@@ -108,6 +110,8 @@ fun OnlinePlaylistCard(
     playlist: OnlinePlaylist,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    placeholder: Color = CardWhite,
 ) {
     val context = LocalContext.current
     val isBook = playlist.isBookAlbum
@@ -121,11 +125,11 @@ fun OnlinePlaylistCard(
     }
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = CardWhite,
+        color = placeholder,
         border = MeloraAppearance.cardBorder,
         modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
-        Box(Modifier.fillMaxSize().pageLink(onClick = onClick)) {
+        Box(Modifier.fillMaxSize().pageLink(enabled = enabled, onClick = onClick)) {
             SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind)
             // 渐变随字号扩展，长短标题切换时封面亮度保持一致。
             val shade = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -189,6 +193,7 @@ fun OnlinePlaylistCard(
 
             CardPlayButton(
                 queueId = collectionQueueId(playlist.source, playlist.id, isBook),
+                enabled = enabled,
                 onPlay = { playOnlinePlaylist(context, playlist) },
                 modifier = Modifier.align(Alignment.BottomEnd),
                 faceModifier = Modifier.size(48.dp).wrapContentSize(Alignment.BottomEnd).padding(9.dp),
