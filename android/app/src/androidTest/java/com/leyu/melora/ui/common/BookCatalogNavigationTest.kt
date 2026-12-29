@@ -127,7 +127,8 @@ class BookCatalogNavigationTest {
     }
 
     private fun queryField(): SemanticsNodeInteraction {
-        val picker = compose.onNodeWithTag("book-chapter-picker-trigger")
+        // 骨架入口沿用真实按钮的标签和尺寸，目录加载完毕后才可点击。
+        val picker = compose.onNode(hasTestTag("book-chapter-picker-trigger") and isEnabled())
         compose.awaitStable(picker)
         picker.performClick()
         val drawer = compose.onNodeWithTag("book-chapter-picker")
@@ -144,6 +145,12 @@ class BookCatalogNavigationTest {
     }
 
     private fun jump(ordinal: Int) = jump(ordinal.toString())
+
+    private fun awaitFullCatalogMatch() {
+        // 先等整本目录逐页扫描到末页，再独立验证最后一页处理完成后的界面。
+        compose.waitUntil(10_000) { requests.contains(15) }
+        compose.awaitStable(compose.onNode(hasTestTag("book-chapter-search-status") and hasText("找到 1 条")))
+    }
 
     private fun awaitChapter(ordinal: Int) {
         val chapter = compose.onNodeWithText("目录第${ordinal}集")
@@ -1097,7 +1104,7 @@ class BookCatalogNavigationTest {
         val playing = PlaybackController.state.value.current?.uid
         show()
         queryField().performTextReplacement("目录第1000集")
-        compose.awaitStable(compose.onNodeWithText("找到 1 条"))
+        awaitFullCatalogMatch()
         compose.onNode(
             hasText("目录第1000集") and hasAnyAncestor(hasTestTag("book-chapter-search-results")),
         ).performClick()
@@ -1186,7 +1193,7 @@ class BookCatalogNavigationTest {
             compose.awaitStable(compose.onNodeWithText("继续查找"))
             compose.onNodeWithText("未找到匹配章节").assertDoesNotExist()
             compose.onNodeWithText("继续查找").performClick()
-            compose.awaitStable(compose.onNodeWithText("找到 1 条"))
+            awaitFullCatalogMatch()
             assertEquals(1, requests.count { it == 1 })
             assertEquals(1, requests.count { it == 2 })
             compose.onNode(
@@ -1236,7 +1243,7 @@ class BookCatalogNavigationTest {
         }
 
         queryField().performTextReplacement(title)
-        compose.waitUntil(10_000) { requests.contains(15) }
+        awaitFullCatalogMatch()
         val result = compose.onNode(
             hasText(title) and hasAnyAncestor(hasTestTag("book-chapter-search-results")),
         )
@@ -1272,7 +1279,7 @@ class BookCatalogNavigationTest {
         val searchByTitle = compose.onNodeWithText("按章节名查找")
         // 输入法弹出时抽屉会移动。直接触发按钮动作，再等待整本目录搜索完成。
         searchByTitle.assertIsDisplayed().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
-        compose.awaitStable(compose.onNodeWithText("找到 1 条"))
+        awaitFullCatalogMatch()
 
         val result = compose.onNode(
             hasText(title) and hasAnyAncestor(hasTestTag("book-chapter-search-results")),

@@ -48,6 +48,8 @@ class UnavailableBookHistoryInstrumentedTest {
                     assertTrue(KwBookAvailability.exclusions.value.containsKey(album.id))
 
                     withContext(Dispatchers.Main) {
+                        // 离线夹具未连接播放器，先把控制器当前队列版本同步到界面状态。
+                        PlaybackController.cancelPendingPlayback()
                         val before = PlaybackController.state.value
                         assertNull(before.current)
                         assertNull(before.pendingQueueId)
