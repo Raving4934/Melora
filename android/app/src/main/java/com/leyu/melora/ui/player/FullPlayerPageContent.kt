@@ -290,6 +290,7 @@ import com.leyu.melora.ui.common.CollectionShowcaseActions
 import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.trackSkeleton
 import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.common.SimilarSongsPage
 import com.leyu.melora.ui.common.UnderlinedTabLabel
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
@@ -407,9 +408,11 @@ internal fun FullPlayerPageContent(
         contentKey = { target -> when (target) {
             is FullPlayerDetailTarget.Collection -> "collection:${target.value.source}:${target.value.keyword}:${target.value.title}"
             is FullPlayerDetailTarget.Playlist -> "playlist:${target.value.source}:${target.value.id}"
+            is FullPlayerDetailTarget.Similar -> "similar:${target.value.audioUid}"
         } },
         detail = { target ->
             when (target) {
+                is FullPlayerDetailTarget.Similar -> SimilarSongsPage(target.value, onBack = { onDetailChange(null) })
                 is FullPlayerDetailTarget.Collection -> SongsCollectionPage(
                     collection = target.value,
                     onBack = { onDetailChange(null) },
@@ -1430,6 +1433,7 @@ data class SongsCollection(
 internal sealed interface FullPlayerDetailTarget {
     data class Collection(val value: SongsCollection) : FullPlayerDetailTarget
     data class Playlist(val value: OnlinePlaylist) : FullPlayerDetailTarget
+    data class Similar(val value: OnlineSong) : FullPlayerDetailTarget
 }
 
 /** 将全屏页的听书专辑入口转换成共享目录需要的真实专辑实体。 */

@@ -577,7 +577,7 @@ fun ErrorState(
         Text(message, fontSize = 13.sp, color = TextSub)
         if (onRetry != null) {
             Text(
-                text = if (retrying) "正在重试…" else "点击重试",
+                text = stringResource(if (retrying) R.string.catalog_retrying else R.string.catalog_retry),
                 fontSize = 13.sp,
                 color = if (retrying) TextMuted else BrandBlue,
                 fontWeight = FontWeight.SemiBold,

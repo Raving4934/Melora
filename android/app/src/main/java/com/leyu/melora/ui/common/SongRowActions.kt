@@ -16,11 +16,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.R
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
@@ -224,6 +226,7 @@ internal fun SongActions(
         subtitle: String? = null,
         destructive: Boolean = false,
         opensPicker: Boolean = false,
+        showArrow: Boolean = opensPicker,
         click: () -> Unit,
     ) {
         if (popup) {
@@ -233,7 +236,7 @@ internal fun SongActions(
                 onClick = { afterClose(click) },
             )
         } else {
-            SheetAction(icon, label, subtitle, showArrow = opensPicker, destructive = destructive) {
+            SheetAction(icon, label, subtitle, showArrow = showArrow, destructive = destructive) {
                 if (opensPicker) click() else afterClose(click)
             }
         }
@@ -241,6 +244,12 @@ internal fun SongActions(
     if (includeLibraryActions) {
         if (!popup) SongQuickActions(song, favorite, afterClose)
         Action(DuotoneIcons.PlaylistAdd, "添加到歌单", opensPicker = true, click = onAdd)
+    }
+    val openSimilar = LocalOpenSimilarSongs.current
+    if (openSimilar != null && song.canSeedSimilarSongs()) {
+        Action(DuotoneIcons.Song, stringResource(R.string.recommendation_similar_title), showArrow = true) {
+            openSimilar(song)
+        }
     }
     if (downloadAllowed) {
         val state = LocalSongListState.current

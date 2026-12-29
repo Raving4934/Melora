@@ -2,6 +2,7 @@ package com.leyu.melora.ui.player
 
 import androidx.compose.runtime.saveable.SaverScope
 import com.leyu.melora.playback.sdk.OnlinePlaylist
+import com.leyu.melora.playback.sdk.OnlineSong
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -31,6 +32,24 @@ class PlayerDetailStateTest {
         val target = playerAlbumDestination(book, emptyList()) as FullPlayerDetailTarget.Playlist
         val restored = saver.restore(save(target)) as FullPlayerDetailTarget.Playlist
         assertEquals(target.value.raw.toString(), restored.value.raw.toString())
+    }
+
+    @Test fun savesOnlySimilarSongQueryMetadata() {
+        val target = FullPlayerDetailTarget.Similar(OnlineSong(
+            JSONObject().put("source", "local").put("songmid", "seed").put("name", "原曲")
+                .put("singer", "测试歌手").put("albumName", "原唱片").put("year", 2020).put("interval", "03:12")
+                .put("lyrics", "临时歌词").put("localUri", "content://fixture/audio/1"),
+        ))
+        val state = save(target)
+        val restored = saver.restore(state) as FullPlayerDetailTarget.Similar
+        assertEquals("local_seed", restored.value.audioUid)
+        assertEquals("测试歌手", restored.value.singer)
+        assertEquals("原唱片", restored.value.albumName)
+        assertEquals(2020, restored.value.year)
+        assertEquals("03:12", restored.value.interval)
+        assertEquals(false, restored.value.raw.has("lyrics"))
+        assertEquals(false, restored.value.raw.has("localUri"))
+        assertNull(saver.restore(state.replace("测试歌手", "未知歌手")))
     }
 
     @Test fun doesNotRestoreAfterSwitchingTrackOrCollapsing() {

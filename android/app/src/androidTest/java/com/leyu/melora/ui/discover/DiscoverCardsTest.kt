@@ -26,6 +26,8 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -80,6 +82,39 @@ class DiscoverCardsTest {
             compose.runOnIdle {
                 assertEquals(listOf("play", "daily", "guess", "Million", "New", "Playlists", "Charts", "Playlists", "Charts"), actions)
             }
+        } finally {
+            MeloraSettings.eInkMode.value = ink
+            MeloraSettings.themeMode.value = theme
+        }
+    }
+
+    @Test fun privateMixHasAnIndependentActionAtLargeTextSizesAcrossThemes() {
+        val theme = MeloraSettings.themeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var opens = 0
+        try {
+            MeloraSettings.themeMode.value = ThemeMode.Light
+            MeloraSettings.eInkMode.value = false
+            compose.setContent {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1.8f)) {
+                    MeloraTheme {
+                        Box(Modifier.width(250.dp)) { RoamDiscoveryEntry { opens++ } }
+                    }
+                }
+            }
+            val row = compose.onNodeWithTag("discover-private-mix")
+            val bounds = compose.awaitStable(row)
+            compose.onNodeWithText(context.getString(R.string.recommendation_roam_title)).assertIsDisplayed()
+            row.assertHasClickAction().performClick()
+            compose.runOnIdle { MeloraSettings.themeMode.value = ThemeMode.Dark }
+            assertEquals(bounds, compose.awaitStable(row))
+            row.performClick()
+            compose.runOnIdle { MeloraSettings.eInkMode.value = true }
+            assertEquals(bounds, compose.awaitStable(row))
+            row.performClick()
+            compose.runOnIdle { assertEquals(3, opens) }
         } finally {
             MeloraSettings.eInkMode.value = ink
             MeloraSettings.themeMode.value = theme

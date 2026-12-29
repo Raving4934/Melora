@@ -313,6 +313,8 @@ internal fun CollectionDetailListHeader(
 }
 
 /** 榜单和推荐详情使用与歌单相同的系统栏、吸顶材质及滚动坐标。 */
+internal val CollectionPinnedControlsHeight = 54.dp
+
 @Composable
 internal fun CollectionTrackList(
     overscrollEffect: OverscrollEffect?,
@@ -327,6 +329,8 @@ internal fun CollectionTrackList(
     onPlay: (() -> Unit)?,
     modifier: Modifier = Modifier,
     numbered: Boolean = false,
+    playLabel: String = "播放全部",
+    playPause: Boolean = false,
     banner: @Composable () -> Unit,
     tracks: LazyListScope.() -> Unit,
 ) {
@@ -354,13 +358,13 @@ internal fun CollectionTrackList(
             ChromeFloatingBar(
                 state = source,
                 topOffset = inset + 10.dp,
-                height = 54.dp,
+                height = CollectionPinnedControlsHeight,
                 pinned = true,
                 modifier = Modifier.fillMaxWidth().testTag("track-pinned-controls"),
             ) {
                 CollectionDetailListHeader(title, count, onScrollToTop, onBack = onBack) {
                     Spacer(Modifier.weight(1f))
-                    if (onPlay != null) PlayAllPill(onClick = onPlay, filled = true)
+                    if (onPlay != null) PlayAllPill(onClick = onPlay, filled = true, label = playLabel, pause = playPause)
                 }
             }
         }

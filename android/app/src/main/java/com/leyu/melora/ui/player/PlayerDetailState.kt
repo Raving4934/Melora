@@ -3,6 +3,8 @@ package com.leyu.melora.ui.player
 import androidx.compose.runtime.saveable.Saver
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.ui.common.restoreBookAlbumDetail
+import com.leyu.melora.ui.common.restoreSimilarSong
+import com.leyu.melora.ui.common.savedSimilarSeed
 import org.json.JSONObject
 
 /** 只保存路由参数。详情里的列表仍由各自的数据源加载。 */
@@ -14,6 +16,7 @@ internal fun playerDetailSaver(trackUid: String, collapsed: Boolean): Saver<Full
                 when (target) {
                     is FullPlayerDetailTarget.Collection -> put("collection", target.value.toSavedDetail())
                     is FullPlayerDetailTarget.Playlist -> put("book", target.value.raw)
+                    is FullPlayerDetailTarget.Similar -> put("similar", target.value.savedSimilarSeed())
                 }
             }.toString()
         },
@@ -21,6 +24,8 @@ internal fun playerDetailSaver(trackUid: String, collapsed: Boolean): Saver<Full
             if (collapsed) null else runCatching {
                 val saved = JSONObject(state)
                 if (saved.optString("track") != trackUid) return@runCatching null
+                val similar = saved.optJSONObject("similar")
+                if (similar != null) return@runCatching restoreSimilarSong(similar)?.let { FullPlayerDetailTarget.Similar(it) }
                 val book = saved.optJSONObject("book")
                 if (book != null) {
                     restoreBookAlbumDetail(book)?.let { FullPlayerDetailTarget.Playlist(it) }
