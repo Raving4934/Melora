@@ -34,6 +34,11 @@ internal object NativeUsbAudio {
         mutedChannels: Int,
     ): Int
 
+    external fun nativeRestoreVolume(
+        fd: Int, uacVersion: Int, acIface: Int, featureId: Int,
+        channel: Int, leftDbQ8: Int, rightDbQ8: Int, mutedChannels: Int,
+    ): Boolean
+
     external fun nativeOpenStream(
         fd: Int,
         uacVersion: Int,
@@ -104,7 +109,7 @@ internal object NativeUsbAudio {
 
     fun queryVolume(fd: Int, uacVersion: Int, acIface: Int, featureId: Int): UsbHardwareVolume {
         val raw = nativeQueryVolume(fd, uacVersion, acIface, featureId)
-        if (raw.size < 7) return UsbHardwareVolume.UNSUPPORTED
+        if (raw.size != 8) return UsbHardwareVolume.UNSUPPORTED
         return UsbHardwareVolume(
             supported = raw[0] != 0,
             channel = raw[1],
@@ -113,6 +118,7 @@ internal object NativeUsbAudio {
             maxDbQ8 = raw[4],
             stepDbQ8 = raw[5],
             mutedChannels = raw[6],
+            rightDbQ8 = raw[7],
         )
     }
 

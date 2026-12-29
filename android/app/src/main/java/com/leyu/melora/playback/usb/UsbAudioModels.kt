@@ -235,6 +235,7 @@ internal data class UsbHardwareVolume(
     val maxDbQ8: Int,
     val stepDbQ8: Int,
     val mutedChannels: Int = 0,
+    val rightDbQ8: Int = currentDbQ8,
 ) {
     val muted get() = mutedChannels > 0
 

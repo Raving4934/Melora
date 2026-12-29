@@ -65,6 +65,8 @@ static struct {
     int16_t physical_volume[3];
     unsigned int muted_channels;
     bool no_hardware_gain;
+    unsigned int unreadable_volume;
+    bool ignore_volume_writes;
     int failing_feature_channel;
     bool no_volume_subranges;
     bool equal_volume_limits;
@@ -81,7 +83,8 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
     const int selector = ctl->wValue >> 8;
     const int channel = ctl->wValue & 0xff;
     assert(channel <= 2 && (selector == FU_VOLUME || selector == FU_MUTE));
-    if (selector == FU_VOLUME && usb.no_hardware_gain) {
+    if (selector == FU_VOLUME && (usb.no_hardware_gain ||
+        (ctl->bRequestType == REQ_TYPE_CLASS_IF_IN && (usb.unreadable_volume & (1u << channel))))) {
         errno = EPIPE;
         return -1;
     }
@@ -95,8 +98,9 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
             errno = EPIPE;
             return -1;
         }
-        if (selector == FU_VOLUME) usb.physical_volume[channel] = read_i16_le(buf);
-        else if (buf[0]) usb.muted_channels |= 1u << channel;
+        if (selector == FU_VOLUME) {
+            if (!usb.ignore_volume_writes) usb.physical_volume[channel] = read_i16_le(buf);
+        } else if (buf[0]) usb.muted_channels |= 1u << channel;
         else usb.muted_channels &= ~(1u << channel);
         return ctl->wLength;
     }
@@ -119,7 +123,7 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
     assert(ctl->wLength == 2);
     const int16_t val = ctl->bRequest == UAC1_GET_MIN ? min :
         ctl->bRequest == UAC1_GET_MAX ? max :
-        ctl->bRequest == UAC1_GET_RES ? usb.volume_step : -4096;
+        ctl->bRequest == UAC1_GET_RES ? usb.volume_step : usb.physical_volume[channel];
     write_u16_le(buf, (uint16_t)val);
     return 2;
 }
@@ -330,17 +334,17 @@ static void set_long_array(JNIEnv *env, jlongArray array, jsize start, jsize len
     memcpy((void *)array, values, (size_t)length * sizeof(*values));
 }
 
-static jint volume_stats[7];
+static jint volume_stats[8];
 
 static jintArray new_int_array(JNIEnv *env, jsize length) {
     (void)env;
-    assert(length == 7);
+    assert(length == 8);
     return (jintArray)volume_stats;
 }
 
 static void set_int_array(JNIEnv *env, jintArray array, jsize start, jsize length, const jint *values) {
     (void)env;
-    assert(start == 0 && length == 7);
+    assert(start == 0 && length == 8);
     memcpy((void *)array, values, (size_t)length * sizeof(*values));
 }
 
@@ -553,6 +557,8 @@ static void hardware_volume_requires_both_channels(void) {
 }
 
 static void hardware_volume_range(void) {
+    memset(&usb, 0, sizeof(usb));
+    usb.physical_volume[0] = -4096;
     usb.volume_step = 128;
     assert(USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2) == (jintArray)volume_stats);
     assert(volume_stats[0] == 1 && volume_stats[1] == 0 && volume_stats[6] == 0);
@@ -575,6 +581,9 @@ static void hardware_volume_range(void) {
     usb.volume_step = 128;
     USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 1, 0, 2);
     assert(volume_stats[0] == 1);
+    usb.unreadable_volume = 1u | 4u;
+    USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, 2, 0, 2);
+    assert(!volume_stats[0] && "never overwrite a stereo channel without its original value");
     puts("USB volume probe: UAC1 and UAC2 reject missing or invalid ranges");
 }
 
@@ -795,6 +804,48 @@ static void fixed_uac1_endpoint(void) {
     puts("UAC1 fixed PCM: played advertised 48 kHz with zero clock requests; controllable endpoint set and verified");
 }
 
+static void hardware_volume_handoff(void) {
+    for (int version = 1; version <= 2; version++) {
+        for (int ch = 0; ch <= 1; ch++) {
+            memset(&usb, 0, sizeof(usb));
+            usb.failing_feature_channel = -1;
+            usb.volume_step = 128;
+            usb.unreadable_volume = ch ? 1 : 0;
+            usb.physical_volume[ch] = -1024;
+            usb.physical_volume[2] = -2304;
+            usb.muted_channels = 5;
+            USB_NATIVE(nativeQueryVolume)(&env, NULL, 999, version, 0, 2);
+            assert(volume_stats[0] && volume_stats[1] == ch && volume_stats[2] == -1024);
+            assert(volume_stats[7] == (ch ? -2304 : -1024));
+            assert(USB_NATIVE(nativeSetVolume)(NULL, NULL, 999, version, 0, 2, ch, -7680, volume_stats[2]));
+            assert(!USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, version, 0, 2, volume_stats[6]));
+            assert(!usb.muted_channels && usb.physical_volume[ch] == -7680);
+            assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, version, 0, 2,
+                ch, volume_stats[2], volume_stats[7], volume_stats[6]));
+            assert(usb.muted_channels == 5 && usb.physical_volume[ch] == -1024 && usb.physical_volume[2] == -2304);
+        }
+    }
+    // 写请求成功但实际增益未变时读回必须报错。
+    usb.ignore_volume_writes = true;
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 0));
+    usb.ignore_volume_writes = false;
+    usb.failing_feature_channel = 2;
+    // 静音未能恢复时不能继续提高增益。
+    usb.muted_channels = 0;
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 4));
+    assert(usb.physical_volume[1] == -1024);
+    // 交还与播放中的成对调节不同，不能因右声道拒绝而撤销左声道恢复。
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 0));
+    assert(usb.physical_volume[1] == -256 && usb.physical_volume[2] == -2304);
+    // 右声道拒绝解除静音且仍是静音时，不应阻止恢复独立的主音量。
+    usb.muted_channels = 4;
+    usb.unreadable_volume = 0;
+    usb.physical_volume[0] = -7680;
+    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 0, -1024, -1024, 4));
+    assert(usb.physical_volume[0] == -1024 && usb.muted_channels == 4);
+    puts("USB handoff: UAC1/2 master, stereo balance, mute first, partial failure and readback verified");
+}
+
 static void mute_only_feature_unit(void) {
     memset(&usb, 0, sizeof(usb));
     usb.no_hardware_gain = true;
@@ -808,6 +859,9 @@ static void mute_only_feature_unit(void) {
     usb.feature_writes = 0;
     assert(USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, 2, 0, 2, remaining) == 0);
     assert(usb.muted_channels == 0 && usb.feature_writes == 4);
+    usb.feature_writes = 0;
+    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, -1, 0, 0, volume_stats[6]));
+    assert(usb.muted_channels == 5 && usb.feature_writes == 5);
     puts("USB mute-only: found muted master and right channel; retry touched only the remaining channel");
 }
 
@@ -846,6 +900,7 @@ int main(void) {
     transport_failure("Unreaped URBs", REAP_LOST, EIO, false);
     hardware_volume_requires_both_channels();
     hardware_volume_range();
+    hardware_volume_handoff();
     mute_only_feature_unit();
     buffered_pcm_gain_changes(2);
     buffered_pcm_gain_changes(3);
