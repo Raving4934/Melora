@@ -50,7 +50,7 @@ object TrackRegistry {
         val resourceId: String?,
         val requestedQuality: String? = null,
         val platform: String? = null,
-        val fromCompleteCache: Boolean = false,
+        @Volatile var fromCompleteCache: Boolean = false,
         val localFile: LocalSong? = null,
         val downloadUri: String? = null,
         val sourceQuality: String? = null,
@@ -58,6 +58,8 @@ object TrackRegistry {
         val cacheResource: AudioCacheResource? = null,
         val localUri: String? = downloadUri ?: localFile?.uri,
         val cue: Boolean = false,
+        val qualityRequest: PlaybackQualityRequest? = null,
+        val upgradeFallbackKey: String? = null,
     ) {
         @Volatile var decodedSource: AudioSpecification? = null
     }
@@ -135,6 +137,15 @@ object TrackRegistry {
             }
             notifyResolution()
             return true
+        }
+
+        /** 查询与真正开流之间整曲可能被清理。只修正同一播放期，不覆盖下一项或新的 seek。 */
+        fun markNetworkRead(expected: Resolution) {
+            synchronized(this) {
+                if (resolution !== expected || !expected.fromCompleteCache) return
+                expected.fromCompleteCache = false
+            }
+            notifyResolution()
         }
 
         private fun notifyResolution() {
@@ -368,34 +379,54 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         if (localMatch != null) {
             return TrackRegistry.Resolution(localMatch.playbackQuality, "localmedia", localFile = localMatch)
         }
-        val preferredQuality = NetworkState.playQuality(appContext)
-
+        val request = PlaybackQualityRequest(NetworkState.playQuality(appContext))
         val rejected = retry?.resources.orEmpty()
-        AudioCacheStore.cachedPlaybackResource(appContext, song, preferredQuality, rejected)?.let { cached ->
-            return TrackRegistry.Resolution(
-                cached.actualQuality, audioResourceId(cached.key), preferredQuality,
-                cached.sourceIdentity.substringBefore('_'), fromCompleteCache = true, sourceQuality = cached.sourceQuality,
-                cacheResource = cached,
-            )
+        fun cached() = AudioCacheStore.cachedPlaybackResource(appContext, song, request.preferred, rejected)
+        val fallback = cached()
+        if (fallback != null && (song.isBookChapter || retry != null ||
+                SourceResolver.qualitySatisfies(request.preferred, fallback.effectiveQuality) ||
+                !AudioCacheStore.shouldUpgrade(appContext, fallback.key, request))) {
+            return fallback.cachedResolution(request.preferred)
         }
 
-        // 确认本次未命中缓存后再撤销历史结果；不在切歌时清空已预加载的来源。
-        // 先通知 UI 进入解析态，慢源等待期间不能继续显示上次的“缓存”。
+        // 只有真正开始网络解析时才撤销历史结果，避免缓存直读闪现“正在解析”。
         slot.publish(period, null)
-        val resolved = runBlocking {
-            SourceResolver.resolve(
-                context = appContext,
-                song = song,
-                preferredQuality = preferredQuality,
-                allowSwitch = MeloraSettings.autoSwitchSource.value,
-                excludedResources = rejected,
-                excludedUrls = retry?.urls.orEmpty(),
-            )
+        suspend fun resolve(baseline: String?) = SourceResolver.resolve(
+            context = appContext,
+            song = song,
+            preferredQuality = request.preferred,
+            allowSwitch = request.allowSwitch,
+            excludedResources = rejected,
+            excludedUrls = retry?.urls.orEmpty(),
+            upgradeFrom = baseline,
+        )
+        if (fallback != null) {
+            val better = runBlocking { recoverableOrNull { resolve(fallback.effectiveQuality) } }
+            slot.requirePeriod(period)
+            if (better != null) {
+                return resolvedNetwork(slot, period, song, request.preferred, better, request, fallback.key)
+            }
+            // 升级期间可能清空或淘汰缓存，也可能有更高档文件刚刚补齐。
+            cached()?.let { current ->
+                slot.requirePeriod(period)
+                if (!SourceResolver.qualitySatisfies(request.preferred, current.effectiveQuality)) {
+                    AudioCacheStore.rememberDowngrade(appContext, current.key, request)
+                }
+                return current.cachedResolution(request.preferred)
+            }
         }
-        return resolvedNetwork(slot, period, song, preferredQuality, resolved)
+        val resolved = runBlocking { resolve(null) }
+        return resolvedNetwork(slot, period, song, request.preferred, resolved, request.takeUnless { song.isBookChapter })
     }
 
+    private fun AudioCacheResource.cachedResolution(preferred: String) = TrackRegistry.Resolution(
+        actualQuality, audioResourceId(key), preferred, sourceIdentity.substringBefore('_'),
+        fromCompleteCache = true, sourceQuality = sourceQuality, cacheResource = this,
+    )
+
     private fun refreshResource(uri: Uri, period: Long, current: TrackRegistry.Resolution): TrackRegistry.Resolution? {
+        // 升级链接已过期时交给新播放期回退整曲，不能把另一个文件接在当前字节偏移上。
+        if (current.upgradeFallbackKey?.let { AudioCacheStore.isComplete(appContext, it) } == true) return null
         val uid = uri.lastPathSegment ?: return null
         val slot = TrackRegistry.slot(uid, uri) ?: return null
         val resource = current.cacheResource ?: return null
@@ -431,14 +462,21 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
         song: OnlineSong,
         preferredQuality: String,
         resolved: SourceResolver.Resolved,
+        request: PlaybackQualityRequest? = null,
+        fallbackKey: String? = null,
     ): TrackRegistry.Resolution {
         slot.requirePeriod(period)
         val resource = AudioCacheStore.registerResolved(appContext, song.uid, preferredQuality, resolved)
+        if (!resource.bypassesCache && AudioCacheStore.isComplete(appContext, resource.key)) {
+            return resource.cachedResolution(preferredQuality)
+        }
         return TrackRegistry.Resolution(
             resource.actualQuality, resolved.resourceId, preferredQuality, resolved.song.source,
             sourceQuality = resource.sourceQuality,
             networkPlayback = resolved.playbackConfirmation?.let { TrackRegistry.NetworkPlayback(it) },
             cacheResource = resource,
+            qualityRequest = request,
+            upgradeFallbackKey = fallbackKey,
         )
     }
 

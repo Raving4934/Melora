@@ -204,7 +204,7 @@ object BackupManager {
         rescanLocalMedia: Boolean = false,
     ): String =
         withContext(NonCancellable) {
-            if (restoreSettings || changedScripts != null) SourceResolver.clearCache()
+            if (restoreSettings || changedScripts != null) SourceResolver.clearCache(sourcesChanged = true)
             var warning = ""
             if (changedScripts != null) runCatching { LxScriptPool.refresh(context, changedScripts) }.onFailure {
                 warning += "音源已保存，初始化未完成，请到音源设置重试。"

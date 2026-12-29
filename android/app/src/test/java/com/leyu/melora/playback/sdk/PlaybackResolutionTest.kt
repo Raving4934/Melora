@@ -10,6 +10,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackResolutionTest {
+    @Test fun upgradingAnExistingFileNeverRequestsItsOwnOrLowerTier() = runBlocking {
+        suspend fun attempts(preferred: String, cached: String): List<String> {
+            val visited = mutableListOf<String>()
+            try {
+                SourceResolver.resolveTiers(preferred, SourceResolver.Purpose.PLAYBACK, upgradeFrom = cached) { tier, _ ->
+                    visited.add(tier)
+                    null
+                }
+            } catch (_: SourceResolver.PlaybackUnavailable) {
+                return visited
+            }
+            error("no candidate")
+        }
+        assertEquals(listOf("flac24bit"), attempts("flac24bit", "flac"))
+        assertEquals(listOf("flac", "320k"), attempts("flac", "128k"))
+        assertEquals(listOf("master"), attempts("master", "flac24bit"))
+        assertEquals(emptyList<String>(), attempts("flac", "flac24bit"))
+    }
+
     private val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "quality-test"))
     private fun resolved(quality: String, resource: String = "good") =
         SourceResolver.Resolved("https://example.test/audio", quality, song, false, resource)

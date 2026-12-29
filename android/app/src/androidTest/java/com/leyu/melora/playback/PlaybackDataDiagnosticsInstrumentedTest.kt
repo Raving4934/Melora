@@ -57,6 +57,30 @@ class PlaybackDataDiagnosticsInstrumentedTest {
         assertTrue(source.closed)
     }
 
+    @Test fun firstRealNetworkByteClearsOnlyTheCurrentSlotsCacheFlag() {
+        val uid = "evicted-between-selection-and-read"
+        val uri = TrackRegistry.songUri(uid)
+        val slot = checkNotNull(TrackRegistry.slot(uid, uri))
+        val selected = TrackRegistry.Resolution("flac", "lx:fixture:evicted", fromCompleteCache = true)
+        val next = selected.copy()
+        val period = TrackRegistry.createPeriodId()
+        slot.beginPeriod(period)
+        slot.publish(period, selected)
+        val data = PlaybackDataDiagnostics(FixtureSource(mixed = true), report = {})
+        try {
+            data.open(DataSpec.Builder().setUri(uri).setCustomData(selected).build())
+            assertTrue(selected.fromCompleteCache)
+            data.read(ByteArray(20), 0, 20)
+            assertFalse(checkNotNull(slot.resolution).fromCompleteCache)
+            slot.publish(period, next)
+            slot.markNetworkRead(selected)
+            assertTrue(next.fromCompleteCache)
+        } finally {
+            data.close()
+            TrackRegistry.forget(listOf(uid))
+        }
+    }
+
     @Test fun transfersDistinguishCacheAndNetworkWithoutPrintingSignedUrls() {
         val messages = mutableListOf<String>()
         val source = FixtureSource(mixed = true)

@@ -109,6 +109,16 @@ class DynamicCacheEvictor(
         return max > 0L && (!blocked || currentBytes < max)
     }
 
+    /** 删除旧版本前，在同一缓存锁内确认更高音质的整曲仍可用。 */
+    internal fun discardSuperseded(target: Cache, lowerKey: String, betterKey: String): Boolean =
+        withCacheLock(target) {
+            if (isProtected(lowerKey) || !target.isVerifiedUpgrade(lowerKey, betterKey)) return@withCacheLock false
+            runCatching { target.removeResource(lowerKey) }
+                .onSuccess { onWrite() }
+                .onFailure { Log.w("AudioCacheStore", "无法移除已升级曲目的旧音质缓存", it) }
+                .isSuccess
+        }
+
     /** 先让后续查询跳过坏资源，最后一个持有者释放后再删除分片。 */
     internal fun invalidate(target: Cache, key: String) = withCacheLock(target) {
         if (key !in sizes) return@withCacheLock
@@ -157,11 +167,10 @@ class DynamicCacheEvictor(
     @Synchronized
     internal fun initializedBytes(): Long? = currentBytes.takeIf { initialized }
 
-    private inline fun withCacheLock(cache: Cache, action: () -> Unit) {
+    private inline fun <T> withCacheLock(cache: Cache, action: () -> T): T =
         synchronized(cache) {
-            synchronized(this) { action() }
+            synchronized(this, action)
         }
-    }
 
     private fun recordAddedLocked(key: String, length: Long) {
         if (length <= 0) return

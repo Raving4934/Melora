@@ -54,7 +54,11 @@ internal class PlaybackDataDiagnostics(
                 when (transferSource(dataSpec, isNetwork)) {
                     "network" -> {
                         if (current.networkBytes == 0L && bytesTransferred > 0) {
-                            current.resolution?.networkPlayback?.firstNetworkByteMs = SystemClock.elapsedRealtime()
+                            val resolution = current.resolution
+                            resolution?.networkPlayback?.firstNetworkByteMs = SystemClock.elapsedRealtime()
+                            if (resolution?.fromCompleteCache == true && current.uid != null) {
+                                TrackRegistry.slot(current.uid, current.spec.uri)?.markNetworkRead(resolution)
+                            }
                         }
                         current.networkBytes += bytesTransferred
                     }

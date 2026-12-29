@@ -9,6 +9,7 @@ import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -33,12 +34,59 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun playbackUsesBestMeasuredCopyWithoutChangingTheDownloadTier() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val track = song("kw", "first")
+        fun best(preferred: String, excluded: Set<String> = emptySet()) =
+            index.find(track, preferred, online = true, excludedResources = excluded, match = AudioCacheIndex.Match.Playback)
+        val low = registerComplete(index, cache, track, "128k", "low")
+        val advertised = index.register(track.uid, "flac24bit", resolved(track, "flac24bit", "promise"))
+        cache.complete(advertised.key, 100L, 0L to 100L)
+        assertSameResource(low, best("flac24bit"))
+        val high = registerComplete(index, cache, track, "flac24bit", "high")
+        assertSameResource(high, best("flac"))
+        assertSameResource(high, best("128k"))
+        assertSameResource(high, best("flac24bit"))
+        assertSameResource(low, best("flac", setOf("high")))
+        assertSameResource(low, index.find(track, "128k", online = true))
+        assertNull(index.find(track, "flac", online = true))
+        val master = index.register(track.uid, "master", resolved(track, "master", "record").copy(sourceQuality = "master"))
+        cache.complete(master.key, 100L, 0L to 100L)
+        index.recordObservedQuality("record", "flac24bit")
+        assertSameResource(master, best("master"))
+        assertSameResource(high, best("flac24bit"))
+        assertFalse(cache.cache.isVerifiedUpgrade(high.key, master.key))
+        assertFalse(cache.cache.isVerifiedUpgrade(low.key, advertised.key))
+        assertTrue(cache.cache.isVerifiedUpgrade(low.key, high.key))
+        SourceResolver.rejectResource("high")
+        assertFalse(cache.cache.isVerifiedUpgrade(low.key, high.key))
+        val other = registerComplete(index, cache, song("kw", "second"), "flac", "other")
+        assertFalse(cache.cache.isVerifiedUpgrade(low.key, other.key))
+    }
+
+    @Test
+    fun upgradeFailureExpiresAtSixHoursAndCannotSurviveClockRollbackOrPreferenceChanges() {
+        val request = PlaybackQualityRequest("flac24bit", true, 7L)
+        val now = 100_000_000L
+        val expiry = now + 6 * 60 * 60_000L
+        val metadata = DefaultContentMetadata.EMPTY.copyWithMutationsApplied(request.failureMetadata(now))
+        assertTrue(request.recentlyFailed(metadata, now))
+        assertTrue(request.recentlyFailed(metadata, expiry - 1))
+        assertFalse(request.recentlyFailed(metadata, expiry))
+        assertFalse(request.recentlyFailed(metadata, now - 1))
+        assertFalse(request.copy(preferred = "flac").recentlyFailed(metadata, now))
+        assertFalse(request.copy(allowSwitch = false).recentlyFailed(metadata, now))
+        assertFalse(PlaybackQualityRequest("flac24bit", true, 8L).recentlyFailed(metadata, now))
+    }
+
+    @Test
     fun failedDownloadFallbackUsesOnlyCompleteVerifiedResourcesOfTheSameTrack() {
         val cache = CacheFixture()
         val index = AudioCacheIndex(cache.cache)
         val track = song("wy", "original")
         fun fallback(excluded: Set<String> = emptySet()) =
-            index.find(track, "flac24bit", online = true, excludedResources = excluded, verifiedFallback = true)
+            index.find(track, "flac24bit", online = true, excludedResources = excluded, match = AudioCacheIndex.Match.VerifiedFallback)
         registerComplete(index, cache, song("kw", "another"), "flac24bit")
         val promised = index.register(track.uid, "flac24bit", resolved(track, "flac24bit", "unverified"))
         cache.complete(promised.key, 100L, 0L to 100L)
@@ -85,6 +133,97 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun titleLookupRejectsAnOutdatedBadgeSnapshotEvenWhenQualityAndUidMatch() = runBlocking {
+        val cache = CacheFixture()
+        val writer = AudioCacheIndex(cache.cache)
+        val track = song("kw", "target")
+        val file = registerComplete(writer, cache, track)
+        val badges = CachedSongIndex(this)
+        badges.load(cache.cache).join()
+        assertEquals(track.name, badges.nameOf(file.key, cache.cache.getContentMetadata(file.key)))
+        // 列表还没收到合并通知，物理键与音质不变，但录音已更新。
+        val renamed = song("kw", "target", name = "Updated")
+        writer.register(track.uid, "320k", resolved(renamed), current = file)
+        assertNull(badges.nameOf(file.key, cache.cache.getContentMetadata(file.key)))
+        val reopened = AudioCacheIndex(cache.cache, badges)
+        assertNull(reopened.find(song("kg", "alias"), "320k", online = true))
+        assertSameResource(file, reopened.find(song("kg", "alias", name = renamed.name), "320k", online = true))
+    }
+
+    @Test
+    fun reopeningAndPlayingAnExactHitSkipsUnrelatedRecordingMetadata() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val track = song("kw", "target")
+        val file = registerComplete(index, cache, track)
+        val unrelated = registerComplete(index, cache, song("kg", "other", name = "Other Song"))
+        cache.metadataReads.clear()
+        val reopened = AudioCacheIndex(cache.cache)
+        assertTrue(reopened.hasCandidate(track))
+        assertSameResource(file, reopened.find(track, "320k", online = true, match = AudioCacheIndex.Match.Playback))
+        assertFalse(unrelated.key in cache.metadataReads)
+        // 在首次跨来源查找前发生的淘汰也要生效。
+        cache.evict(unrelated.key)
+        reopened.changed(unrelated.key)
+        assertFalse(reopened.hasCandidate(song("tx", "other-copy", name = "Other Song")))
+        assertSameResource(file, reopened.find(song("tx", "target-copy"), "320k", online = true))
+    }
+
+    @Test
+    fun hotQueriesRegistrationAndQualityUpdatesOnlyReadTheChangedKeys() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val original = song("kw", "original")
+        val old = registerComplete(index, cache, original)
+        val target = song("kg", "target", name = "New Song")
+        val copy = song("tx", "copy", name = "new-song")
+        assertFalse(index.hasCandidate(target))
+        cache.metadataReads.clear()
+        val new = registerComplete(index, cache, copy)
+        // 多个分片回调合并到同一物理键。预解析不做分片检查。
+        repeat(10) { index.changed(new.key) }
+        assertTrue(index.hasCandidate(target))
+        assertTrue(cache.spanChecks.isEmpty())
+        assertSameResource(new, index.find(target, "320k", online = true))
+        assertFalse(old.key in cache.metadataReads)
+        assertEquals(1, cache.keyScans)
+        cache.evict(new.key)
+        index.changed(new.key)
+        assertFalse(index.hasCandidate(target))
+        assertFalse(index.hasCandidate(copy))
+        index.recordObservedQuality(resourceId(new), "128k")
+        assertFalse(new.key in cache.keys())
+        assertSameResource(old, index.find(original, "320k", online = true))
+        assertEquals(1, cache.keyScans)
+    }
+
+    @Test
+    fun refreshedRecordingChangesTitleWithoutReusingStaleMetadataOrCompleteness() {
+        val cache = CacheFixture()
+        val index = AudioCacheIndex(cache.cache)
+        val original = song("kg", "cached")
+        val first = registerComplete(index, cache, original)
+        val other = song("kw", "alias")
+        assertTrue(index.hasCandidate(other))
+        val renamed = song("kg", "cached", name = "New Song")
+        index.register(original.uid, "320k", resolved(renamed), current = first)
+        assertFalse(index.hasCandidate(other))
+        assertNull(index.find(other, "320k", online = true))
+        val target = song("kw", "alias", name = renamed.name)
+        assertTrue(index.hasCandidate(target))
+        assertSameResource(first, index.find(target, "320k", online = true))
+        cache.complete(first.key, 100L, 0L to 50L)
+        assertNull(index.find(target, "320k", online = true))
+        cache.addSpan(first.key, 50L, 50L)
+        assertSameResource(first, index.find(target, "320k", online = true))
+        // 即使收到同名同 UID 的元数据修正，也不能保留旧的歌手判断。
+        index.register(original.uid, "320k", resolved(song("kg", "cached", name = renamed.name, singer = "Other")),
+            current = first)
+        assertNull(index.find(target, "320k", online = true))
+        assertEquals(1, cache.keyScans)
+    }
+
+    @Test
     fun crossUidRequiresSameTierOnlineOrOfflineButOriginalUidKeepsOfflineFallback() {
         val cache = CacheFixture()
         val index = AudioCacheIndex(cache.cache)
@@ -96,6 +235,11 @@ class AudioCacheIndexTest {
         assertNull(index.find(cachedSong, "320k", online = true))
         assertNull(index.find(requestedCopy, "320k", online = false))
         assertNull(index.find(requestedCopy, "320k", online = true))
+
+        // 新的播放策略不放宽跨 UID 匹配。已有同曲异源的实测目标档时也无需联网升级。
+        assertNull(index.find(requestedCopy, "320k", online = true, match = AudioCacheIndex.Match.Playback))
+        val better = registerComplete(index, cache, requestedCopy, "320k")
+        assertSameResource(better, index.find(cachedSong, "320k", online = true, match = AudioCacheIndex.Match.Playback))
 
         // 同一音质 tier 可以跨 UID 共享，无论当前是否联网。
         val highQualityCache = CacheFixture()
@@ -538,14 +682,21 @@ class AudioCacheIndexTest {
         private val metadata = linkedMapOf<String, DefaultContentMetadata>()
         private val spans = mutableMapOf<String, MutableList<Pair<Long, Long>>>()
         val spanChecks = mutableListOf<String>()
+        val metadataReads = mutableListOf<String>()
+        var keyScans = 0
+            private set
         var metadataWriteCount = 0
             private set
 
         val cache: Cache = Proxy.newProxyInstance(Cache::class.java.classLoader, arrayOf(Cache::class.java)) { proxy, method, args ->
             val values = args ?: emptyArray()
             when (method.name) {
-                "getKeys" -> keys()
-                "getContentMetadata" -> metadata[values[0] as String] ?: DefaultContentMetadata.EMPTY
+                "getKeys" -> keys().also { keyScans++ }
+                "getContentMetadata" -> {
+                    val key = values[0] as String
+                    metadataReads += key
+                    metadata[key] ?: DefaultContentMetadata.EMPTY
+                }
                 "applyContentMetadataMutations" -> {
                     apply(values[0] as String, values[1] as ContentMetadataMutations)
                     null

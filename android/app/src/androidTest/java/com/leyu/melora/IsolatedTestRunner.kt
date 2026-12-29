@@ -25,7 +25,13 @@ internal suspend fun releaseAudioCacheFixture() {
     val scope = owner.javaClass.getDeclaredField("scope").apply { isAccessible = true }
         .get(owner) as kotlinx.coroutines.CoroutineScope
     kotlinx.coroutines.withTimeout(5_000) {
-        scope.coroutineContext[kotlinx.coroutines.Job]?.children?.toList()?.forEach { it.join() }
+        // 淘汰旧音质会由 onSpanRemoved 再排一轮索引更新，须等到所有后续批次都已退出。
+        val ownerJob = checkNotNull(scope.coroutineContext[kotlinx.coroutines.Job])
+        while (true) {
+            val pending = ownerJob.children.toList()
+            if (pending.isEmpty()) break
+            pending.forEach { it.join() }
+        }
     }
     val cache = owner.javaClass.getDeclaredField("cache").apply { isAccessible = true }
     (cache.get(owner) as? androidx.media3.datasource.cache.SimpleCache)?.release()

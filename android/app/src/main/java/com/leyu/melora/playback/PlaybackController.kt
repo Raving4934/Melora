@@ -518,7 +518,15 @@ object PlaybackController {
             if (resolution.cacheResource?.bypassesCache == true) return
             appContext?.let { context ->
                 scope.launch(Dispatchers.IO) {
-                    recoverableOrNull { AudioCacheStore.recordObservedQuality(context, resourceId, verified) }
+                    recoverableOrNull {
+                        AudioCacheStore.recordObservedQuality(context, resourceId, verified)
+                        val request = resolution.qualityRequest
+                        val key = resolution.cacheResource?.key
+                        val quality = SourceResolver.effectiveQuality(verified, resolution.sourceQuality)
+                        if (key != null && request != null && !SourceResolver.qualitySatisfies(request.preferred, quality)) {
+                            AudioCacheStore.rememberDowngrade(context, key, request)
+                        }
+                    }
                 }
             }
         }
@@ -1051,6 +1059,18 @@ object PlaybackController {
                 }
                 return@launch
             }
+            // 高档地址通过了前缀探测，但正式开流或解码仍可能失败。已有整曲时无需先等网络恢复。
+            val fallback = resolution?.upgradeFallbackKey
+            if (fallback != null && context != null && !error.isOutputFailure()) {
+                val available = withContext(Dispatchers.IO) { AudioCacheStore.isComplete(context, fallback) }
+                if (!isCurrent() || !player.playWhenReady) return@launch
+                if (available && error.retryNetworkSource(slot, resolution) != null) {
+                    resolution.qualityRequest?.let { request ->
+                        launch(Dispatchers.IO) { AudioCacheStore.rememberDowngrade(context, fallback, request) }
+                    }
+                    return@launch prepare("高音质暂不可用，正在播放缓存…")
+                }
+            }
             val link = context?.takeIf { error.needsPlaybackNetwork(resolution) }?.let(playbackLink)
             // 没有可用链路时保留原先的换源计划和播放进度。
             if (context != null && link == NetworkState.PlaybackLink.Offline) {
@@ -1261,12 +1281,7 @@ object PlaybackController {
         if (!needsNetworkPrefetch(track)) return
         urlPrefetchJob = scope.launch(Dispatchers.IO) {
             val song = OnlineSong.from(track.raw) ?: return@launch
-            recoverableOrNull {
-                SourceResolver.resolve(
-                    context, song, NetworkState.playQuality(context),
-                    allowSwitch = MeloraSettings.autoSwitchSource.value,
-                )
-            }
+            recoverableOrNull { prefetchPlaybackUrl(context, song) }
         }
     }
 
@@ -2538,6 +2553,13 @@ internal class RecentPlaybackTracker(
         recorded = true
         return true
     }
+}
+
+/** 完整缓存由实际播放期决定是否升级，预热不另跑一轮降档或跨平台匹配。 */
+internal suspend fun prefetchPlaybackUrl(context: Context, song: OnlineSong) {
+    if (AudioCacheStore.hasPlaybackCandidate(context, song)) return
+    SourceResolver.resolve(context, song, NetworkState.playQuality(context),
+        allowSwitch = MeloraSettings.autoSwitchSource.value)
 }
 
 internal fun needsNetworkPrefetch(track: UiTrack): Boolean =

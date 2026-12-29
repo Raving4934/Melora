@@ -180,7 +180,7 @@ class AudioCacheIndexInstrumentedTest {
         val badges = CachedSongIndex(this)
         val tracker = DynamicCacheEvictor(onResourceChanged = badges::changed) { Long.MAX_VALUE }
         val current = SimpleCache(directory, tracker, database).also { cache = it }
-        val index = AudioCacheIndex(current, badges::changed)
+        val index = AudioCacheIndex(current, badges)
         suspend fun awaitChanges() = coroutineContext[Job]!!.children.toList().forEach { it.join() }
         badges.load(current).join()
         assertEquals(setOf(original.uid), badges.songs.value.keys)

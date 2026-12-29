@@ -36,6 +36,11 @@ object MeloraSettings {
     private lateinit var prefs: SharedPreferences
     private var initialized = false
 
+    private const val KEY_PLAYBACK_REVISION = "playbackConfigRevision"
+    internal val playbackRevision: Long get() = if (initialized) prefs.getLong(KEY_PLAYBACK_REVISION, 0L) else 0L
+
+    internal fun sourcesChanged() = persist { putLong(KEY_PLAYBACK_REVISION, playbackRevision + 1) }
+
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -353,7 +358,14 @@ object MeloraSettings {
     fun updateDownloadFileNameFormat(value: String) = update { downloadFileNameFormat.value = value; persist { putString(KEY_DL_NAME_FORMAT, value) } }
     fun updateDownloadEmbedCover(value: Boolean) = update { downloadEmbedCover.value = value; persist { putBoolean(KEY_DL_EMBED_COVER, value) } }
     fun updateDownloadEmbedLyric(value: Boolean) = update { downloadEmbedLyric.value = value; persist { putBoolean(KEY_DL_EMBED_LYRIC, value) } }
-    fun updateAutoSwitchSource(value: Boolean) = update { autoSwitchSource.value = value; persist { putBoolean(KEY_AUTO_SWITCH_SOURCE, value) } }
+    fun updateAutoSwitchSource(value: Boolean) = update {
+        if (autoSwitchSource.value == value) return@update
+        autoSwitchSource.value = value
+        persist {
+            putBoolean(KEY_AUTO_SWITCH_SOURCE, value)
+            putLong(KEY_PLAYBACK_REVISION, playbackRevision + 1)
+        }
+    }
     fun updateRememberProgress(value: Boolean) = update { rememberProgress.value = value; persist { putBoolean(KEY_REMEMBER_PROGRESS, value) } }
     fun updateAutoClearPlayed(value: Boolean) = update { autoClearPlayed.value = value; persist { putBoolean(KEY_AUTO_CLEAR_PLAYED, value) } }
     fun updatePauseOnOtherAudio(value: Boolean) = update { pauseOnOtherAudio.value = value; persist { putBoolean(KEY_PAUSE_OTHER_AUDIO, value) } }
@@ -428,7 +440,10 @@ object MeloraSettings {
         val normalized = SourceResolver.normalizedQuality(value, state.value)
         if (normalized == state.value) return@update
         state.value = normalized
-        persist { putString(key, normalized) }
+        persist {
+            putString(key, normalized)
+            putLong(KEY_PLAYBACK_REVISION, playbackRevision + 1)
+        }
     }
     fun updateMaxCacheMb(value: Int) = update {
         require(value >= 0)

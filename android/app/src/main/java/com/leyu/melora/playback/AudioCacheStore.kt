@@ -32,6 +32,7 @@ import java.io.InputStream
 import java.net.URLEncoder
 import java.nio.channels.spi.AbstractInterruptibleChannel
 import java.util.PriorityQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.Protocol
@@ -74,6 +75,8 @@ private const val META_SOURCE_QUALITY = META_PREFIX + "source_quality"
 private const val META_VERIFIED_QUALITY = META_PREFIX + "verified_quality"
 private const val META_ALIAS_RESOURCE = META_PREFIX + "alias_resource"
 private const val META_RECORDING = META_PREFIX + "recording"
+private const val META_UPGRADE_TARGET = META_PREFIX + "upgrade_target"
+private const val META_UPGRADE_FAILED_AT = META_PREFIX + "upgrade_failed_at"
 internal const val META_PENDING_AUDIO_DISCARD = META_PREFIX + "pending_discard"
 
 internal val ContentMetadata.pendingAudioDiscard: Boolean
@@ -121,7 +124,7 @@ object AudioCacheStore {
     private val metadataLock = Any()
     private val prefetchLock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val songIndex = CachedSongIndex(scope)
+    private val songIndex = CachedSongIndex(scope) { target -> evictor?.takeIf { target === cache } }
     internal val cachedSongs = songIndex.songs
 
     @Volatile
@@ -216,7 +219,7 @@ object AudioCacheStore {
         context: Context, song: OnlineSong, preferredQuality: String, excludedResources: Set<String>,
     ): CachedAudioInput? {
         val resource = cacheIndex(context).find(song, preferredQuality, online = true,
-            excludedResources = excludedResources, verifiedFallback = true) ?: return null
+            excludedResources = excludedResources, match = AudioCacheIndex.Match.VerifiedFallback) ?: return null
         return openComplete(context, resource)
     }
 
@@ -229,11 +232,30 @@ object AudioCacheStore {
     ): AudioCacheResource? {
         val appContext = context.applicationContext
         val online = NetworkState.isConnected(appContext) && LxScriptPool.hasEnabledScripts(appContext)
-        cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)?.let { return it }
+        cacheIndex(appContext).find(song, preferredQuality, online, excludedResources,
+            match = AudioCacheIndex.Match.Playback)?.let { return it }
 
         if (online || song.isBookChapter) return null
         val legacyKey = audioCacheKey(song.uid, preferredQuality)
         return legacyPlaybackResource(appContext, legacyKey, preferredQuality)
+    }
+
+    internal fun shouldUpgrade(context: Context, key: String, request: PlaybackQualityRequest): Boolean =
+        !request.recentlyFailed(obtainCache(context).getContentMetadata(key)) &&
+            NetworkState.isConnected(context) && LxScriptPool.hasEnabledScripts(context)
+
+    /** 失败记录跟随音频分片淘汰，不单独积累曲目目录。断网、换配置和旧播放期不计失败。 */
+    internal fun rememberDowngrade(context: Context, key: String, request: PlaybackQualityRequest) {
+        if (!request.isCurrent(context) || !NetworkState.isConnected(context) ||
+            !LxScriptPool.hasEnabledScripts(context)) return
+        val target = obtainCache(context)
+        synchronized(target) {
+            val metadata = target.getContentMetadata(key)
+            if (metadata.pendingAudioDiscard || metadata.string(META_SOURCE_IDENTITY) == null) return
+            runCatching {
+                target.applyContentMetadataMutations(key, request.failureMetadata())
+            }.onFailure { Log.d(TAG, "无法记录音质升级结果", it) }
+        }
     }
 
     /** 首次解析与同一文件刷新签名共用一次登记，刷新始终沿用已选的物理资源。 */
@@ -289,8 +311,9 @@ object AudioCacheStore {
         playingResource = key
         val tracker = evictor
         val target = cache
-        if (previous != null && target != null && tracker != null && tracker.isInvalidated(previous)) {
-            scope.launch { tracker.discardInvalidIfIdle(target, previous) }
+        if (previous != null && target != null && tracker != null) {
+            if (tracker.isInvalidated(previous)) scope.launch { tracker.discardInvalidIfIdle(target, previous) }
+            songIndex.changed(target, previous)
         }
         if (evictor?.canWrite() == false) CacheBudget.changed()
     }
@@ -486,7 +509,7 @@ object AudioCacheStore {
         }
     }
 
-    private fun isComplete(context: Context, key: String): Boolean {
+    internal fun isComplete(context: Context, key: String): Boolean {
         val sharedCache = obtainCache(context)
         val metadata = sharedCache.getContentMetadata(key)
         if (metadata.pendingAudioDiscard) return false
@@ -494,10 +517,20 @@ object AudioCacheStore {
         return length > 0L && sharedCache.isCached(key, 0L, length)
     }
 
+    @Volatile
     private var index: AudioCacheIndex? = null
+
+    private fun resourceChanged(target: Cache, key: String) {
+        index?.takeIf { it.cache === target }?.changed(key)
+        songIndex.changed(target, key)
+    }
+
+    internal fun hasPlaybackCandidate(context: Context, song: OnlineSong): Boolean =
+        cacheIndex(context).hasCandidate(song)
+
     private fun cacheIndex(context: Context): AudioCacheIndex = synchronized(metadataLock) {
         val current = obtainCache(context)
-        index?.takeIf { it.cache === current } ?: AudioCacheIndex(current, songIndex::changed).also { index = it }
+        index?.takeIf { it.cache === current } ?: AudioCacheIndex(current, songIndex).also { index = it }
     }
 
     private fun obtainCache(context: Context): SimpleCache {
@@ -507,7 +540,7 @@ object AudioCacheStore {
             val dynamicEvictor = DynamicCacheEvictor(
                 isPlaying = { playingResource == it },
                 onWrite = CacheBudget::changed,
-                onResourceChanged = songIndex::changed,
+                onResourceChanged = ::resourceChanged,
             ) { CacheBudget.audioBytes }
             val created = SimpleCache(
                 File(context.cacheDir, AUDIO_DIR),
@@ -548,7 +581,7 @@ object AudioCacheStore {
             // 未知长度的流可能在最后一个分片写完后才补写总长度。
             cache?.let { target ->
                 if (tracker.isInvalidated(key)) tracker.discardInvalidIfIdle(target, key)
-                songIndex.changed(target, key)
+                resourceChanged(target, key)
             }
         }
     }
@@ -709,6 +742,12 @@ object AudioCacheStore {
 private fun ContentMetadata.string(key: String): String? =
     get(key, "")?.takeIf { it.isNotBlank() }
 
+private fun ContentMetadata.recordingJson(): JSONObject? = string(META_RECORDING)?.let { json ->
+    runCatching { JSONObject(json) }.getOrNull()
+}
+
+private fun ContentMetadata.recording(): OnlineSong? = OnlineSong.from(recordingJson())
+
 /** 未记录类型的旧缓存沿用原 UID 规则，损坏的元数据不用于听书。 */
 private fun ContentMetadata.matchesRecordingKind(chapter: Boolean): Boolean {
     val recording = string(META_RECORDING) ?: return true
@@ -716,30 +755,92 @@ private fun ContentMetadata.matchesRecordingKind(chapter: Boolean): Boolean {
 }
 
 /** 索引与音频共用 Media3 元数据存储；无额外数据库、音频副本或跨来源分片合并。 */
-internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: (Cache, String) -> Unit = { _, _ -> }) {
-    private var indexedKeys: Set<String> = emptySet()
-    private var recordingsByTitle: Map<String, List<Pair<String, OnlineSong>>> = emptyMap()
-
-    /** SimpleCache 可自行淘汰文件。仅在物理键集合或登记的录音变化时重建标题目录。 */
-    @Synchronized
-    private fun matchingRecordings(title: String, keys: Set<String>): List<Pair<String, OnlineSong>> {
-        if (keys != indexedKeys) {
-            recordingsByTitle = keys.mapNotNull { key ->
-                val json = cache.getContentMetadata(key).string(META_RECORDING) ?: return@mapNotNull null
-                runCatching { OnlineSong.from(JSONObject(json)) }.getOrNull()?.let { key to it }
-            }.groupBy { SourceResolver.recordingTextKey(it.second.name) }
-            indexedKeys = keys
+internal class AudioCacheIndex(val cache: Cache, private val songs: CachedSongIndex? = null) {
+    // 只索引物理键，不长期持有每首歌的 JSON。分片通知发生在 SimpleCache 锁内，
+    // 回调只记脏键，不反向获取索引锁。实际查找仍以最新元数据和完整分片为准。
+    private val dirty = HashSet<String>()
+    private val byUid = HashMap<String, MutableList<String>>()
+    private val titles = LinkedHashMap<String, String>()
+    private var initialized = false
+    private val byResource = lazy(LazyThreadSafetyMode.NONE) {
+        val groups = HashMap<String, MutableList<String>>()
+        for (key in titles.keys) audioResourceId(key)?.let { groups.update(it, key, true) }
+        groups
+    }
+    private val byTitle = lazy(LazyThreadSafetyMode.NONE) {
+        val groups = HashMap<String, MutableList<String>>()
+        for (entry in titles.entries) {
+            val title = cache.getContentMetadata(entry.key).recordingTitle(entry.key)
+            if (title.isEmpty()) continue
+            entry.setValue(title)
+            groups.update(title, entry.key, true)
         }
-        return recordingsByTitle[SourceResolver.recordingTextKey(title)].orEmpty()
+        groups
+    }
+
+    fun changed(key: String) {
+        if (key.startsWith(AUDIO_RESOURCE_PREFIX)) synchronized(dirty) { dirty.add(key) }
+    }
+
+    private fun ContentMetadata.recordingTitle(key: String): String {
+        val name = songs?.nameOf(key, this) ?: recording()?.takeUnless { it.isBookChapter }?.name
+        return SourceResolver.recordingTextKey(name)
+    }
+
+    // 同 UID 命中和听书不需要标题，音质回写才需要资源 ID。首次只按物理键归组。
+    private fun refresh() {
+        val keys = if (!initialized) {
+            synchronized(dirty) { dirty.clear() }
+            cache.keys
+        } else synchronized(dirty) {
+            if (dirty.isEmpty()) return
+            dirty.toList().also { dirty.clear() }
+        }
+        for (key in keys) {
+            if (!key.startsWith(AUDIO_RESOURCE_PREFIX)) continue
+            val metadata = if (initialized) cache.getContentMetadata(key) else null
+            val present = metadata == null || metadata.string(META_SOURCE_IDENTITY) != null
+            val before = titles[key]
+            val wasPresent = before != null
+            if (present != wasPresent) {
+                val end = key.lastIndexOf("?q=")
+                if (end <= AUDIO_RESOURCE_PREFIX.length) continue
+                byUid.update(key.substring(AUDIO_RESOURCE_PREFIX.length, end), key, present)
+                if (byResource.isInitialized()) audioResourceId(key)?.let { byResource.value.update(it, key, present) }
+            }
+            val title = if (present && byTitle.isInitialized()) metadata?.recordingTitle(key).orEmpty() else ""
+            if (present && before == title) continue
+            if (!before.isNullOrEmpty()) byTitle.value.update(before, key, false)
+            if (title.isNotEmpty()) byTitle.value.update(title, key, true)
+            if (present) titles[key] = title else titles.remove(key)
+        }
+        initialized = true
+    }
+
+    private fun MutableMap<String, MutableList<String>>.update(group: String, key: String, add: Boolean) {
+        if (add) getOrPut(group) { ArrayList(1) }.add(key)
+        else get(group)?.let { keys ->
+            keys.remove(key)
+            if (keys.isEmpty()) remove(group)
+        }
+    }
+
+    /** 预热只排除可能复用的录音，不在这里做完整性检查或发起升档。 */
+    @Synchronized
+    fun hasCandidate(song: OnlineSong): Boolean {
+        refresh()
+        return song.audioUid in byUid || (!song.isBookChapter && song.intervalSeconds > 0 &&
+            SourceResolver.recordingTextKey(song.name) in byTitle.value)
     }
 
     private fun newResource(uid: String, resolved: SourceResolver.Resolved): AudioCacheResource {
         val quality = SourceResolver.observedQuality(resolved.resourceId) ?: resolved.quality
         val chapter = resolved.song.isBookChapter
-        val keys = cache.keys
+        refresh()
+        val keys = byUid[uid].orEmpty()
         // 实测规格可能修正源的错标，但同一文件的物理 key 不变。
         val verifiedKey = keys.firstOrNull { key ->
-            key.startsWith("$AUDIO_RESOURCE_PREFIX$uid?") && audioResourceId(key) == resolved.resourceId &&
+            audioResourceId(key) == resolved.resourceId &&
                 cache.getContentMetadata(key).let { metadata ->
                     metadata.string(META_VERIFIED_QUALITY) == quality && metadata.matchesRecordingKind(chapter)
                 }
@@ -790,9 +891,8 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
             }
             runCatching {
                 cache.applyContentMetadataMutations(resource.key, metadata)
-                onResourceChanged(cache, resource.key)
-                indexedKeys = emptySet()
-                recordingsByTitle = emptyMap()
+                changed(resource.key)
+                songs?.changed(cache, resource.key)
                 if (current == null) cache.applyContentMetadataMutations(audioCacheKey(requested, preferredQuality),
                     ContentMetadataMutations().remove(META_VERIFIED_QUALITY).set(META_ALIAS_RESOURCE, resource.key))
             }.onFailure { Log.d("AudioCacheStore", "缓存元数据写入失败：${resource.key}", it) }
@@ -800,17 +900,21 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
         return resource
     }
 
+    enum class Match { Requested, VerifiedFallback, Playback }
+
+    @Synchronized
     fun find(
         song: OnlineSong,
         preferredQuality: String,
         online: Boolean,
         excludedResources: Set<String> = emptySet(),
-        verifiedFallback: Boolean = false,
+        match: Match = Match.Requested,
         excludedKey: String? = null,
     ): AudioCacheResource? {
-        val allKeys = cache.keys.filterTo(linkedSetOf()) { it.startsWith(AUDIO_RESOURCE_PREFIX) }
-        val ownPrefix = "$AUDIO_RESOURCE_PREFIX${song.audioUid}?"
-        val ownKeys = allKeys.filter { it.startsWith(ownPrefix) }
+        val playback = match == Match.Playback && !song.isBookChapter
+        val verifiedFallback = match == Match.VerifiedFallback
+        refresh()
+        val ownKeys = byUid[song.audioUid].orEmpty()
         // 原 UID 的不完整资源也要恢复实测音质，避免后续网络解析重新相信源的错标。
         ownKeys.forEach { key ->
             val metadata = cache.getContentMetadata(key)
@@ -825,8 +929,7 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
             if (id in excludedResources || SourceResolver.isRejected(id)) return null
             val source = metadata.string(META_SOURCE_IDENTITY) ?: return null
             if (song.isBookChapter) {
-                val recording = metadata.string(META_RECORDING) ?: return null
-                val actual = runCatching { OnlineSong.from(JSONObject(recording)) }.getOrNull() ?: return null
+                val actual = metadata.recording() ?: return null
                 if (actual.audioUid != song.audioUid || actual.uid != source) return null
             }
             // 同平台的歌曲与章节可能共用编号。旧缓存无类型标记时保持原有命中规则。
@@ -838,33 +941,43 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
             val quality = verified ?: metadata.string(META_ACTUAL_QUALITY) ?: return null
             val sourceQuality = SourceResolver.verifiedSourceQuality(quality, metadata.string(META_SOURCE_QUALITY))
             // 原 UID 保留离线降级行为；跨曲目复用即使离线也不能把低音质当成请求音质。
-            if (!verifiedFallback && (online || crossSource) &&
+            if ((crossSource || (online && !playback && !verifiedFallback)) &&
                 !SourceResolver.sameQualityTier(preferredQuality, sourceQuality ?: quality)) return null
             val length = ContentMetadata.getContentLength(metadata)
             if (length <= 0L || !cache.isCached(key, 0L, length)) return null
             return AudioCacheResource(key, metadata.string(META_SOURCE_URL), source, quality, sourceQuality)
         }
-        if (verifiedFallback) {
-            // 不跨 UID 猜测版本，不让未验证的音源标称档位挤掉已实测的整曲。
-            return ownKeys.asSequence().mapNotNull { resource(it, crossSource = false) }
-                .maxByOrNull { SourceResolver.qualityRank(it.actualQuality) }
+        val ownFallback = if (verifiedFallback || playback) {
+            // 优先实测最高档。同档区分母带与普通 HR，偏好别名只用于同档决胜。
+            val best = ownKeys.asSequence().mapNotNull { resource(it, crossSource = false) }
+                .maxWithOrNull(compareBy<AudioCacheResource> { SourceResolver.observedQuality(audioResourceId(it.key)) != null }
+                    .thenBy { SourceResolver.qualityRank(it.actualQuality) }
+                    .thenBy { (preferredQuality == "master") == (it.sourceQuality == "master") }
+                    .thenBy { it.key == alias })
+            if (verifiedFallback || best != null && SourceResolver.qualitySatisfies(preferredQuality, best.effectiveQuality)) {
+                return best
+            }
+            best
+        } else {
+            // 下载和章节仍按所选档位命中，离线允许原 UID 的其它档位。
+            var sameTierFallback: AudioCacheResource? = null
+            var offlineFallback: AudioCacheResource? = null
+            for (key in (listOfNotNull(alias) + ownKeys).distinct()) {
+                val hit = resource(key, crossSource = false) ?: continue
+                if (SourceResolver.sameQualityTier(preferredQuality, hit.effectiveQuality)) {
+                    if (hit.sourceQuality == null || hit.sourceQuality == preferredQuality) return hit
+                    if (sameTierFallback == null) sameTierFallback = hit
+                } else if (offlineFallback == null) offlineFallback = hit
+            }
+            (sameTierFallback ?: offlineFallback)?.let { return it }
+            null
         }
-        // SimpleCache 重启后可能回收只有元数据的偏好别名。两种 HR 文件都完整时，
-        // 按所选来源档位命中；离线仍允许使用本曲已缓存的其它档位。
-        var sameTierFallback: AudioCacheResource? = null
-        var offlineFallback: AudioCacheResource? = null
-        for (key in (listOfNotNull(alias) + ownKeys).distinct()) {
-            val hit = resource(key, crossSource = false) ?: continue
-            if (SourceResolver.sameQualityTier(preferredQuality, hit.sourceQuality ?: hit.actualQuality)) {
-                if (hit.sourceQuality == null || hit.sourceQuality == preferredQuality) return hit
-                if (sameTierFallback == null) sameTierFallback = hit
-            } else if (offlineFallback == null) offlineFallback = hit
-        }
-        (sameTierFallback ?: offlineFallback)?.let { return it }
-        if (song.isBookChapter || song.intervalSeconds <= 0) return null
+        if (song.isBookChapter || song.intervalSeconds <= 0) return ownFallback
         // 线性建堆，依次探测最高优先级的完整资源，保持跨别名的音质回填顺序。
-        val candidates = PriorityQueue(matchingRecordings(song.name, allKeys).mapNotNull { (key, candidate) ->
-            if (key.startsWith(ownPrefix)) return@mapNotNull null
+        val matches = byTitle.value[SourceResolver.recordingTextKey(song.name)] ?: return ownFallback
+        val candidates = PriorityQueue(matches.mapNotNull { key ->
+            if (key in ownKeys) return@mapNotNull null
+            val candidate = cache.getContentMetadata(key).recording() ?: return@mapNotNull null
             val delta = kotlin.math.abs(song.intervalSeconds.toLong() - candidate.intervalSeconds.toLong())
             if (candidate.intervalSeconds <= 0 || delta > 2) return@mapNotNull null
             val score = SourceResolver.alternativeScore(song, candidate) ?: return@mapNotNull null
@@ -873,7 +986,7 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
         while (candidates.isNotEmpty()) {
             resource(candidates.remove().key, crossSource = true)?.let { return it }
         }
-        return null
+        return ownFallback
     }
 
     private data class Candidate(val key: String, val score: Int, val durationDelta: Long) : Comparable<Candidate> {
@@ -890,32 +1003,70 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
         }
 
     /** 复用后请求 UID 已不同；实测音质属于资源本身，须同步所有指向它的物理条目。 */
+    @Synchronized
     fun recordObservedQuality(resourceId: String, quality: String) {
-        cache.keys.filter { key -> audioResourceId(key) == resourceId }.forEach { key ->
+        refresh()
+        byResource.value[resourceId].orEmpty().forEach { key ->
             synchronized(cache) {
                 val metadata = cache.getContentMetadata(key)
-                if (!metadata.pendingAudioDiscard) {
+                if (!metadata.pendingAudioDiscard && metadata.string(META_SOURCE_IDENTITY) != null) {
                     cache.applyContentMetadataMutations(key, ContentMetadataMutations()
                         .set(META_VERIFIED_QUALITY, quality).set(META_ACTUAL_QUALITY, quality))
-                    onResourceChanged(cache, key)
+                    songs?.changed(cache, key)
                 }
             }
         }
     }
 }
 
-/** 列表只展示这首歌自己完整落盘的版本，不用标题推测其它来源，也不保留 URL 和录音 JSON。 */
-internal class CachedSongIndex(private val scope: CoroutineScope) {
+private fun songCacheUid(key: String): String? {
+    if (!key.startsWith(AUDIO_RESOURCE_PREFIX)) return null
+    return key.removePrefix(AUDIO_RESOURCE_PREFIX).substringBefore("?q=", "")
+        .takeIf { it.isNotBlank() && !it.startsWith("book:") }
+}
+
+/** 调用方持有缓存锁。只回收同一普通歌曲、两边均完整且已实测的不同音质版本。 */
+internal fun Cache.isVerifiedUpgrade(lowerKey: String, betterKey: String): Boolean {
+    val uid = songCacheUid(lowerKey) ?: return false
+    if (uid != songCacheUid(betterKey)) return false
+    fun rank(key: String): Int? {
+        val id = audioResourceId(key) ?: return null
+        val metadata = getContentMetadata(key)
+        val quality = metadata.string(META_VERIFIED_QUALITY) ?: return null
+        val length = ContentMetadata.getContentLength(metadata)
+        // 旧记录可以继续读取，但不能以缺失或损坏的类型信息为依据删除另一个文件。
+        val recording = metadata.string(META_RECORDING) ?: return null
+        if (runCatching { JSONObject(recording).optBoolean("isBookChapter", true) }.getOrDefault(true)) return null
+        if (metadata.pendingAudioDiscard || metadata.string(META_SOURCE_IDENTITY) == null ||
+            length <= 0 || !isCached(key, 0, length) ||
+            SourceResolver.isRejected(id) || (SourceResolver.observedQuality(id) ?: quality) != quality) return null
+        return SourceResolver.qualityRank(quality).takeIf { it >= 0 }
+    }
+    return (rank(betterKey) ?: return false) > (rank(lowerKey) ?: return false)
+}
+
+/** 列表只展示这首歌自己完整落盘的版本。对外发布的快照不包含 URL 和录音信息。 */
+internal class CachedSongIndex(
+    private val scope: CoroutineScope,
+    private val tracker: (Cache) -> DynamicCacheEvictor? = { null },
+) {
     internal data class Entry(val uid: String, val quality: AudioQualityBadge?, val rank: Int)
 
     private val worker = Dispatchers.IO.limitedParallelism(1)
     private val pending = HashSet<String>()
-    private val complete = HashMap<String, Entry>()
+    // 列表扫描时已解析过录音。复用同一份不可变元数据的曲名，旧快照不参与判断。
+    private data class CompleteFile(val entry: Entry, val metadata: ContentMetadata, val name: String)
+    private val complete = ConcurrentHashMap<String, CompleteFile>()
+    private val deferredRemoval = HashMap<String, String>()
     private val snapshot = MutableStateFlow<Map<String, Entry>>(emptyMap())
     val songs = snapshot.asStateFlow()
 
+    fun nameOf(key: String, metadata: ContentMetadata): String? =
+        complete[key]?.takeIf { it.metadata === metadata }?.name
+
     fun load(cache: Cache) = scope.launch(worker) {
         complete.clear()
+        deferredRemoval.clear()
         update(cache, cache.keys, initial = true)
     }
 
@@ -936,31 +1087,73 @@ internal class CachedSongIndex(private val scope: CoroutineScope) {
         var modified = initial
         for (key in keys) {
             if (!key.startsWith(AUDIO_RESOURCE_PREFIX)) continue
-            val entry = read(cache, key)
-            val old = if (entry == null) complete.remove(key) else complete.put(key, entry)
-            if (entry != old) modified = true
+            val file = read(cache, key)
+            val old = if (file == null) complete.remove(key) else complete.put(key, file)
+            if (file?.entry != old?.entry) modified = true
         }
-        if (!modified) return
-        val best = HashMap<String, Entry>(complete.size)
-        for (entry in complete.values) {
-            val other = best[entry.uid]
-            if (other == null || entry.rank > other.rank) best[entry.uid] = entry
+        val evictor = tracker(cache)
+        if (modified) {
+            val best = HashMap<String, Entry>(complete.size)
+            deferredRemoval.clear()
+            for (file in complete.values) {
+                val entry = file.entry
+                val other = best[entry.uid]
+                if (other == null || entry.rank > other.rank) best[entry.uid] = entry
+            }
+            snapshot.value = best
+            if (evictor != null && best.size < complete.size) {
+                val winners = HashMap<String, String>()
+                for ((key, file) in complete) {
+                    val entry = file.entry
+                    if (entry === best[entry.uid]) winners[entry.uid] = key
+                }
+                for ((key, file) in complete) {
+                    val entry = file.entry
+                    if (entry.rank >= 0 && entry.rank < best.getValue(entry.uid).rank) {
+                        deferredRemoval[key] = winners.getValue(entry.uid)
+                    }
+                }
+            }
         }
-        snapshot.value = best
+        // 播放或下载占用的旧版本等到释放后再尝试，不在分片回调内递归删除。
+        if (evictor != null && deferredRemoval.isNotEmpty()) {
+            deferredRemoval.entries.removeAll { (lower, better) ->
+                (modified || lower in keys) && evictor.discardSuperseded(cache, lower, better)
+            }
+        }
     }
 
-    private fun read(cache: Cache, key: String): Entry? {
-        val uid = key.removePrefix(AUDIO_RESOURCE_PREFIX).substringBefore("?q=")
-        if (uid.isBlank() || uid.startsWith("book:")) return null
+    private fun read(cache: Cache, key: String): CompleteFile? {
+        val uid = songCacheUid(key) ?: return null
         val metadata = cache.getContentMetadata(key)
         val length = ContentMetadata.getContentLength(metadata)
         if (metadata.pendingAudioDiscard || length <= 0 || !cache.isCached(key, 0, length) ||
-            metadata.string(META_SOURCE_IDENTITY) == null ||
-            !metadata.matchesRecordingKind(false)) return null
+            metadata.string(META_SOURCE_IDENTITY) == null) return null
+        val recording = metadata.recordingJson()
+        if (recording?.optBoolean("isBookChapter") == true) return null
         val verified = metadata.string(META_VERIFIED_QUALITY)
         val quality = verified?.let { qualityBadgeForCapabilities(listOf(it)) }
-        return Entry(uid, quality, verified?.let(SourceResolver::qualityRank) ?: -1)
+        val entry = Entry(uid, quality, verified?.let(SourceResolver::qualityRank) ?: -1)
+        return CompleteFile(entry, metadata, recording?.optString("name").orEmpty())
     }
+}
+
+internal data class PlaybackQualityRequest(
+    val preferred: String,
+    val allowSwitch: Boolean = MeloraSettings.autoSwitchSource.value,
+    private val revision: Long = MeloraSettings.playbackRevision,
+) {
+    private val target get() = "$preferred|$allowSwitch|$revision"
+
+    fun isCurrent(context: Context) = this == PlaybackQualityRequest(NetworkState.playQuality(context))
+
+    fun recentlyFailed(metadata: ContentMetadata, now: Long = System.currentTimeMillis()): Boolean =
+        metadata.string(META_UPGRADE_TARGET) == target &&
+            now - metadata.get(META_UPGRADE_FAILED_AT, 0L) in 0L until TimeUnit.HOURS.toMillis(6)
+
+    fun failureMetadata(now: Long = System.currentTimeMillis()) = ContentMetadataMutations()
+        .set(META_UPGRADE_TARGET, target)
+        .set(META_UPGRADE_FAILED_AT, now)
 }
 
 internal data class AudioCacheResource(
@@ -970,7 +1163,9 @@ internal data class AudioCacheResource(
     val actualQuality: String,
     val sourceQuality: String? = null,
     val bypassesCache: Boolean = false,
-)
+) {
+    val effectiveQuality: String get() = SourceResolver.effectiveQuality(actualQuality, sourceQuality)
+}
 
 internal data class CachedAudioInput(
     val stream: InputStream,

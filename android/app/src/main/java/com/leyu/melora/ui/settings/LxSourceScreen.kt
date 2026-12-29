@@ -174,7 +174,7 @@ fun LxSourceScreen(modifier: Modifier = Modifier) {
                     }
                 } finally {
                     // 变更脚本时缓存由存储提交统一失效。手动重载即使失败也清理解析结果。
-                    if (reloadingAll) SourceResolver.clearCache()
+                    if (reloadingAll) SourceResolver.clearCache(sourcesChanged = true)
                 }
                 store.list() to count
             }

@@ -1,5 +1,11 @@
 package com.leyu.melora.playback
 
+import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.datasource.cache.DefaultContentMetadata
+import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.SourceResolver
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -112,6 +118,53 @@ class DynamicCacheEvictorTest {
     }
 
     @Test
+    fun qualityUpgradeReclaimsOnlyTheUnoccupiedLowerQualityCopy() {
+        var playing: String? = null
+        val evictor = DynamicCacheEvictor(isPlaying = { it == playing }) { Long.MAX_VALUE }
+        val sizes = linkedMapOf("unrelated" to 20L)
+        val cache = fakeCache(evictor, sizes, "unused")
+        val index = AudioCacheIndex(cache)
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "upgrade-fixture").put("name", "Fixture")
+            .put("singer", "Fixture Artist").put("albumName", "Fixture Album").put("interval", "03:30"))
+        fun cacheResource(quality: String, bytes: Long): String {
+            val id = "lx:eviction-fixture:$quality"
+            val resource = index.register(song.uid, quality,
+                SourceResolver.Resolved("https://fixture.invalid/$quality", quality, song, false, id))
+            sizes[resource.key] = bytes
+            index.recordObservedQuality(id, quality)
+            return resource.key
+        }
+        val lowerKey = cacheResource("128k", 100L)
+        val betterKey = cacheResource("flac", 199L)
+        fun setLength(key: String, bytes: Long) {
+            cache.applyContentMetadataMutations(key, ContentMetadataMutations().apply {
+                ContentMetadataMutations.setContentLength(this, bytes)
+            })
+        }
+        setLength(lowerKey, 100L)
+        setLength(betterKey, 200L)
+        evictor.attach(cache)
+
+        assertFalse(evictor.discardSuperseded(cache, lowerKey, betterKey))
+        assertEquals(319L, evictor.trackedBytes())
+        setLength(betterKey, 199L)
+
+        playing = lowerKey
+        assertFalse(evictor.discardSuperseded(cache, lowerKey, betterKey))
+        playing = null
+        evictor.retain(lowerKey)
+        assertFalse(evictor.discardSuperseded(cache, lowerKey, betterKey))
+        assertFalse(cache.getContentMetadata(lowerKey).pendingAudioDiscard)
+        assertEquals(100L, evictor.trackedBytes(lowerKey))
+        evictor.release(lowerKey)
+
+        assertTrue(evictor.discardSuperseded(cache, lowerKey, betterKey))
+        assertFalse(cache.isCached(lowerKey, 0L, 100L))
+        assertTrue(cache.isCached(betterKey, 0L, 199L))
+        assertEquals(219L, evictor.trackedBytes())
+    }
+
+    @Test
     fun initializationWaitsForAllTimestampsBeforeEvicting() {
         val evictor = DynamicCacheEvictor { 64L * 1024 * 1024 }
         val cache = fakeCache(evictor, linkedMapOf("recent" to 40L * 1024 * 1024,
@@ -122,13 +175,24 @@ class DynamicCacheEvictorTest {
         assertEquals(setOf("recent"), cache.keys)
     }
 
-    private fun fakeCache(evictor: DynamicCacheEvictor, sizes: LinkedHashMap<String, Long>, locked: String, timestamps: Map<String, Long> = emptyMap()): androidx.media3.datasource.cache.Cache {
-        val type = androidx.media3.datasource.cache.Cache::class.java
+    private fun fakeCache(evictor: DynamicCacheEvictor, sizes: LinkedHashMap<String, Long>, locked: String, timestamps: Map<String, Long> = emptyMap()): Cache {
+        val type = Cache::class.java
+        val metadata = mutableMapOf<String, DefaultContentMetadata>()
         fun span(key: String) = androidx.media3.datasource.cache.CacheSpan(key, 0, sizes.getValue(key), timestamps[key] ?: 1, java.io.File("$key.cache"))
         return java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
             when (method.name) {
-                "getKeys" -> sizes.keys.toSet()
-                "getContentMetadata" -> androidx.media3.datasource.cache.DefaultContentMetadata.EMPTY
+                "getKeys" -> sizes.keys + metadata.keys
+                "getContentMetadata" -> metadata[args!![0] as String] ?: DefaultContentMetadata.EMPTY
+                "applyContentMetadataMutations" -> {
+                    val key = args!![0] as String
+                    metadata[key] = (metadata[key] ?: DefaultContentMetadata.EMPTY)
+                        .copyWithMutationsApplied(args[1] as ContentMetadataMutations)
+                    null
+                }
+                "isCached" -> {
+                    val (key, position, length) = args!!
+                    (position as Long) + (length as Long) <= (sizes[key as String] ?: 0L)
+                }
                 "getCachedSpans" -> java.util.TreeSet<androidx.media3.datasource.cache.CacheSpan>().apply {
                     val key = args!![0] as String
                     if (key in sizes) add(span(key))
@@ -136,8 +200,9 @@ class DynamicCacheEvictorTest {
                 "removeResource" -> {
                     val key = args!![0] as String
                     if (key == locked) throw java.io.IOException("locked")
-                    evictor.onSpanRemoved(proxy as androidx.media3.datasource.cache.Cache, span(key))
+                    sizes[key]?.let { evictor.onSpanRemoved(proxy as Cache, span(key)) }
                     sizes.remove(key)
+                    metadata.remove(key)
                     null
                 }
                 "hashCode" -> System.identityHashCode(proxy)
@@ -145,7 +210,7 @@ class DynamicCacheEvictorTest {
                 "toString" -> "FixtureCache"
                 else -> error("unexpected cache call: ${method.name}")
             }
-        } as androidx.media3.datasource.cache.Cache
+        } as Cache
     }
 
     @Test

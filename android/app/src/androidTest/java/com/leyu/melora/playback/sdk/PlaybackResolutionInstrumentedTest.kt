@@ -7,6 +7,8 @@ import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.prefetchPlaybackUrl
+import com.leyu.melora.playback.AudioCacheResource
 import com.leyu.melora.playback.AudioCacheStore
 import com.leyu.melora.playback.AudioCacheIndex
 import com.leyu.melora.playback.AudioOutputMonitor
@@ -920,6 +922,173 @@ class PlaybackResolutionInstrumentedTest {
             }
         } finally {
             TrackRegistry.forget(listOf(chapter.audioUid))
+        }
+    }
+
+    private suspend fun installUpgradeSource(upgradePath: String) {
+        val script = store.import("upgrade.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['128k', 'flac24bit']}}});
+            let calls = 0;
+            lx.on('request', ({info}) => {
+                if (info.type === 'probe_count') return 'calls:' + calls;
+                calls++;
+                return {url: '${media.url}' + (info.type === '128k' ? '/song.mp3' : '$upgradePath'), type: info.type};
+            });
+        """.trimIndent())
+        store.setEnabled(script.id, true)
+        LxScriptPool.reload(context)
+    }
+
+    private suspend fun upgradeCalls() = LxScriptPool.resolve(context, "upgrade.js", "kw", "musicUrl",
+        JSONObject().put("type", "probe_count"), 1_000)
+
+    private suspend fun readSong(offline: Boolean = false) = withContext(Dispatchers.IO) {
+        val uri = TrackRegistry.songUri(song.audioUid)
+        val data = AudioCacheStore.playbackDataSourceFactory(if (offline) disconnectedContext() else context).createDataSource()
+        val bytes = DataSourceInputStream(data, DataSpec(uri)).use { it.readBytes() }
+        checkNotNull(TrackRegistry.resolved(song.audioUid, uri)) to bytes
+    }
+
+    private suspend fun withCachedMp3(test: suspend (AudioCacheResource, ByteArray) -> Unit) {
+        TrackRegistry.register(UiTrack.fromOnline(song))
+        try {
+            withPlaybackSettings(allowSwitch = false, quality = "128k") {
+                val (first, bytes) = readSong()
+                assertFalse(first.fromCompleteCache)
+                assertTrue(bytes.isNotEmpty())
+                AudioCacheStore.recordObservedQuality(context, checkNotNull(first.resourceId), "128k")
+                media.requests.clear()
+                withPlaybackSettings(allowSwitch = false, quality = "flac24bit") {
+                    test(checkNotNull(first.cacheResource), bytes)
+                }
+            }
+        } finally {
+            AudioCacheStore.protectPlayingResource(null)
+            TrackRegistry.forget(listOf(song.audioUid))
+        }
+    }
+
+    @Test fun evictionAfterPrefetchCannotPinAnAbsentResourceOrBlockTheNextFill() = runBlocking<Unit> {
+        installUpgradeSource("/verified-upgrade.flac")
+        withCachedMp3 { low, original ->
+            withPlaybackSettings(allowSwitch = false, quality = "128k") {
+                SourceResolver.clearCache()
+                prefetchPlaybackUrl(context, song)
+                assertEquals("calls:1", upgradeCalls())
+                val cache = AudioCacheStore.javaClass.getDeclaredField("cache").apply { isAccessible = true }
+                    .get(AudioCacheStore) as SimpleCache
+                cache.removeResource(low.key)
+                assertFalse(AudioCacheStore.hasPlaybackCandidate(context, song))
+                val (network, bytes) = readSong()
+                assertFalse(network.fromCompleteCache)
+                assertArrayEquals(original, bytes)
+                assertEquals("calls:2", upgradeCalls())
+
+                SourceResolver.clearCache()
+                media.requests.clear()
+                prefetchPlaybackUrl(context, song)
+                val (replay, cached) = readSong()
+                assertTrue(replay.fromCompleteCache)
+                assertArrayEquals(original, cached)
+                assertTrue(media.requests.isEmpty())
+                assertEquals("calls:2", upgradeCalls())
+            }
+        }
+    }
+
+    @Test fun mislabeledUpgradeFallsBackAndSkipsFurtherResolutionAcrossCacheReopen() = runBlocking<Unit> {
+        installUpgradeSource("/lower-fake-hr.mp3")
+        withCachedMp3 { low, original ->
+            suspend fun replay(offline: Boolean = false) {
+                val (hit, bytes) = readSong(offline)
+                assertTrue(hit.fromCompleteCache)
+                assertEquals(low.key, hit.cacheResource?.key)
+                assertEquals("128k", hit.quality)
+                assertArrayEquals(original, bytes)
+            }
+            prefetchPlaybackUrl(context, song)
+            replay(offline = true)
+            assertEquals("calls:1", upgradeCalls())
+            assertTrue(media.requests.isEmpty())
+            replay()
+            assertEquals("calls:2", upgradeCalls())
+            assertEquals(listOf("/lower-fake-hr.mp3"), media.prefixRequests.toList())
+            media.requests.clear()
+            releaseAudioCacheFixture()
+            SourceResolver.clearCache()
+            prefetchPlaybackUrl(context, song)
+            replay()
+            assertEquals("calls:2", upgradeCalls())
+            assertTrue(media.requests.isEmpty())
+
+            // 即使调回同一档，用户主动改过音质也应允许重试。
+            MeloraSettings.updatePlayQualityWifi("flac")
+            MeloraSettings.updatePlayQualityWifi("flac24bit")
+            replay()
+            assertEquals("calls:3", upgradeCalls())
+            store.setEnabled("upgrade.js", false)
+            store.setEnabled("upgrade.js", true)
+            replay()
+            assertEquals(3, media.prefixRequests.size)
+        }
+    }
+
+    @Test fun expiredUpgradeReopensOriginalCacheAtTheNextPeriodWithoutSwitchingBytes() = runBlocking<Unit> {
+        installUpgradeSource("/verified-partial.flac")
+        withCachedMp3 { low, original ->
+            withContext(Dispatchers.IO) {
+                val uri = TrackRegistry.songUri(song.audioUid)
+                val factory = AudioCacheStore.playbackDataSourceFactory(context)
+                val data = factory.createDataSource()
+                val first = DataSourceInputStream(data, DataSpec(uri).subrange(0, 4096)).use { it.readBytes() }
+                assertFalse(first.contentEquals(original.copyOf(first.size)))
+                val failed = checkNotNull(TrackRegistry.resolved(song.audioUid, uri))
+                assertEquals(low.key, failed.upgradeFallbackKey)
+                val error = runCatching {
+                    DataSourceInputStream(data, DataSpec(uri).subrange(8192, 4096)).use { it.readBytes() }
+                }.exceptionOrNull()
+                assertTrue(error is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException && error.responseCode == 403)
+                val slot = checkNotNull(TrackRegistry.slot(song.audioUid, uri))
+                assertTrue(slot.reselect(failed, TrackRegistry.NextSource.Retry(emptySet(), setOf(checkNotNull(failed.cacheResource?.sourceUrl)))))
+                media.requests.clear()
+                val retry = DataSourceInputStream(factory.createDataSource(), DataSpec(uri)).use { it.readBytes() }
+                assertTrue(checkNotNull(TrackRegistry.resolved(song.audioUid, uri)).fromCompleteCache)
+                assertArrayEquals(original, retry)
+                assertTrue(media.requests.isEmpty())
+                assertEquals("calls:2", upgradeCalls())
+            }
+        }
+    }
+
+    @Test fun verifiedHigherTierReplacesOnlyAnIdleCompleteCopyAndReplaysAtLowerPreference() = runBlocking<Unit> {
+        installUpgradeSource("/verified-upgrade.flac")
+        withCachedMp3 { low, original ->
+            AudioCacheStore.protectPlayingResource(low.key)
+            val (better, bytes) = readSong()
+            assertFalse(better.fromCompleteCache)
+            assertEquals("flac24bit", better.quality)
+            assertEquals(low.key, better.upgradeFallbackKey)
+            assertFalse(original.contentEquals(bytes))
+            assertTrue(AudioCacheStore.isComplete(context, low.key))
+            AudioCacheStore.recordObservedQuality(context, checkNotNull(better.resourceId), better.quality)
+            withTimeout(5_000) {
+                while (AudioCacheStore.cachedSongs.value[song.audioUid]?.quality?.compactLabel != "HR") delay(20)
+            }
+            assertTrue(AudioCacheStore.isComplete(context, low.key))
+            AudioCacheStore.protectPlayingResource(null)
+            withTimeout(5_000) {
+                while (AudioCacheStore.isComplete(context, low.key)) delay(20)
+            }
+            SourceResolver.clearCache()
+            media.requests.clear()
+            withPlaybackSettings(allowSwitch = false, quality = "flac") {
+                val (hit, replay) = readSong()
+                assertTrue(hit.fromCompleteCache)
+                assertEquals("flac24bit", hit.quality)
+                assertArrayEquals(bytes, replay)
+                assertEquals("calls:2", upgradeCalls())
+                assertTrue(media.requests.isEmpty())
+            }
         }
     }
 

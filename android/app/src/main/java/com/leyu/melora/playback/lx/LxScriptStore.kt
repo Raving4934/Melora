@@ -123,7 +123,7 @@ class LxScriptStore(context: Context) {
             val file = writeImport(LxSourcePayload(name, code, originUrl), editor, expectedRevision)
             editor.apply()
             // 未启用的脚本也可作为自动换源候选。即使更新后页面退出，旧地址也必须立即过期。
-            SourceResolver.clearCache()
+            SourceResolver.clearCache(sourcesChanged = true)
             script(file)
         }
 
@@ -138,7 +138,7 @@ class LxScriptStore(context: Context) {
             }
             checkCancelled()
             check(editor.commit()) { "无法保存音源配置" }
-            SourceResolver.clearCache()
+            SourceResolver.clearCache(sourcesChanged = true)
             files.map { script(it) }
         }
     }
@@ -193,7 +193,7 @@ class LxScriptStore(context: Context) {
             remove(id)
             remove(originKey(id))
         }
-        SourceResolver.clearCache()
+        SourceResolver.clearCache(sourcesChanged = true)
     }
 
     /**
@@ -219,7 +219,7 @@ class LxScriptStore(context: Context) {
             }
         }
         enabledSnapshots[dir] = nextEnabledIds.isNotEmpty()
-        if (currentEnabledIds.toSet() != nextEnabledIds) SourceResolver.clearCache()
+        if (currentEnabledIds.toSet() != nextEnabledIds) SourceResolver.clearCache(sourcesChanged = true)
         nextEnabledIds
     }
 

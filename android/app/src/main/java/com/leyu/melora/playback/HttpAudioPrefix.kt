@@ -54,7 +54,10 @@ internal suspend fun probeHttpAudioPrefix(
                     return@readResponse HttpAudioPrefix(if (html) "链接返回网页" else "链接返回非音频内容",
                         availability = PrefixAvailability.INVALID)
                 }
-                val lead = response.peekBody(512).string().trimStart { it.isWhitespace() || it == '\uFEFF' }
+                // 原生 FLAC 的 42 字节已包含音质和时长。仅在前导空白可能截断文本标记时多等一段。
+                fun leadingText(bytes: Long) = response.peekBody(bytes).string().trimStart { it.isWhitespace() || it == '\uFEFF' }
+                val first = leadingText(FLAC_STREAM_INFO_HEADER_BYTES.toLong())
+                val lead = if (first.length < "<!doctype html".length) leadingText(512) else first
                 if (lead.startsWith("<!doctype html", true) || lead.startsWith("<html", true))
                     return@readResponse HttpAudioPrefix("链接返回网页", availability = PrefixAvailability.INVALID)
                 if (lead.startsWith("#EXTM3U")) return@readResponse HttpAudioPrefix(

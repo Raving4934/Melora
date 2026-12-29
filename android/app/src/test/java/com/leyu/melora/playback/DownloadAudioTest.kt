@@ -9,7 +9,9 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.InetSocketAddress
 import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -132,6 +134,40 @@ class DownloadAudioTest {
             assertNull(AudioCacheStore.probePlaybackCandidate(url, verifyAvailability = false))
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test fun streamInfoIsEnoughWhenTheRestOfTheResponseStalls() = runBlocking {
+        val resume = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.use {
+                it.sendResponseHeaders(200, 8192)
+                it.responseBody.write(flacHeader(24))
+                it.responseBody.flush()
+                resume.await(5, TimeUnit.SECONDS)
+            }
+        }
+        server.start()
+        try {
+            val probe = probeHttpAudioPrefix("http://127.0.0.1:${server.address.port}/", 2_000)
+            assertEquals(24, probe.spec?.bitDepth)
+            assertEquals(1_000L, probe.durationMs)
+        } finally {
+            resume.countDown()
+            server.stop(0)
+        }
+    }
+
+    @Test fun leadingWhitespaceCannotHideAnErrorPageOrPlaylist() = runBlocking {
+        for ((marker, expected) in listOf("<!doctype html>" to PrefixAvailability.INVALID,
+            "#EXTM3U" to PrefixAvailability.PLAYLIST)) {
+            val calls = AudioCacheStore.mediaHttpClient.newBuilder().addInterceptor { chain ->
+                val body = (" ".repeat(40) + marker).toByteArray()
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("fixture").body(body.toResponseBody()).build()
+            }.build()
+            assertEquals(expected, probeHttpAudioPrefix("https://fixture.invalid/audio", 2_000, calls = calls).availability)
         }
     }
 
