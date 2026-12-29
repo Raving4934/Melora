@@ -266,6 +266,80 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun unprobeableFalseFlacSwitchesToVerifiedLossless() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/claimed" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+            "/lossless" to HttpResponse(200, asset("audio/fixture-16.flac")),
+        )).use { server ->
+            installSources(server, Source("primary", "/claimed"), Source("backup", "/lossless"))
+            MeloraSettings.downloadQuality.value = "flac"
+            val track = song("transfer-false-flac")
+            val _ = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertEquals(1, server.count("/claimed"))
+            assertEquals(1, server.count("/lossless"))
+            assertSingleSavedQuality(track, "flac")
+        }
+    }
+
+    @Test fun qualityFallbackKeepsBestWholeFileWithinSharedTransferBudget() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/low" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+            "/better" to HttpResponse(200, asset("audio/fixture-320.mp3"), supportsProbe = false),
+            "/denied" to HttpResponse(403, byteArrayOf()),
+            "/unused" to HttpResponse(200, asset("audio/fixture-24.flac")),
+        )).use { server ->
+            installSources(server, Source("first", "/low"), Source("second", "/better"),
+                Source("third", "/denied"), Source("fourth", "/unused"))
+            MeloraSettings.downloadQuality.value = "flac24bit"
+            val track = song("transfer-best-fallback")
+            val result = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertEquals(listOf(1, 1, 1, 0), listOf("/low", "/better", "/denied", "/unused").map(server::count))
+            assertTrue(result, result.contains("已使用 320k"))
+            assertSingleSavedQuality(track, "320k")
+        }
+    }
+
+    @Test fun exhaustedSourcesNeverReplaceBetterAudioWithTheLastDownload() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/better" to HttpResponse(200, asset("audio/fixture-320.mp3"), supportsProbe = false),
+            "/low" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+        )).use { server ->
+            installSources(server, Source("primary", "/better"), Source("backup", "/low"))
+            MeloraSettings.downloadQuality.value = "flac"
+            val track = song("transfer-worse-backup")
+            val _ = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertEquals(1, server.count("/better"))
+            assertEquals(1, server.count("/low"))
+            assertSingleSavedQuality(track, "320k")
+        }
+    }
+
+    @Test fun disabledAutoSwitchKeepsMeasuredQualityOfMislabelledAudio() = runBlocking<Unit> {
+        LoopbackAudioServer(mapOf(
+            "/claimed" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+            "/unused" to HttpResponse(200, asset("audio/fixture-16.flac")),
+        )).use { server ->
+            installSources(server, Source("primary", "/claimed"), Source("backup", "/unused"))
+            MeloraSettings.downloadAutoSwitchSource.value = false
+            MeloraSettings.downloadQuality.value = "flac"
+            val track = song("transfer-single-fallback")
+            val _ = withTimeout(15_000) { download(track) }.getOrThrow()
+            assertEquals(0, server.count("/unused"))
+            assertSingleSavedQuality(track, "128k")
+        }
+    }
+
+    private fun assertSingleSavedQuality(track: OnlineSong, quality: String) {
+        val record = requireNotNull(DownloadCenter.saved(track.uid))
+        assertEquals(quality, record.audioSpec?.verifiedQuality)
+        assertEquals(quality, inspectDownloadAudio(context, Uri.parse(requireNotNull(record.savedUri)))?.spec?.verifiedQuality)
+        assertEquals(1, listFiles().size)
+        assertTemporaryFilesClean()
+    }
+
     @Test fun interruptedReadExcludesFirstResourceAndUsesOnlyTheNewTransfer() = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         val firstBytes = asset("audio/fixture-128.mp3")
@@ -438,16 +512,26 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
-    @Test fun cancellingDuringReadDoesNotResolveAnotherResource() = runBlocking<Unit> {
+    @Test fun cancellingDuringReadDoesNotResolveAnotherResource() = cancelBlockedTransfer(false)
+
+    @Test fun cancellingDuringQualityRetryDiscardsBothFiles() = cancelBlockedTransfer(true)
+
+    private fun cancelBlockedTransfer(withCandidate: Boolean) = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         val payload = asset("audio/fixture-320.mp3")
         val headersSent = CountDownLatch(1)
         val resumeBody = CountDownLatch(1)
         LoopbackAudioServer(mapOf(
+            "/claimed" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
             "/blocked" to HttpResponse(200, payload, headersSent = headersSent, waitBeforeBody = resumeBody),
             "/unused" to HttpResponse(200, payload),
         )).use { server ->
-            installSources(server, Source("primary", "/blocked"), Source("backup", "/unused"))
+            val sources = buildList {
+                if (withCandidate) add(Source("claimed", "/claimed"))
+                add(Source("primary", "/blocked"))
+                add(Source("backup", "/unused"))
+            }
+            installSources(server, *sources.toTypedArray())
             val song = song("transfer-cancel")
             val task = Downloader.enqueue(context, song)
             try {
@@ -461,6 +545,8 @@ class DownloadTransferInstrumentedTest {
                 withTimeout(8_000) { task.join() }
             }
             assertEquals(1, server.count("/blocked"))
+            assertEquals(if (withCandidate) 1 else 0, server.count("/claimed"))
+            assertTrue(listFiles().isEmpty())
             assertEquals("cancellation must not switch resources", 0, server.count("/unused"))
             assertTemporaryFilesClean()
         }
