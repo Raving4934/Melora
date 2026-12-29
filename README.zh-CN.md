@@ -6,8 +6,8 @@
 
 用 Android 播放本地音乐、收听有声书，或把音乐库放到 NAS 上，用浏览器播放。
 
-[![Android](https://img.shields.io/badge/Android-v0.3.3-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3)
-[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.7-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.7)
+[![Android](https://img.shields.io/badge/Android-v0.3.4-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.4)
+[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.8-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.8)
 [![License](https://img.shields.io/badge/License-Non--Commercial-blue?style=flat-square)](LICENSE)
 
 [English](README.md) · [Android](#android) · [Hi-Fi](#hi-fi-与音频输出) · [飞牛](#飞牛-fnos) · [Docker](#docker-compose) · [WebDAV](#用-webdav-与安卓同步记录) · [源码构建](#从源码构建) · [更新记录](CHANGELOG.md)
@@ -18,9 +18,9 @@
 
 | 使用场景 | 下载与安装 | 运行环境 |
 | --- | --- | --- |
-| 在手机或平板上播放本地音乐 | [Android 0.3.3](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3) | Android 8.0 及以上，ARM64 |
-| 在飞牛应用中心安装 | [Web / NAS 0.1.7 · FPK](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) | fnOS，x86-64 或 ARM64 |
-| 自行部署网页播放器 | [Web / NAS 0.1.7 · Docker](#docker-compose) | Linux 主机，Docker Compose |
+| 在手机或平板上播放本地音乐 | [Android 0.3.4](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.4) | Android 8.0 及以上，ARM64 |
+| 在飞牛应用中心安装 | [Web / NAS 0.1.8 · FPK](https://github.com/Raving4934/Melora/releases/tag/v0.1.8) | fnOS，x86-64 或 ARM64 |
+| 自行部署网页播放器 | [Web / NAS 0.1.8 · Docker](#docker-compose) | Linux 主机，Docker Compose |
 
 两端独立安装、分别发布。**Android 离线播放无需服务器或音源脚本。** 同时使用两端时，可通过 WebDAV 同步收藏、歌单、最近播放和听书进度。音频文件保留在各自设备上。
 
@@ -38,7 +38,7 @@ Android 主要页面与播放器。截图仅供参考，功能以对应版本为
 
 ## Android
 
-1. 下载并安装 `melora-android-v0.3.3-arm64-v8a.apk`。使用相同签名的旧版可直接升级。
+1. 下载并安装 `melora-android-v0.3.4-arm64-v8a.apk`。使用相同签名的旧版可直接升级。
 2. 打开 **设置 → 本地歌曲**，点 **开始扫描** 并按提示授权。也可以只授权指定的音乐文件夹。扫描完成后到 **本地歌曲** 播放。
 3. 如需在线播放或下载歌曲，在 **设置 → 自定义源** 导入并启用可信的 LX 兼容 `.js` 脚本。
 
@@ -88,9 +88,9 @@ HR、SQ 等徽标表示音源档位。想知道耳机收到的格式，还要看
 
 ### 飞牛 fnOS
 
-1. 从 [Web / NAS 0.1.7](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) 下载与处理器匹配的安装包。
-   - x86-64 选 `melora-0.1.7-linux-amd64.fpk`
-   - ARM64 选 `melora-0.1.7-linux-arm64.fpk`
+1. 从 [Web / NAS 0.1.8](https://github.com/Raving4934/Melora/releases/tag/v0.1.8) 下载与处理器匹配的安装包。
+   - x86-64 选 `melora-0.1.8-linux-amd64.fpk`
+   - ARM64 选 `melora-0.1.8-linux-arm64.fpk`
 2. 打开飞牛桌面端，进入 **应用中心** → **手动安装**，上传 `.fpk` 文件完成安装。
 3. 在飞牛的**应用设置 → 可访问文件**中为乐屿添加音乐目录。读取权限支持浏览、播放和下载副本，从 NAS 删除歌曲需要写入权限。若乐屿尚未显示新授权的目录，在飞牛应用中心重启乐屿即可。
 4. 打开乐屿的**设置 → 本地音乐**，开启本地音乐并从已授权目录中选择音乐文件夹。可分别排除时长小于 60 秒或体积小于 1 MiB 的音频。关闭本地音乐会隐藏侧栏的**本地歌曲**入口，歌曲文件会保留。升级时仍有权限访问的旧目录会自动迁移。
@@ -113,7 +113,7 @@ HR、SQ 等徽标表示音源档位。想知道耳机收到的格式，还要看
 
 ### Docker Compose
 
-从 [Web / NAS 0.1.7](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) 下载 `docker-compose.yml` 和 `melora.env.example` 到同一目录，将后者复制为 `.env`。若已检出源码，在仓库根目录执行 `cp deploy/.env.example .env` 即可。升级时保留原有 `.env`，检查 `MELORA_IMAGE_TAG` 是否为 `0.1.7`。
+从 [Web / NAS 0.1.8](https://github.com/Raving4934/Melora/releases/tag/v0.1.8) 下载 `docker-compose.yml` 和 `melora.env.example` 到同一目录，将后者复制为 `.env`。若已检出源码，在仓库根目录执行 `cp deploy/.env.example .env` 即可。升级时保留原有 `.env`，检查 `MELORA_IMAGE_TAG` 是否为 `0.1.8`。
 
 在 `.env` 中设置 `MELORA_ADMIN_PASSWORD`（至少 8 位，建议使用 16 位以上随机密码），然后在 Compose 文件所在目录启动服务。
 

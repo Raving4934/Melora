@@ -6,8 +6,8 @@
 
 Play local music and listen to audiobooks on Android, or stream your home library from a NAS to a browser.
 
-[![Android](https://img.shields.io/badge/Android-v0.3.3-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3)
-[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.7-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.7)
+[![Android](https://img.shields.io/badge/Android-v0.3.4-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.4)
+[![Web / NAS](https://img.shields.io/badge/Web%20%2F%20NAS-v0.1.8-3567e8?style=flat-square)](https://github.com/Raving4934/Melora/releases/tag/v0.1.8)
 [![License](https://img.shields.io/badge/License-Non--Commercial-blue?style=flat-square)](LICENSE)
 
 [简体中文](README.zh-CN.md) · [Android](#android) · [Hi-Fi](#hi-fi-and-audio-output) · [fnOS](#fnos) · [Docker](#docker-compose) · [WebDAV](#sync-records-with-android-over-webdav) · [Build](#building-from-source) · [Changelog](CHANGELOG.md)
@@ -18,9 +18,9 @@ Play local music and listen to audiobooks on Android, or stream your home librar
 
 | What you want to do | Download and install | Requirements |
 | --- | --- | --- |
-| Play files on a phone or tablet | [Android 0.3.3](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.3) | Android 8.0 or later, ARM64 |
-| Install from the fnOS App Center | [Web / NAS 0.1.7 · FPK](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) | fnOS on x86-64 or ARM64 |
-| Host a web player | [Web / NAS 0.1.7 · Docker](#docker-compose) | Linux host with Docker Compose |
+| Play files on a phone or tablet | [Android 0.3.4](https://github.com/Raving4934/Melora/releases/tag/android-v0.3.4) | Android 8.0 or later, ARM64 |
+| Install from the fnOS App Center | [Web / NAS 0.1.8 · FPK](https://github.com/Raving4934/Melora/releases/tag/v0.1.8) | fnOS on x86-64 or ARM64 |
+| Host a web player | [Web / NAS 0.1.8 · Docker](#docker-compose) | Linux host with Docker Compose |
 
 Android and Web / NAS have independent releases. **Offline playback on Android requires no server or source scripts.** If you use both editions, WebDAV can sync favorites, playlists, recent plays, and audiobook positions. Audio files stay on their devices.
 
@@ -38,7 +38,7 @@ Android navigation and player views. Available features vary by release.
 
 ## Android
 
-1. Install `melora-android-v0.3.3-arm64-v8a.apk`. You can upgrade in place from an older release signed with the same key.
+1. Install `melora-android-v0.3.4-arm64-v8a.apk`. You can upgrade in place from an older release signed with the same key.
 2. Open **Settings → Local Songs**, tap **Start scan**, and grant access when prompted. You can also grant access to a specific music folder. Once the scan finishes, open **Local Songs** to play your files.
 3. To stream or download online songs, import and enable a trusted LX-compatible `.js` script under **Settings → Custom Sources**.
 
@@ -88,9 +88,9 @@ The server manages your library and the browser plays audio through HTML5 Audio.
 
 ### fnOS
 
-1. Choose the package for your processor from [Web / NAS 0.1.7](https://github.com/Raving4934/Melora/releases/tag/v0.1.7).
-   - x86-64 — `melora-0.1.7-linux-amd64.fpk`
-   - ARM64 — `melora-0.1.7-linux-arm64.fpk`
+1. Choose the package for your processor from [Web / NAS 0.1.8](https://github.com/Raving4934/Melora/releases/tag/v0.1.8).
+   - x86-64 — `melora-0.1.8-linux-amd64.fpk`
+   - ARM64 — `melora-0.1.8-linux-arm64.fpk`
 2. Open the fnOS desktop, go to **App Center** → **Manual Install**, and upload the `.fpk` file.
 3. Open **App Settings → Accessible Files** in fnOS and grant Melora access to a music folder. Read access supports browsing, playback, and downloading copies. Deleting songs from the NAS requires write access. Restart Melora from App Center if a newly authorized folder does not appear yet.
 4. In Melora, open **Settings → Local Music**, enable Local Music, and select an authorized folder. You can filter audio under 60 seconds or under 1 MiB independently. Turning Local Music off hides its sidebar entry and keeps the files. An existing folder selection carries over on upgrade if Melora still has access.
@@ -113,7 +113,7 @@ The following issues can occur on some devices when opening the FPK edition of M
 
 ### Docker Compose
 
-Download `docker-compose.yml` and `melora.env.example` from [Web / NAS 0.1.7](https://github.com/Raving4934/Melora/releases/tag/v0.1.7) into the same directory. Copy the latter to `.env`. From a source checkout, use `cp deploy/.env.example .env` at the repository root instead. When upgrading, keep your existing `.env` and check that `MELORA_IMAGE_TAG` is set to `0.1.7`.
+Download `docker-compose.yml` and `melora.env.example` from [Web / NAS 0.1.8](https://github.com/Raving4934/Melora/releases/tag/v0.1.8) into the same directory. Copy the latter to `.env`. From a source checkout, use `cp deploy/.env.example .env` at the repository root instead. When upgrading, keep your existing `.env` and check that `MELORA_IMAGE_TAG` is set to `0.1.8`.
 
 Set `MELORA_ADMIN_PASSWORD` in `.env` to at least eight characters. A random password of 16 or more characters is recommended. Start the service from the directory containing the Compose file.
 
