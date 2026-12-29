@@ -35,6 +35,7 @@ import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.Id3Writer
 import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.MusicTaste
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.readLibraryFixture
@@ -770,6 +771,39 @@ class LibraryPresentationTest {
                 MeloraAppearance.mode = originalAppearance
             }
         }
+    }
+
+    @Test fun listenersCanClearPreferencesWithNoVisiblePlaybackHistory() = withLibraryDatabase { file ->
+        compose.setContent { StoredRecents() }
+        compose.awaitStable(compose.onNodeWithText("暂无播放记录"))
+        val clear = compose.onNodeWithText("清空").assertIsNotEnabled()
+        val snapshot = UserLibrary.exportSnapshot()
+        val syncVersion = UserLibrary.syncChanges.value
+
+        MusicTaste.shown(listOf(song))
+        compose.waitUntil(5_000) { !clear.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled) }
+        clear.assertIsEnabled().performClick()
+        compose.awaitStable(inDialog("清空全部播放记录？"))
+        inDialog(context.getString(R.string.recent_clear_music_preferences)).assertIsDisplayed()
+        inDialog("确认清空").assertIsEnabled().performClick()
+        waitForHistoryDialogToClose()
+        compose.waitUntil(5_000) { UserLibrary.musicSignals.isEmpty() }
+        clear.assertIsNotEnabled()
+
+        MusicTaste.record(song, 4_000, 60_000, skipped = true, startedAt = System.currentTimeMillis() + 1)
+        compose.waitUntil(5_000) { UserLibrary.musicSignals.singleOrNull()?.shortTerm == -4.0 }
+        compose.onNodeWithText("歌单专辑").performClick()
+        clear.assertIsNotEnabled()
+        compose.onNodeWithText("单曲").performClick()
+        clear.assertIsEnabled().performClick()
+        compose.awaitStable(inDialog("清空「单曲」播放记录？"))
+        inDialog("确认清空").assertIsEnabled().performClick()
+        waitForHistoryDialogToClose()
+        compose.waitUntil(5_000) { UserLibrary.musicSignals.isEmpty() }
+        clear.assertIsNotEnabled()
+        assertEquals(0, readLibraryFixture(file).optJSONArray("musicSignals")?.length() ?: 0)
+        assertEquals(snapshot, UserLibrary.exportSnapshot())
+        assertEquals(syncVersion, UserLibrary.syncChanges.value)
     }
 
     private fun seedRecentHistory() {

@@ -29,6 +29,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import androidx.media3.session.SessionResult
 import org.json.JSONObject
 import org.junit.After
@@ -116,6 +117,30 @@ class PlaybackExitInstrumentedTest {
         checkpointPrefs.edit().clear().commit()
         if (::audio.isInitialized) audio.delete()
         librarySnapshot?.let(UserLibrary::replaceFromBackup)
+    }
+
+    @Test fun selectingAnotherCollectionRecordsASkipButRemovingAQueueItemDoesNot() = withLibraryDatabase {
+        val previous = main { checkNotNull(controller().currentMediaItem).mediaId }
+        fun track(id: String) = UiTrack.fromOnline(OnlineSong(JSONObject()
+            .put("source", "local").put("songmid", id)
+            .put("name", id).put("singer", "Fixture").put("localUri", Uri.fromFile(audio).toString())))
+        val selected = track("feedback-collection-selected")
+        val next = track("feedback-collection-next")
+        try {
+            main { controller().play() }
+            await { controller().isPlaying && controller().currentPosition >= 13_000 }
+            main { PlaybackController.playQueue(context, listOf(selected, next), queueId = "test.feedback-collection") }
+            await { UserLibrary.musicSignals.any { it.uid == previous && it.shortTerm == -4.0 } }
+            await { controller().isPlaying && controller().currentMediaItem?.mediaId == selected.audioUid &&
+                controller().currentPosition >= 1_000 }
+            main { PlaybackController.removeFromQueue(0) }
+            await { controller().isPlaying && controller().currentMediaItem?.mediaId == next.audioUid &&
+                controller().currentPosition >= 500 }
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            assertEquals(listOf(previous), UserLibrary.musicSignals.map(MusicSignal::uid))
+        } finally {
+            main { PlaybackController.clearQueue() }
+        }
     }
 
     /** 仅静音样本。可指定 -e hifiSeconds 15，扩大每档采样窗口。 */

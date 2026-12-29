@@ -44,8 +44,8 @@ internal object MusicTaste {
         val fraction = if (durationMs > 0) listenedMs.toDouble() / durationMs else 0.0
         val weight = when {
             fraction >= 0.90 -> 3.0
-            fraction >= 0.50 -> 1.0
             skipped && listenedMs < 10_000 -> -4.0
+            fraction >= 0.50 -> 1.0
             listenedMs >= 30_000 -> 0.5
             else -> return
         }

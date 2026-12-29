@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +31,8 @@ import java.util.UUID
 
 internal enum class RecentCategory {
     ALL, SONGS, COLLECTIONS, BOOKS, PROGRAMS;
+
+    val clearsMusicSignals get() = this == ALL || this == SONGS
 
     companion object {
         fun of(song: OnlineSong) = if (song.isBookChapter) PROGRAMS else SONGS
@@ -111,9 +115,10 @@ object UserLibrary {
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mutableRevisions = MutableStateFlow(0L)
     private val mutableSyncChanges = MutableStateFlow(0L)
+    private val mutableMusicSignals = MutableStateFlow<List<MusicSignal>>(emptyList())
     private var historyClearedAt = 0L
-    @Volatile internal var musicSignals = emptyList<MusicSignal>()
-        private set
+    internal val musicSignals get() = mutableMusicSignals.value
+    internal val hasMusicSignals = mutableMusicSignals.map { it.isNotEmpty() }.distinctUntilChanged()
     private var musicResetAt = 0L
     // 显示窗口和入库窗口分开。设备本地播放不挤出云端最近记录。
     private var recordedRecents = emptyList<OnlineSong>()
@@ -166,8 +171,7 @@ object UserLibrary {
         val ids = if (favorites.value === snapshot.favorites) favoriteUids.value
             else snapshot.favorites.mapTo(linkedSetOf()) { it.audioUid }
         historyClearedAt = snapshot.historyClearedAt
-        musicSignals = snapshot.signals
-        musicResetAt = snapshot.resetAt
+        publishMusic(snapshot)
         favorites.value = snapshot.favorites
         recordedRecents = snapshot.recents
         recents.value = snapshot.recents.take(MAX_RECENTS)
@@ -181,6 +185,11 @@ object UserLibrary {
         playlists.value = snapshot.playlists
         mutableRevisions.value++
         if (sync) mutableSyncChanges.value++
+    }
+
+    private fun publishMusic(snapshot: Snapshot) {
+        musicResetAt = snapshot.resetAt
+        mutableMusicSignals.value = snapshot.signals
     }
 
     fun init(context: Context) {
@@ -265,7 +274,7 @@ object UserLibrary {
         // 大批删除后只在磁盘保留回退点，下一次从较小的当前库复制基线。
         prior = previous?.takeIf { saved != file && it.removedTracks(next) < 1024 }
         file = saved
-        if (musicOnly) musicSignals = next.signals else publish(next, sync)
+        if (musicOnly) publishMusic(next) else publish(next, sync)
     }
 
     internal fun reloadAfterRestore() = synchronized(lock) {
@@ -499,28 +508,37 @@ object UserLibrary {
         })
     }
 
-    internal fun clearRecents(category: RecentCategory = RecentCategory.ALL) = mutate(shouldPersist = { it }) {
-        // 分类清空只同步已知条目的删除。全局时间会连带过滤其它分类。
-        val count = recents.size + recentContainers.size
-        when (category) {
-            RecentCategory.SONGS, RecentCategory.PROGRAMS -> recents = recents.filterNot { RecentCategory.of(it) == category }
-            RecentCategory.COLLECTIONS, RecentCategory.BOOKS ->
-                recentContainers = recentContainers.filterNot { RecentCategory.of(it) == category }
-            RecentCategory.ALL -> {
-                historyClearedAt = maxOf(
-                    historyClearedAt,
-                    System.currentTimeMillis(),
-                    recents.maxOfOrNull { it.raw.optLong("playedAt") } ?: 0L,
-                    recentContainers.maxOfOrNull { it.updatedAt } ?: 0L,
-                ).coerceAtMost(MAX_LIBRARY_TIMESTAMP)
-                recents = emptyList()
-                recentContainers = emptyList()
+    internal fun clearRecents(category: RecentCategory = RecentCategory.ALL): Boolean = write {
+        val previous = Snapshot()
+        val next = Snapshot().apply {
+            when (category) {
+                RecentCategory.SONGS, RecentCategory.PROGRAMS ->
+                    recents = recents.filterNot { RecentCategory.of(it) == category }
+                RecentCategory.COLLECTIONS, RecentCategory.BOOKS ->
+                    recentContainers = recentContainers.filterNot { RecentCategory.of(it) == category }
+                RecentCategory.ALL -> {
+                    recents = emptyList()
+                    recentContainers = emptyList()
+                }
             }
+            if (category.clearsMusicSignals) resetMusic()
         }
-        val clearMusic = category == RecentCategory.ALL || category == RecentCategory.SONGS
-        val changed = clearMusic && signals.isNotEmpty()
-        if (clearMusic) resetMusic()
-        category == RecentCategory.ALL || changed || count != recents.size + recentContainers.size
+        val clearedHistory = next.recents.size != previous.recents.size ||
+            next.recentContainers.size != previous.recentContainers.size
+        val clearedMusic = category.clearsMusicSignals && previous.signals.isNotEmpty()
+        if (!clearedHistory && !clearedMusic && category != RecentCategory.ALL) return@write false
+        val musicOnly = clearedMusic && !clearedHistory
+        // 分类清空只同步已知条目。只清偏好时也无需推进远端历史的清空时间。
+        if (category == RecentCategory.ALL && !musicOnly) {
+            next.historyClearedAt = maxOf(
+                previous.historyClearedAt,
+                System.currentTimeMillis(),
+                previous.recents.maxOfOrNull { it.raw.optLong("playedAt") } ?: 0L,
+                previous.recentContainers.maxOfOrNull { it.updatedAt } ?: 0L,
+            ).coerceAtMost(MAX_LIBRARY_TIMESTAMP)
+        }
+        commit(previous, next, musicOnly = musicOnly)
+        true
     }
 
     /** 记录最近播放的容器（歌单/专辑/榜单/听书专辑/推荐），按容器去重后置顶。 */

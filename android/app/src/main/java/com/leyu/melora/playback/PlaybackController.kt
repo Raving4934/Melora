@@ -1170,7 +1170,10 @@ object PlaybackController {
         if (queueId != null) collectionSource = CollectionQueueSource(sourceUids ?: tracks.map(UiTrack::audioUid))
         _state.value = _state.value.copy(pendingQueueId = null, notice = null)
         TrackRegistry.registerAll(tracks)
-        val items = tracks.map(::buildItem)
+        val items = tracks.mapIndexed { slot, track ->
+            val item = buildItem(track)
+            if (slot == index) PlaybackService.markQueueReplacementFromSelection(item) else item
+        }
         prefetchTrack(tracks[index])
         if (startPositionMs == 0L) {
             // 相同章节重建队列前先归零，避免离场事件把旧位置写回刚清除的断点。

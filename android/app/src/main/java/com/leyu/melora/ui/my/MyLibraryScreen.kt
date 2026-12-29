@@ -1829,7 +1829,8 @@ internal fun RecentsPage(
     }
     val counts = remember(categories) { RecentCategory.entries.map { categories[it].orEmpty().size } }
     val visible = categories[category].orEmpty()
-    val canClear = visible.isNotEmpty()
+    val hasMusicSignals by UserLibrary.hasMusicSignals.collectAsStateWithLifecycle(UserLibrary.musicSignals.isNotEmpty())
+    val canClear = visible.isNotEmpty() || (category.clearsMusicSignals && hasMusicSignals)
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val datedEntries = remember<List<Pair<RecentPlaybackDay?, List<RecentPlaybackEntry>>>>(visible, zone, today, category) {
@@ -2020,11 +2021,15 @@ internal fun RecentsPage(
     }
     pendingClear?.let { scope ->
         val all = scope == RecentCategory.ALL
+        val clearHistory = categories[scope].orEmpty().isNotEmpty()
+        val clearPreferences = scope.clearsMusicSignals && hasMusicSignals
+        val historyMessage = if (all) "将移除单曲、歌单专辑、听书和节目的播放记录。" else "其他分类的播放记录会保留。"
+        val preferencesMessage = if (clearPreferences) stringResource(R.string.recent_clear_music_preferences) else null
         MeloraConfirmSheet(
             title = if (all) "清空全部播放记录？" else "清空「${scope.label}」播放记录？",
-            message = if (all) "将移除单曲、歌单专辑、听书和节目的播放记录。" else "其他分类的播放记录会保留。",
+            message = listOfNotNull(historyMessage.takeIf { clearHistory }, preferencesMessage).joinToString("\n"),
             confirmText = "确认清空",
-            confirmEnabled = categories[scope].orEmpty().isNotEmpty(),
+            confirmEnabled = clearHistory || clearPreferences,
             onDismiss = { pendingClear = null },
             onConfirm = {
                 pendingClear = null

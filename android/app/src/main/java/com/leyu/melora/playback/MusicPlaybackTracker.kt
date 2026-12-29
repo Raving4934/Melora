@@ -1,5 +1,6 @@
 package com.leyu.melora.playback
 
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -20,8 +21,21 @@ internal class MusicPlaybackTracker(
 ) : Player.Listener, Closeable {
     private val window = Timeline.Window()
     private var attempt: Attempt? = null
+    private var attemptId = 0L
 
     init { player.addListener(this) }
+
+    /** Media3 将应用内整队列点播报告为 REMOVE。只标记用户选中的目标项。 */
+    fun markQueueReplacementFromSelection(item: MediaItem): MediaItem {
+        val active = attempt ?: return item
+        if (active.song.audioUid == item.mediaId) return item
+        val extras = Bundle(item.requestMetadata.extras ?: Bundle.EMPTY).apply {
+            putLong(REPLACED_MUSIC_ATTEMPT, active.id)
+        }
+        return item.buildUpon()
+            .setRequestMetadata(item.requestMetadata.buildUpon().setExtras(extras).build())
+            .build()
+    }
 
     override fun onPositionDiscontinuity(
         oldPosition: Player.PositionInfo,
@@ -37,7 +51,10 @@ internal class MusicPlaybackTracker(
         val sameSong = oldPosition.mediaItem?.mediaId == nextSong
         if (oldPosition.windowUid != newPosition.windowUid || !sameSong) {
             // 同一批状态里，跳转回调可能先于错误回调。
-            val skip = reason == Player.DISCONTINUITY_REASON_SEEK && nextSong != null && !sameSong &&
+            val selectedReplacement = reason == Player.DISCONTINUITY_REASON_REMOVE &&
+                newPosition.mediaItem?.requestMetadata?.extras?.getLong(REPLACED_MUSIC_ATTEMPT) == active.id
+            val skip = (reason == Player.DISCONTINUITY_REASON_SEEK || selectedReplacement) &&
+                nextSong != null && !sameSong &&
                 active.speed > 0f && player.playerError == null
             finish(automatic, skip)
         } else {
@@ -93,7 +110,7 @@ internal class MusicPlaybackTracker(
             finish()
             if (speed == 0f) return
             val song = songFor(uid)?.takeUnless(OnlineSong::isBookChapter) ?: return
-            active = Attempt(window.uid, song, wallClock(), position, now)
+            active = Attempt(++attemptId, window.uid, song, wallClock(), position, now)
             attempt = active
         }
         active.sample(position, now)
@@ -122,6 +139,7 @@ internal class MusicPlaybackTracker(
     }
 
     private class Attempt(
+        val id: Long,
         private val windowUid: Any,
         val song: OnlineSong,
         val startedAt: Long,
@@ -165,4 +183,8 @@ internal class MusicPlaybackTracker(
     }
 
     private data class HeardRange(val start: Long, val end: Long)
+
+    private companion object {
+        const val REPLACED_MUSIC_ATTEMPT = "com.leyu.melora.playback.replacedMusicAttempt"
+    }
 }

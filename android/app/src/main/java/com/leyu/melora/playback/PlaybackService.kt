@@ -380,6 +380,10 @@ class PlaybackService : MediaSessionService() {
         @androidx.annotation.MainThread
         internal fun pendingSpeed(book: Boolean): Float? = activeService?.playbackSpeeds?.pendingSpeed(book)
 
+        @androidx.annotation.MainThread
+        internal fun markQueueReplacementFromSelection(item: MediaItem): MediaItem =
+            activeService?.musicPlayback?.markQueueReplacementFromSelection(item) ?: item
+
         /** 同进程调用不依赖MediaController握手；没有服务时绝不为退出重新启动服务。 */
         @androidx.annotation.MainThread
         internal fun exitIfRunning(): Boolean {

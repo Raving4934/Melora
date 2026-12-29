@@ -56,6 +56,19 @@ class LibraryDatabaseEdgeTest {
         assertTrue(LibraryDatabase.load(file).snapshot.signals.isEmpty())
     }
 
+    @Test fun shortTrackSkipLowersPreferenceAndCompletionKeepsItsScore() = withLibraryDatabase {
+        val skipped = OnlineSong(song("short-skip"))
+        val completed = OnlineSong(song("short-complete"))
+        val started = System.currentTimeMillis() + 1
+        MusicTaste.record(skipped, 8_000, 15_000, skipped = true, startedAt = started)
+        MusicTaste.record(completed, 8_000, 8_500, skipped = false, startedAt = started)
+        drain()
+        assertEquals(
+            mapOf(skipped.audioUid to -4.0, completed.audioUid to 3.0),
+            UserLibrary.musicSignals.associate { it.uid to it.shortTerm },
+        )
+    }
+
     @Test fun eitherSlotCanRecoverWhenTheOtherLacksGeneration() {
         assertRecoversFromDamagedSlot(::removeGeneration)
     }
