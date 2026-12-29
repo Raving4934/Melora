@@ -16,7 +16,7 @@ SERIAL = "emulator-5554"
 SIM = ("getprop", "gsm.sim.state")
 SUB = ("settings", "get", "global", "multi_sim_data_call")
 DATA = ("settings", "get", "global", "mobile_data")
-WIFI = ("dumpsys", "wifi")
+WIFI = ("cmd", "wifi", "status")
 CONNECTIVITY = ("dumpsys", "connectivity")
 ADDR = ("ip", "-4", "addr", "show")
 ROUTES = ("ip", "-4", "route", "show", "table", "all")
@@ -127,6 +127,7 @@ class HostDnsTest(unittest.TestCase):
 
 class NetworkPreparationTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(network.os.environ, API_LEVEL="35"))
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.logs = Path(self.directory.name)
@@ -134,7 +135,7 @@ class NetworkPreparationTest(unittest.TestCase):
         # 失败CI的真实前置：SIM已加载，旧全局订阅键仍为null，但Wi-Fi可联网。
         self.responses = {
             SIM: ["LOADED"], SUB: ["null"], DATA: ["1"],
-            WIFI: ["Wi-Fi is enabled"], CONNECTIVITY: [connected()],
+            WIFI: ["Wifi is enabled"], CONNECTIVITY: [connected()],
         }
         self.effects = {}
 
@@ -170,8 +171,28 @@ class NetworkPreparationTest(unittest.TestCase):
         self.assertEqual([
             call(SERIAL, *WIFI), call(SERIAL, *CONNECTIVITY),
         ], calls)
-        self.assertEqual("Wi-Fi is enabled\n", (self.logs / "wifi-before-tests.log").read_text())
+        self.assertEqual("Wifi is enabled\n", (self.logs / "wifi-before-tests.log").read_text())
         self.assertIn("VALIDATED", (self.logs / "connectivity-before-tests.log").read_text())
+
+    def test_matrix_checks_wifi_state_without_dumping_service_during_reconnect(self):
+        for level in ("35", "37"):
+            with self.subTest(level=level), patch.dict(network.os.environ, API_LEVEL=level):
+                self.now = 0
+                self.fault()
+                self.responses[("dumpsys", "wifi")] = [subprocess.CalledProcessError(255, "adb")]
+                self.responses[WIFI] = [lambda: "Wifi is " + (
+                    "disabled" if self.phase == "disabled" else "enabled"
+                ) + "\nWifi scanning is only available when wifi is enabled"]
+                calls = self.run_prepare(timeout=90)
+                self.assertNotIn(call(SERIAL, "dumpsys", "wifi"), calls)
+                self.assertEqual(1, calls.count(call(SERIAL, *DISABLE)))
+                self.assertEqual(1, calls.count(call(SERIAL, *ENABLE)))
+
+    def test_api_26_uses_available_wifi_service_state(self):
+        with patch.dict(network.os.environ, API_LEVEL="26"):
+            self.responses[("dumpsys", "wifi")] = ["Wi-Fi is enabled\nVerbose logging is off"]
+            self.assertEqual([call(SERIAL, "dumpsys", "wifi"), call(SERIAL, *CONNECTIVITY)],
+                             self.run_prepare())
 
     def test_sim_absent_or_subscription_unset_does_not_block_valid_wifi(self):
         for sim, sub in (("ABSENT", "-1"), ("NOT_READY", "null"), ("", "")):
@@ -183,7 +204,7 @@ class NetworkPreparationTest(unittest.TestCase):
                 self.assertNotIn(call(SERIAL, "svc", "data", "disable"), calls)
 
     def test_waits_for_wifi_to_replace_cellular_default_without_disabling_data(self):
-        self.responses[WIFI] = ["Wi-Fi is enabling", "Wi-Fi is enabled"]
+        self.responses[WIFI] = ["Wifi is enabling", "Wifi is enabled"]
         self.responses[CONNECTIVITY] = [connected(transport="CELLULAR"), connected()]
         calls = self.run_prepare()
         self.assertEqual(2, calls.count(call(SERIAL, *CONNECTIVITY)))
@@ -196,12 +217,12 @@ class NetworkPreparationTest(unittest.TestCase):
         self.assertEqual(3, calls.count(call(SERIAL, *CONNECTIVITY)))
 
     def test_zero_exit_from_wifi_command_without_effect_fails(self):
-        self.responses[WIFI] = ["Wi-Fi is disabled"]
+        self.responses[WIFI] = ["Wifi is disabled"]
         self.run_prepare("Verified active unmetered")
-        self.assertEqual("Wi-Fi is disabled\n", (self.logs / "wifi-before-tests.log").read_text())
+        self.assertEqual("Wifi is disabled\n", (self.logs / "wifi-before-tests.log").read_text())
 
     def test_missing_wifi_service_cannot_pass_even_with_stale_capabilities(self):
-        self.responses[WIFI] = ["Can't find service: wifi"]
+        self.responses[WIFI] = ["Can't find service: wifi\nWifi is enabled"]
         self.run_prepare("Verified active unmetered")
 
     def test_cellular_or_ethernet_default_cannot_pass_even_if_unmetered_and_validated(self):
@@ -225,19 +246,19 @@ class NetworkPreparationTest(unittest.TestCase):
         self.assertEqual(4, self.now)
         self.assertEqual(4, calls.count(call(SERIAL, *CONNECTIVITY)))
 
-    def test_transient_dumpsys_exit_255_retries_only_the_failed_read(self):
-        for query, ready in ((WIFI, "Wi-Fi is enabled"), (CONNECTIVITY, connected())):
+    def test_transient_status_exit_255_retries_only_the_failed_read(self):
+        for query, ready in ((WIFI, "Wifi is enabled"), (CONNECTIVITY, connected())):
             with self.subTest(query=query):
                 self.responses[query] = [subprocess.CalledProcessError(255, "adb"), ready]
                 calls = self.run_prepare()
                 self.assertEqual(2, calls.count(call(SERIAL, *query)))
                 self.assertEqual(3, len(calls))
 
-    def test_persistent_dumpsys_exit_255_and_mutating_command_errors_surface(self):
+    def test_persistent_status_exit_255_and_mutating_command_errors_surface(self):
         error = subprocess.CalledProcessError(255, "adb")
         for query, wifi, attempts, timeout in ((WIFI, "unused", 3, 10),
                                                (WIFI, "unused", 1, 1),
-                                               (ENABLE, "Wi-Fi is disabled", 1, 10)):
+                                               (ENABLE, "Wifi is disabled", 1, 10)):
             with self.subTest(query=query, timeout=timeout):
                 self.now = 0
                 self.responses[WIFI] = [wifi]
@@ -251,7 +272,7 @@ class NetworkPreparationTest(unittest.TestCase):
     def test_adb_timeout_is_not_suppressed_or_retried(self):
         for command in (("svc", "wifi", "enable"), WIFI, CONNECTIVITY):
             with self.subTest(command=command):
-                self.responses[WIFI] = ["Wi-Fi is disabled"]
+                self.responses[WIFI] = ["Wifi is disabled"]
                 self.responses[command] = [subprocess.TimeoutExpired("adb", 15)]
                 with self.assertRaises(subprocess.TimeoutExpired):
                     self.run_prepare()
@@ -260,7 +281,7 @@ class NetworkPreparationTest(unittest.TestCase):
     def fault(self, *, healthy_after_reconnect=True):
         self.phase = "fault"
         self.responses.update({
-            WIFI: [lambda: "Wi-Fi is disabled" if self.phase == "disabled" else "Wi-Fi is enabled"],
+            WIFI: [lambda: "Wifi is disabled" if self.phase == "disabled" else "Wifi is enabled"],
             CONNECTIVITY: [lambda: NO_NETWORK if self.phase == "disabled" else associated_wifi(
                 netid=102 if self.phase == "reconnected" else 100,
                 active=102 if self.phase == "reconnected" else 101,
@@ -290,12 +311,12 @@ class NetworkPreparationTest(unittest.TestCase):
 
                 def wifi():
                     if self.phase == "disabled":
-                        return "Wi-Fi is disabled"
+                        return "Wifi is disabled"
                     if self.phase == "enabling":
                         if self.now < self.enabled_at:
-                            return "Wi-Fi is enabling"
+                            return "Wifi is enabling"
                         self.phase = "enabled"
-                    return "Wi-Fi is enabled"
+                    return "Wifi is enabled"
 
                 def connectivity():
                     if self.phase == "fault":

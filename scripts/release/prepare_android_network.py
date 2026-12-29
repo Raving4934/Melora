@@ -186,6 +186,9 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
     started = time.monotonic()
     deadline = started + timeout
     label = "Verified active unmetered Wi-Fi Internet network"
+    # 只取开关状态，避免重连期间反复导出整个 Wi-Fi 服务的诊断数据。
+    # 手动矩阵的 API 26 镜像没有 cmd wifi status。
+    wifi_query = ("dumpsys", "wifi") if os.environ.get("API_LEVEL") == "26" else ("cmd", "wifi", "status")
 
     def command(*args: str) -> str:
         remaining = deadline - time.monotonic()
@@ -194,13 +197,13 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
         return shell(serial, *args, timeout=min(15, remaining))
 
     def read(name: str, *args: str) -> str:
-        # 刚开机时 dumpsys 可能以 255 中断。只重读状态，不重放修改网络的命令。
+        # 只重读状态，不重放修改网络的命令。
         for attempt in range(1, 4):
             try:
                 value = command(*args)
                 break
             except subprocess.CalledProcessError as exc:
-                if (args[0] != "dumpsys" or exc.returncode != 255 or attempt == 3
+                if (args not in (wifi_query, ("dumpsys", "connectivity")) or exc.returncode != 255 or attempt == 3
                         or time.monotonic() + 1 >= deadline):
                     raise
                 print(f"{' '.join(args)} exited 255; retrying ({attempt}/2)", flush=True)
@@ -208,8 +211,11 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
         (log_dir / name).write_text(value + "\n")
         return value
 
+    def read_wifi() -> str:
+        return read("wifi-before-tests.log", *wifi_query)
+
     def wifi_state(wifi: str, state: str) -> bool:
-        return bool(re.search(rf"(?m)^Wi-Fi is {state}\s*$", wifi))
+        return wifi.partition("\n")[0].strip() in (f"Wifi is {state}", f"Wi-Fi is {state}")
 
     def await_state(check, label: str) -> None:
         while time.monotonic() < deadline:
@@ -232,7 +238,7 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
 
     def wifi_ready() -> bool:
         nonlocal requested_enable, reconnected, candidate, candidate_since, probed_at
-        wifi = read("wifi-before-tests.log", "dumpsys", "wifi")
+        wifi = read_wifi()
         network = read("connectivity-before-tests.log", "dumpsys", "connectivity")
         # svc返回0不能证明启用成功，更不能用历史Wi-Fi能力或当前蜂窝网络放行。
         enabled = wifi_state(wifi, "enabled")
@@ -257,7 +263,7 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
         if not reason:
             return False
         # 采样期间可能已验证或换网，操作前再确认身份，避免打断刚恢复的正常连接。
-        wifi = read("wifi-before-tests.log", "dumpsys", "wifi")
+        wifi = read_wifi()
         network = read("connectivity-before-tests.log", "dumpsys", "connectivity")
         if wifi_state(wifi, "enabled") and ready_network(network):
             return True
@@ -272,7 +278,7 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
         command("svc", "wifi", "disable")
 
         def disconnected() -> bool:
-            wifi = read("wifi-before-tests.log", "dumpsys", "wifi")
+            wifi = read_wifi()
             network = read("connectivity-before-tests.log", "dumpsys", "connectivity")
             return (wifi_state(wifi, "disabled") and
                     not any(f"network{{{current.netid}}}" in line for line in current_networks(network)))
@@ -282,7 +288,7 @@ def prepare_network(serial: str, log_dir: Path, *, timeout: float = 240) -> None
         if current.emulator_access_point:
             # 缺路由时系统曾把 AndroidWifi 标记为永久无互联网，重新开 Wi-Fi 不会自动选中它。
             await_state(
-                lambda: wifi_state(read("wifi-before-tests.log", "dumpsys", "wifi"), "enabled"),
+                lambda: wifi_state(read_wifi(), "enabled"),
                 "Verified Wi-Fi enabled after reset",
             )
             if not ready_network(read("connectivity-before-tests.log", "dumpsys", "connectivity")):

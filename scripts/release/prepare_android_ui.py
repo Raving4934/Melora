@@ -91,9 +91,21 @@ def prepare_ui(serial: str, log_dir: Path, *, api_level: int, timeout: float = 1
     stable = 0
     restarted = False
     last_focus = ""
+
+    def dump(name: str, *args: str) -> str:
+        try:
+            data = shell(serial, "dumpsys", *args)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 255 or time.monotonic() + 1 >= deadline:
+                raise
+            # AVD 刚启动时服务快照可能中断。让本轮失效，下一轮从窗口焦点重新验证。
+            print(f"dumpsys {' '.join(args)} exited 255; resampling HOME", flush=True)
+            return ""
+        (log_dir / name).write_text(data)
+        return data
+
     while time.monotonic() < deadline:
-        snapshot = shell(serial, "dumpsys", "window", "-a")
-        (log_dir / "window-before-tests.log").write_text(snapshot)
+        snapshot = dump("window-before-tests.log", "window", "-a")
         focus = focused_window(snapshot)
         if focus != last_focus:
             print(f"AVD window focus: {focus or '<missing>'}", flush=True)
@@ -119,10 +131,8 @@ def prepare_ui(serial: str, log_dir: Path, *, api_level: int, timeout: float = 1
         elif home not in BOOT_HOMES:
             stable = stable + 1 if launcher_ready(snapshot, home) else 0
             if stable >= 3 and api_level == 35:
-                dispatcher = shell(serial, "dumpsys", "input")
-                ime = shell(serial, "dumpsys", "input_method")
-                (log_dir / "input-before-tests.log").write_text(dispatcher)
-                (log_dir / "ime-before-tests.log").write_text(ime)
+                dispatcher = dump("input-before-tests.log", "input")
+                ime = dump("ime-before-tests.log", "input_method") if dispatcher else ""
                 if not input_ready(focus, dispatcher, ime):
                     print("Waiting for AVD input focus and IME binding", flush=True)
                     stable = 0

@@ -262,6 +262,38 @@ class PrepareUiTest(unittest.TestCase):
     def assert_poll_count(self, count: int) -> None:
         self.assertEqual(self.shell.call_args_list.count(call(SERIAL, *DUMP_WINDOWS)), count)
 
+    def test_interrupted_dump_requires_three_fresh_windows_and_new_input_checks(self) -> None:
+        for command in (DUMP_WINDOWS, DUMP_INPUT, DUMP_IME):
+            with self.subTest(command=command):
+                self.shell.reset_mock()
+                self.now = 0
+                interrupted = False
+
+                def once(serial, *args):
+                    nonlocal interrupted
+                    if not interrupted and args == command and self.now == 2:
+                        interrupted = True
+                        raise subprocess.CalledProcessError(255, args, output=READY_SNAPSHOT)
+                    return self.fake_shell(serial, *args)
+
+                self.shell.side_effect = once
+                self.prepare([READY_SNAPSHOT] * 6)
+                self.assertTrue(interrupted)
+                self.assert_poll_count(6)
+                self.assertEqual(self.shell.call_args_list[-5:], [
+                    *[call(SERIAL, *DUMP_WINDOWS)] * 3, call(SERIAL, *DUMP_INPUT), call(SERIAL, *DUMP_IME),
+                ])
+                self.assertEqual(self.shell.call_args_list.count(call(SERIAL, *DISMISS_KEYGUARD)), 1)
+
+    def test_persistent_dump_interruption_cannot_extend_deadline_or_pass(self) -> None:
+        error = subprocess.CalledProcessError(255, DUMP_WINDOWS, output=READY_SNAPSHOT)
+        self.failures[DUMP_WINDOWS] = error
+        with self.assertRaises(subprocess.CalledProcessError) as raised:
+            self.prepare([], timeout=3)
+        self.assertIs(raised.exception, error)
+        self.assert_poll_count(3)
+        self.assertEqual(self.now, 2)
+
     def test_three_stable_verbose_snapshots_ready_without_key_events(self) -> None:
         self.prepare([READY_SNAPSHOT] * 3)
         self.assertEqual(self.shell.call_args_list, [
