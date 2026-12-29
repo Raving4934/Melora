@@ -57,6 +57,34 @@ object Recommender {
 
     fun peekGuess(): List<OnlineSong>? = OnlineCache.peek(DISCOVER_GUESS_KEY)
 
+    const val ROAM_QUEUE_ID = "discover.roam"
+    internal const val ROAM_BATCH = 12
+
+    /** 先用发现页已有候选。剩余不够时一次只补一页，与发现页共享基础请求。 */
+    suspend fun roam(context: Context, previous: List<OnlineSong> = emptyList(), round: Int = 0): List<OnlineSong> =
+        withContext(Dispatchers.Default) {
+            val pool = peekGuess().orEmpty() + peekDaily().orEmpty()
+            val seed = today() xor previous.size.toLong()
+            buildRoam(pool.shuffled(Random(seed)), previous, captureKnownSongs().invoke()) {
+                val board = guessFallbackBoards[round % guessFallbackBoards.size]
+                cachedBoardSongs(context, "kw", board, 1 + round / guessFallbackBoards.size, false)
+                    .shuffleCandidates(seed, board)
+            }
+        }
+
+    internal suspend fun buildRoam(
+        pool: List<OnlineSong>,
+        previous: List<OnlineSong>,
+        known: RecordingIndex,
+        loadMore: suspend () -> List<OnlineSong>,
+    ): List<OnlineSong> {
+        val profile = MusicProfile(daily = false)
+        val selection = SongSelection(known, ROAM_BATCH, blocked = previous)
+        selection.add(profile.rank(pool), 2)
+        if (selection.songs.size < ROAM_BATCH) selection.add(profile.rank(loadMore()), 2)
+        return selection.songs
+    }
+
     /** 当天已展示的顺序固定。下拉时只补空缺，满额后直接复用。 */
     suspend fun daily(
         context: Context,

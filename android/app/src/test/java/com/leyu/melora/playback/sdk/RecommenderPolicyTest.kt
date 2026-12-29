@@ -2,6 +2,7 @@ package com.leyu.melora.playback.sdk
 
 import com.leyu.melora.playback.MusicSignal
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -132,6 +133,16 @@ class RecommenderPolicyTest {
             assertEquals(songs.toSet(), ranked.toSet())
             if (n in 5..18) assertEquals("B", ranked[4].singer)
         }
+    }
+
+    @Test fun roamConsumesKnownPoolBeforeLoadingAnotherPageAndBlocksTheQueue() = runBlocking {
+        val pool = (0..30).map { song("s$it", "Artist $it") }
+        val excluded = Recommender.RecordingIndex(sequenceOf(pool[0]))
+        val first = Recommender.buildRoam(pool, pool.take(3), excluded) { error("unexpected load") }
+        assertEquals(pool.drop(3).take(12), first)
+        val second = Recommender.buildRoam(pool.take(8), first, excluded) { pool + song("book", "artist", true) }
+        assertEquals(12, second.size)
+        assertTrue(second.none { it in first || it == pool.first() || it.isBookChapter })
     }
 
     private fun song(
