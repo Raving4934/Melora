@@ -1,5 +1,7 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.PlaylistImportLink
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -24,6 +26,30 @@ class BackupArchiveTest {
         .put("playbackProgress", JSONObject().put("kw_fixture", 12_345))
         .put("scripts", JSONArray().put(JSONObject().put("fileName", "fixture.js")
             .put("code", "// example").put("originUrl", "https://example.test/source.js").put("enabled", false)))
+
+    @Test
+    fun archiveDoesNotReuseAnExcludedSourceIdWhenAChapterHasNoFreeAlias() {
+        val removed = UserLibrary.UserPlaylist(
+            "removed", "来源歌单", emptyList(),
+            importSource = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/101"),
+            lastSyncedUids = setOf("kw_123"), excludedImportedUids = setOf("kw_123"),
+        )
+        val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "123")
+            .put("albumId", "11").put("isBookChapter", true))
+        val manual = UserLibrary.UserPlaylist(
+            "manual", "本地添加章节", listOf(chapter),
+            importSource = PlaylistImportLink.parse("https://www.kuwo.cn/playlist/102"),
+            locallyAddedUids = setOf(chapter.uid),
+        )
+        val alternateMusic = JSONObject().put("source", "kw").put("songmid", "MUSIC_123")
+        val library = JSONObject().put("playlists", JSONArray(listOf(removed.toJson(), manual.toJson())))
+            .put("favorites", JSONArray().put(alternateMusic))
+        val ids = PortableChapterIds().apply { reserveLibrary(library) }
+        assertEquals(CHAPTER_CONFLICT, assertThrows(IllegalArgumentException::class.java) {
+            ids.project(library)
+        }.message)
+        assertEquals("kw_123", chapter.uid)
+    }
 
     @Test
     fun sevenDocumentsRoundTripAndManifestCanBePreviewedFromTheFirstBytes() {

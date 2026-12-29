@@ -18,6 +18,8 @@ import com.leyu.melora.releaseAudioCacheFixture
 import com.leyu.melora.playback.local.LocalSortField
 import com.leyu.melora.playback.lx.LxScriptStore
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.PlaylistImportLink
+import com.leyu.melora.playback.sdk.PlaylistImportResult
 import java.io.File
 import java.io.IOException
 import java.lang.reflect.Proxy
@@ -151,6 +153,60 @@ class BackupRoundTripTest {
     private fun chapter(id: String, book: String = "backup-book", interval: String? = "01:00") =
         OnlineSong(JSONObject().put("source", "kw").put("songmid", id).put("name", id)
             .put("albumId", book).put("interval", interval).put("isBookChapter", true))
+
+    @Test
+    fun backupUnifiesChapterAliasesAcrossBoundPlaylistsAndKeepsTheirSourceEdits() = runBlocking<Unit> {
+        fun music(id: String) = OnlineSong(JSONObject().put("source", "kw").put("songmid", id).put("name", id))
+        fun sourcePlaylist(id: String, vararg songs: OnlineSong) = PlaylistImportResult(
+            "酷我音乐", "来源歌单", null, songs.toList(), songs.size, 0, true,
+            PlaylistImportLink.parse("https://www.kuwo.cn/playlist/$id"),
+        )
+        val book = chapter("123", "11")
+        val sameNumberMusic = music("123")
+        val removed = music("321")
+        val other = music("456")
+        val mixedSource = sourcePlaylist("101", sameNumberMusic, removed)
+        val otherSource = sourcePlaylist("102", other)
+        val mixed = UserLibrary.createImportedPlaylist("同号音乐", mixedSource)
+        val separate = UserLibrary.createImportedPlaylist("其他音乐", otherSource)
+        UserLibrary.removeFromPlaylist(mixed.id, removed.uid)
+        assertEquals(1, UserLibrary.addToPlaylist(mixed.id, listOf(book)))
+        assertEquals(1, UserLibrary.addToPlaylist(separate.id, listOf(book)))
+        fun playlist(id: String) = UserLibrary.playlists.value.single { it.id == id }
+        assertEquals(setOf("kw_MUSIC_123"), playlist(mixed.id).locallyAddedUids)
+        assertEquals(setOf("kw_123"), playlist(separate.id).locallyAddedUids)
+        val prefs = context.getSharedPreferences(BookListeningProgress.PREFS, Context.MODE_PRIVATE)
+        BookListeningProgress.persist(prefs, book, 31_000L, 60_000L, completed = false)
+        val before = UserLibrary.exportSnapshot()
+
+        val snapshot = BackupManager.snapshot(context, setOf(BackupSection.PLAYLISTS, BackupSection.PLAYBACK_PROGRESS))
+        assertEquals(before, UserLibrary.exportSnapshot())
+        UserLibrary.replaceFromBackup("{}")
+        assertTrue(prefs.edit().clear().commit())
+        BackupManager.restore(context, snapshot.bytes)
+
+        assertEquals("kw_MUSIC_123", BookListeningProgress.readAlbum(context, "kw", "11")?.song?.uid)
+        assertEquals(31_000L, BookListeningProgress.readChapter(context, book).positionMs)
+        assertEquals(listOf(sameNumberMusic.audioUid, book.audioUid), playlist(mixed.id).songs.map { it.audioUid })
+        assertEquals(listOf(other.audioUid, book.audioUid), playlist(separate.id).songs.map { it.audioUid })
+        val added = setOf("kw_MUSIC_123")
+        assertEquals(added, playlist(mixed.id).locallyAddedUids)
+        assertEquals(added, playlist(separate.id).locallyAddedUids)
+        assertEquals(setOf(sameNumberMusic.uid, removed.uid), playlist(mixed.id).lastSyncedUids)
+        assertEquals(setOf(removed.uid), playlist(mixed.id).excludedImportedUids)
+        assertEquals(setOf(other.uid), playlist(separate.id).lastSyncedUids)
+        assertFalse(previewPlaylistSync(playlist(mixed.id), mixedSource).hasChanges)
+
+        val newSong = music("789")
+        val updated = UserLibrary.commitPlaylistSync(previewPlaylistSync(
+            playlist(separate.id), sourcePlaylist("102", newSong),
+        ))
+        assertEquals(listOf(newSong.audioUid, book.audioUid), updated.songs.map { it.audioUid })
+        assertEquals(added, updated.locallyAddedUids)
+        UserLibrary.removeFromPlaylist(separate.id, book.audioUid)
+        assertTrue(playlist(separate.id).locallyAddedUids.isEmpty())
+        assertTrue(playlist(separate.id).excludedImportedUids.isEmpty())
+    }
 
     @Test
     fun fullBackupRestoresEarlierChaptersAndLegacyBackupKeepsExistingPoints() = runBlocking<Unit> {
