@@ -1,5 +1,6 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.R
 import com.leyu.melora.releaseAudioCacheFixture
 import android.content.Context
 import android.content.ContextWrapper
@@ -265,6 +266,80 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun unprobeableFalseFlacSwitchesToVerifiedLossless() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/claimed" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+            "/lossless" to HttpResponse(200, asset("audio/fixture-16.flac")),
+        )).use { server ->
+            installSources(server, Source("primary", "/claimed"), Source("backup", "/lossless"))
+            MeloraSettings.downloadQuality.value = "flac"
+            val track = song("transfer-false-flac")
+            val _ = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertEquals(1, server.count("/claimed"))
+            assertEquals(1, server.count("/lossless"))
+            assertSingleSavedQuality(track, "flac")
+        }
+    }
+
+    @Test fun qualityFallbackKeepsBestWholeFileWithinSharedTransferBudget() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/low" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+            "/better" to HttpResponse(200, asset("audio/fixture-320.mp3"), supportsProbe = false),
+            "/denied" to HttpResponse(403, byteArrayOf()),
+            "/unused" to HttpResponse(200, asset("audio/fixture-24.flac")),
+        )).use { server ->
+            installSources(server, Source("first", "/low"), Source("second", "/better"),
+                Source("third", "/denied"), Source("fourth", "/unused"))
+            MeloraSettings.downloadQuality.value = "flac24bit"
+            val track = song("transfer-best-fallback")
+            val result = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertEquals(listOf(1, 1, 1, 0), listOf("/low", "/better", "/denied", "/unused").map(server::count))
+            assertTrue(result, result.contains("已使用 320k"))
+            assertSingleSavedQuality(track, "320k")
+        }
+    }
+
+    @Test fun exhaustedSourcesNeverReplaceBetterAudioWithTheLastDownload() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/better" to HttpResponse(200, asset("audio/fixture-320.mp3"), supportsProbe = false),
+            "/low" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+        )).use { server ->
+            installSources(server, Source("primary", "/better"), Source("backup", "/low"))
+            MeloraSettings.downloadQuality.value = "flac"
+            val track = song("transfer-worse-backup")
+            val _ = withTimeout(25_000) { download(track) }.getOrThrow()
+            assertEquals(1, server.count("/better"))
+            assertEquals(1, server.count("/low"))
+            assertSingleSavedQuality(track, "320k")
+        }
+    }
+
+    @Test fun disabledAutoSwitchKeepsMeasuredQualityOfMislabelledAudio() = runBlocking<Unit> {
+        LoopbackAudioServer(mapOf(
+            "/claimed" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
+            "/unused" to HttpResponse(200, asset("audio/fixture-16.flac")),
+        )).use { server ->
+            installSources(server, Source("primary", "/claimed"), Source("backup", "/unused"))
+            MeloraSettings.downloadAutoSwitchSource.value = false
+            MeloraSettings.downloadQuality.value = "flac"
+            val track = song("transfer-single-fallback")
+            val _ = withTimeout(15_000) { download(track) }.getOrThrow()
+            assertEquals(0, server.count("/unused"))
+            assertSingleSavedQuality(track, "128k")
+        }
+    }
+
+    private fun assertSingleSavedQuality(track: OnlineSong, quality: String) {
+        val record = requireNotNull(DownloadCenter.saved(track.uid))
+        assertEquals(quality, record.audioSpec?.verifiedQuality)
+        assertEquals(quality, inspectDownloadAudio(context, Uri.parse(requireNotNull(record.savedUri)))?.spec?.verifiedQuality)
+        assertEquals(1, listFiles().size)
+        assertTemporaryFilesClean()
+    }
+
     @Test fun interruptedReadExcludesFirstResourceAndUsesOnlyTheNewTransfer() = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         val firstBytes = asset("audio/fixture-128.mp3")
@@ -305,6 +380,31 @@ class DownloadTransferInstrumentedTest {
             assertEquals(1, server.count("/forbidden"))
             assertEquals(1, server.count("/available"))
             assertNotNull(DownloadCenter.saved(song.uid)?.savedUri)
+        }
+    }
+
+    @Test fun expiredSignatureCanRefreshOnceWithoutChangingTheResource() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/1" to HttpResponse(403, byteArrayOf()),
+            "/2" to HttpResponse(200, asset("audio/fixture-128.mp3")),
+        )).use { server ->
+            val source = scriptStore.import("rotating", """
+                lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['128k']}}});
+                let attempt = 0;
+                lx.on('request', () => ({
+                    url: 'http://127.0.0.1:${server.port}/' + (++attempt),
+                    type: '128k', resourceId: 'stable'
+                }));
+            """.trimIndent())
+            scriptStore.setEnabled(source.id, true)
+            LxScriptPool.reload(context)
+            MeloraSettings.downloadQuality.value = "128k"
+            val _ = withTimeout(25_000) { download(song("rotating-url")) }.getOrThrow()
+            assertEquals(1, server.count("/1"))
+            assertEquals(1, server.count("/2"))
+            assertEquals(1, listFiles().size)
+            assertTemporaryFilesClean()
         }
     }
 
@@ -412,16 +512,26 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
-    @Test fun cancellingDuringReadDoesNotResolveAnotherResource() = runBlocking<Unit> {
+    @Test fun cancellingDuringReadDoesNotResolveAnotherResource() = cancelBlockedTransfer(false)
+
+    @Test fun cancellingDuringQualityRetryDiscardsBothFiles() = cancelBlockedTransfer(true)
+
+    private fun cancelBlockedTransfer(withCandidate: Boolean) = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         val payload = asset("audio/fixture-320.mp3")
         val headersSent = CountDownLatch(1)
         val resumeBody = CountDownLatch(1)
         LoopbackAudioServer(mapOf(
+            "/claimed" to HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false),
             "/blocked" to HttpResponse(200, payload, headersSent = headersSent, waitBeforeBody = resumeBody),
             "/unused" to HttpResponse(200, payload),
         )).use { server ->
-            installSources(server, Source("primary", "/blocked"), Source("backup", "/unused"))
+            val sources = buildList {
+                if (withCandidate) add(Source("claimed", "/claimed"))
+                add(Source("primary", "/blocked"))
+                add(Source("backup", "/unused"))
+            }
+            installSources(server, *sources.toTypedArray())
             val song = song("transfer-cancel")
             val task = Downloader.enqueue(context, song)
             try {
@@ -435,6 +545,8 @@ class DownloadTransferInstrumentedTest {
                 withTimeout(8_000) { task.join() }
             }
             assertEquals(1, server.count("/blocked"))
+            assertEquals(if (withCandidate) 1 else 0, server.count("/claimed"))
+            assertTrue(listFiles().isEmpty())
             assertEquals("cancellation must not switch resources", 0, server.count("/unused"))
             assertTemporaryFilesClean()
         }
@@ -504,6 +616,56 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun retryAfterPreviewFetchesRepairedAudioWithoutClearingCaches() = runBlocking<Unit> {
+        val responses = ConcurrentHashMap<String, HttpResponse>()
+        responses["/same"] = HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false)
+        LoopbackAudioServer(responses).use { server ->
+            installSources(server, Source("only", "/same"))
+            MeloraSettings.downloadQuality.value = "128k"
+            MeloraSettings.updateDownloadAutoSwitchSource(false)
+            val track = song("repaired-preview", "00:12")
+            assertTrue(download(track).isFailure)
+            assertTrue(listFiles().isEmpty())
+            responses["/same"] = HttpResponse(200, asset("audio/scheduling-12s.mp3"))
+
+            val record = DownloadCenter.records.value.first { it.id == track.uid }
+            assertTrue(record.detail, record.detail.startsWith("duration 12 "))
+            assertEquals(context.getString(R.string.download_error_preview),
+                downloadFailureMessage(context, record.detail))
+            val _ = withTimeout(15_000) { Downloader.retry(context, record).await() }.getOrThrow()
+            assertEquals(2, server.count("/same"))
+            val saved = requireNotNull(DownloadCenter.saved(track.uid)?.savedUri)
+            assertTrue(requireNotNull(inspectDownloadAudio(context, Uri.parse(saved))).durationMs >= 11_000L)
+            assertTemporaryFilesClean()
+        }
+    }
+
+    @Test fun protectedPreviewIsBypassedWithoutEvictingThePlayingTrack() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        val responses = ConcurrentHashMap<String, HttpResponse>()
+        val short = asset("audio/fixture-128.mp3")
+        responses["/playing"] = HttpResponse(200, short, supportsProbe = false)
+        LoopbackAudioServer(responses).use { server ->
+            installSources(server, Source("only", "/playing"))
+            MeloraSettings.downloadQuality.value = "128k"
+            MeloraSettings.updateDownloadAutoSwitchSource(false)
+            val track = song("protected-preview", "00:12")
+            val cached = AudioCacheStore.openForDownload(context, track, "128k", false)
+            cached.stream.use { assertEquals(short.size, it.readBytes().size) }
+            AudioCacheStore.protectPlayingResource(cached.resourceKey)
+            try {
+                responses["/playing"] = HttpResponse(200, asset("audio/scheduling-12s.mp3"))
+                val _ = withTimeout(15_000) { download(track) }.getOrThrow()
+                assertEquals(2, server.count("/playing"))
+                assertEquals(cached.resourceKey, AudioCacheStore.cachedPlaybackResource(context, track, "128k")?.key)
+                assertEquals(1, listFiles().size)
+                assertTemporaryFilesClean()
+            } finally {
+                AudioCacheStore.protectPlayingResource(null)
+            }
+        }
+    }
+
     @Test fun retryWithAutoSwitchDownloadsTheFullTrackInsteadOfThePreview() = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         LoopbackAudioServer(mapOf(
@@ -524,14 +686,22 @@ class DownloadTransferInstrumentedTest {
             assertTemporaryFilesClean()
 
             val record = requireNotNull(DownloadCenter.records.value.firstOrNull { it.id == song.uid })
-            // 清掉短片缓存并重新门控，确认打开开关的尝试实际收到试听全文件，随后才下载备用资源。
-            AudioCacheStore.clearAll(context)
-            SourceResolver.clearCache()
+            // 保留所有缓存，重试必须能重新读取同一资源，再切到完整备源。
             server.resetGate("/preview")
             MeloraSettings.updateDownloadAutoSwitchSource(true)
 
-            val _ = withTimeout(25_000) { Downloader.retry(context, record).await() }.getOrThrow()
-
+            val stages = java.util.concurrent.CopyOnWriteArrayList<DownloadCenter.Record>()
+            val observer = launch(Dispatchers.Unconfined) {
+                DownloadCenter.records.collect { rows -> rows.firstOrNull { it.id == record.id }?.let(stages::add) }
+            }
+            try {
+                val _ = withTimeout(25_000) { Downloader.retry(context, record).await() }.getOrThrow()
+            } finally { observer.cancel() }
+            assertTrue(stages.none { it.status == DownloadCenter.Status.Downloading && it.percent == 100 })
+            for (label in listOf(R.string.download_stage_verify, R.string.download_stage_switch, R.string.download_stage_save)) {
+                assertTrue(stages.any { it.detail == context.getString(label) })
+            }
+            assertEquals(100, stages.last().percent)
             assertEquals(2, server.count("/preview"))
             assertEquals(1, server.count("/full"))
             assertEquals(1, listFiles().size)

@@ -78,7 +78,7 @@ internal class PlaybackDataDiagnostics(
 
     // 部分缓存会在 read 中首次请求网络。只从已交付字节的末尾续读，保留原请求的截止位置。
     private fun reopenExpired(error: HttpDataSource.InvalidResponseCodeException): Long {
-        if (!error.indicatesExpiredPlaybackUrl()) throw error
+        if (!error.indicatesExpiredMediaUrl()) throw error
         val current = attempt ?: throw error
         val dataSpec = current.spec.subrange(current.readBytes)
         try {
@@ -193,9 +193,9 @@ private fun playbackDiagnosticToken(value: String?): String = value
 
 internal fun PlaybackException.expiredPlaybackUrl(): String? =
     generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-        .firstOrNull(HttpDataSource.InvalidResponseCodeException::indicatesExpiredPlaybackUrl)?.dataSpec?.uri?.toString()
+        .firstOrNull(HttpDataSource.InvalidResponseCodeException::indicatesExpiredMediaUrl)?.dataSpec?.uri?.toString()
 
-private fun HttpDataSource.InvalidResponseCodeException.indicatesExpiredPlaybackUrl() = when (responseCode) {
+internal fun HttpDataSource.InvalidResponseCodeException.indicatesExpiredMediaUrl() = when (responseCode) {
     401, 403, 404, 410 -> true
     else -> false
 }

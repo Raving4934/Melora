@@ -333,12 +333,29 @@ class DownloadCenterTest {
     }
 
     @Test
+    fun transferStagesCannotCompleteOrReviveATask() {
+        val song = OnlineSong(songJson(null).put("songmid", "progress-stages"))
+        fun current() = DownloadCenter.records.value.first { it.id == song.uid }
+        try {
+            DownloadCenter.start(song, "准备下载")
+            DownloadCenter.progress(song.uid, 100, "校验")
+            assertEquals(99, current().percent)
+            DownloadCenter.progress(song.uid, 0, "重新获取")
+            assertEquals("重新获取", current().detail)
+            DownloadCenter.done(song.uid, "完成", "audio.mp3")
+            DownloadCenter.progress(song.uid, 30, "迟到的进度")
+            assertEquals(100, current().percent)
+            assertEquals("完成", current().detail)
+        } finally { DownloadCenter.remove(song.uid) }
+    }
+
+    @Test
     fun explicitTaskIdSurvivesResolvedSongSnapshotAndPausedRoundTrip() {
         val taskId = "local_task-download-center"
         val resolved = OnlineSong(songJson(null).put("source", "kw").put("songmid", "resolved-online"))
         try {
             DownloadCenter.start(resolved, "等待下载…", id = taskId)
-            DownloadCenter.progress(taskId, 38)
+            DownloadCenter.progress(taskId, 38, "正在下载")
             DownloadCenter.paused(taskId, "已暂停")
 
             val record = DownloadCenter.records.value.first { it.id == taskId }
@@ -705,7 +722,7 @@ class DownloadCenterTest {
             DownloadCenter.done(song.uid, "old", "old.mp3")
             val observed = DownloadCenter.saved(song.uid)!!
             DownloadCenter.start(song, "upgrade")
-            DownloadCenter.progress(song.uid, 40)
+            DownloadCenter.progress(song.uid, 40, "正在下载")
             DownloadCenter.rememberSavedResource(observed, "content://media/recovered", AudioSpecification("audio/mpeg", 44100, 128000))
             val saved = DownloadCenter.saved(song.uid)!!
             assertEquals(40, saved.percent)
@@ -857,7 +874,7 @@ class DownloadCenterTest {
             DownloadCenter.start(song, "first")
             DownloadCenter.done(song.uid, "saved", "old.mp3", "content://media/shared")
             DownloadCenter.start(song, "upgrading")
-            DownloadCenter.progress(song.uid, 25)
+            DownloadCenter.progress(song.uid, 25, "正在下载")
             DownloadCenter.clearSaved("another-platform-id", expectedUri = "content://media/shared")
             val running = DownloadCenter.records.value.first { it.id == song.uid }
             assertEquals(DownloadCenter.Status.Downloading, running.status)

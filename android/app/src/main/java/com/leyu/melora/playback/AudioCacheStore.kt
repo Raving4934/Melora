@@ -11,6 +11,7 @@ import androidx.core.net.toUri
 import androidx.media3.datasource.DataSink
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
@@ -21,6 +22,7 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.database.StandaloneDatabaseProvider
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sdk.qualityBadgeForCapabilities
 import java.io.File
@@ -153,11 +155,14 @@ object AudioCacheStore {
         excludedResources: Set<String> = emptySet(),
         resolveTimeoutMs: Long? = null,
         excludedUrls: Set<String> = emptySet(),
+        rejectedCacheKey: String? = null,
     ): CachedAudioInput {
         val appContext = context.applicationContext
-        val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
-        cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)
-            ?.let { resource -> openComplete(appContext, resource)?.let { return it } }
+        val online = NetworkState.isConnected(appContext) && LxScriptPool.hasEnabledScripts(appContext)
+        if (rejectedCacheKey == null) {
+            val cached = cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)
+            if (cached != null) openComplete(appContext, cached)?.let { return it }
+        }
 
         val resolve = suspend {
             SourceResolver.resolve(
@@ -168,6 +173,7 @@ object AudioCacheStore {
                 purpose = SourceResolver.Purpose.DOWNLOAD,
                 excludedResources = excludedResources,
                 excludedUrls = excludedUrls,
+                requiredResourceId = if (allowSwitch) null else rejectedCacheKey?.let(::audioResourceId),
             )
         }
         val resolved = if (resolveTimeoutMs == null) {
@@ -178,8 +184,20 @@ object AudioCacheStore {
                 ?: throw SourceResolver.DownloadUnavailable("自动换源解析超时，已停止重试")
         }
         val resource = registerResolved(appContext, song.uid, preferredQuality, resolved)
-        return openComplete(appContext, resource)
-            ?: openReadThrough(appContext, resource)
+        // 被播放器占用的坏缓存不能删除，也不能让 CacheDataSource 再拼入旧分片。
+        val bypass = resource.key == rejectedCacheKey && obtainCache(appContext).getCachedSpans(resource.key).isNotEmpty()
+        if (!bypass) openComplete(appContext, resource)?.let { return it }
+        return openReadThrough(appContext, resource, bypass)
+    }
+
+    internal fun discardInvalidDownload(song: OnlineSong, input: CachedAudioInput) {
+        input.requestUrl?.let(SourceResolver::invalidateUrl)
+        val key = input.resourceKey
+        // 跨曲目复用时，时长不匹配不能证明原曲目的缓存有问题。
+        if (!key.startsWith("$AUDIO_RESOURCE_PREFIX${song.audioUid}?")) return
+        val target = cache ?: return
+        runCatching { evictor?.discardIfIdle(target, key) }
+            .onFailure { Log.w(TAG, "无效音频缓存暂时无法移除", it) }
     }
 
     /** 网络候选耗尽才尝试同曲的实测缓存。只读完整资源，不再发起网络传输。 */
@@ -199,7 +217,7 @@ object AudioCacheStore {
         excludedResources: Set<String> = emptySet(),
     ): AudioCacheResource? {
         val appContext = context.applicationContext
-        val online = NetworkState.isConnected(appContext) && com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(appContext)
+        val online = NetworkState.isConnected(appContext) && LxScriptPool.hasEnabledScripts(appContext)
         cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)?.let { return it }
 
         if (online || song.isBookChapter) return null
@@ -353,7 +371,7 @@ object AudioCacheStore {
         }
     }
 
-    private suspend fun openReadThrough(context: Context, resource: AudioCacheResource): CachedAudioInput {
+    private suspend fun openReadThrough(context: Context, resource: AudioCacheResource, bypass: Boolean): CachedAudioInput {
         val sourceUrl = requireNotNull(resource.sourceUrl) { "音频地址为空" }
         val sharedCache = obtainCache(context)
         val dataSpec = DataSpec.Builder()
@@ -363,9 +381,9 @@ object AudioCacheStore {
             .build()
         // 独立子 Job 在父任务取消时立即结束，唤醒阻塞的 HTTP；流关闭时解除父子关系。
         val transfer = Job(currentCoroutineContext()[Job])
-        val dataSource = readThroughFactory(
-            sharedCache, mediaUpstreamFactory(context, tagDownloadFailures = true, transfer = transfer),
-        ).createDataSource().protectResource()
+        val upstream = mediaUpstreamFactory(context, tagDownloadFailures = true, transfer = transfer)
+        val dataSource = if (bypass) upstream.createDataSource()
+            else readThroughFactory(sharedCache, upstream).createDataSource().protectResource()
         return try {
             runInterruptible {
                 dataSource.openAsInput(dataSpec, resource, completeCacheHit = false) { transfer.complete() }
@@ -546,7 +564,7 @@ object AudioCacheStore {
                 override fun getResponseHeaders() = upstream.responseHeaders
 
                 override fun open(dataSpec: DataSpec): Long {
-                    if (!com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context)) {
+                    if (!LxScriptPool.hasEnabledScripts(context)) {
                         throw java.io.IOException(SourceResolver.NO_SOURCE_MESSAGE)
                     }
                     val id = audioResourceId(dataSpec.key.orEmpty())
@@ -891,7 +909,9 @@ internal class DownloadHttpTransferFailure(
     val resourceId: String,
     cause: IOException,
     val requestUrl: String? = null,
-) : IOException(cause.message ?: "HTTP 音频传输失败", cause)
+) : IOException(cause.message ?: "HTTP 音频传输失败", cause) {
+    val expired = cause is HttpDataSource.InvalidResponseCodeException && cause.indicatesExpiredMediaUrl()
+}
 
 private class OpenedDataSourceInputStream(
     private val dataSource: DataSource,

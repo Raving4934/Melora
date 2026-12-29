@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.DocumentsContract
 import android.util.Log
+import com.leyu.melora.R
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalSong
@@ -25,6 +26,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.OnlineLyric
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
@@ -284,7 +286,7 @@ object Downloader {
     ): Result<String> = runCatching {
         if (request.upgradeFrom == null) {
             val queued = updateCurrent(taskId, token) {
-                check(DownloadCenter.start(original, "等待下载…", id = taskId)) { "无法保存下载记录" }
+                check(DownloadCenter.start(original, context.getString(R.string.download_stage_wait), id = taskId)) { "无法保存下载记录" }
             }
             if (!queued) throw CancellationException("下载已取消")
         }
@@ -301,9 +303,9 @@ object Downloader {
         slots.acquire()
         try {
             if (localSpec == null) updateCurrent(taskId, token) {
-                check(DownloadCenter.start(original, "准备下载…", id = taskId)) { "无法保存下载记录" }
+                check(DownloadCenter.start(original, context.getString(R.string.download_stage_prepare), id = taskId)) { "无法保存下载记录" }
             }
-            if (original.source == LocalSong.SOURCE) check(com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context)) {
+            if (original.source == LocalSong.SOURCE) check(LxScriptPool.hasEnabledScripts(context)) {
                 SourceResolver.NO_SOURCE_MESSAGE
             }
             val song = SourceResolver.localAsOnline(context, original) ?: error("没有找到可下载的同版本在线歌曲")
@@ -312,7 +314,7 @@ object Downloader {
             }
             ensureCurrent(taskId, token)
             if (localSpec == null) updateCurrent(taskId, token) {
-                check(DownloadCenter.start(song, "准备下载…", id = taskId)) { "无法保存下载记录" }
+                check(DownloadCenter.start(song, context.getString(R.string.download_stage_prepare), id = taskId)) { "无法保存下载记录" }
             }
             downloadToTarget(context, song, taskId, request, token, localSpec)
         } finally {
@@ -365,10 +367,15 @@ object Downloader {
         val sourceQuality: String? = null,
     )
     private sealed interface DownloadTransfer {
-        data class Copied(val file: File, val input: CachedAudioInput, val audio: DownloadAudio) : DownloadTransfer
+        data class Copied(val file: File, val input: CachedAudioInput, val audio: DownloadAudio) : DownloadTransfer {
+            val measured = audio.spec.verifiedStreamQuality(input.actualQuality)
+
+            fun improvesOn(previous: Copied, preferMaster: Boolean): Boolean =
+                isBetterDownloadQuality(audio.spec, previous.audio.spec, preferMaster)
+                    ?: (audio.spec.verifiedQuality != null && previous.audio.spec.verifiedQuality == null)
+        }
         data class Reused(val description: String) : DownloadTransfer
     }
-    private class InvalidDownloadedAudio(message: String) : IOException(message)
 
     private suspend fun downloadToTarget(
         context: Context,
@@ -502,12 +509,6 @@ object Downloader {
             }
             val extension = detectAudioExtension(temp) ?: audioExtensionFromContentType(audio.spec.mimeType)
                 ?: error("无法识别实际音频格式，原文件未修改")
-            audio.spec.verifiedQuality?.let { quality ->
-                audioResourceId(input.resourceKey)?.let { resource ->
-                    SourceResolver.confirmQuality(resource, quality)
-                    AudioCacheStore.recordObservedQuality(context, resource, quality)
-                }
-            }
             val note = audio.spec.verifiedQuality?.let { downloadQualityNote(request.quality, it, input.sourceQuality) }
                 ?: "（实际音质尚未识别）"
             val fullTags = DownloadMetadataWriter.supportsMetadata(extension)
@@ -598,6 +599,98 @@ object Downloader {
         }
     }
 
+    private val CachedAudioInput.progressLength get() = contentLength.takeUnless { completeCacheHit }
+
+    private fun CachedAudioInput.confirmQuality(context: Context, quality: String) {
+        val resource = audioResourceId(resourceKey) ?: return
+        SourceResolver.confirmQuality(resource, quality)
+        AudioCacheStore.recordObservedQuality(context, resource, quality)
+    }
+
+    /** 虚标、传输失败和刷新签名共用资源数与时间预算。 */
+    private class TransferAttempts(private val context: Context, private val request: DownloadRequest) {
+        val excludedResources = mutableSetOf<String>()
+        val excludedUrls = mutableSetOf<String>()
+        var best: DownloadTransfer.Copied? = null
+        var consumed = 0
+        var deadlineNanos: Long? = null
+        var rejectedCacheKey: String? = null
+        var fallbackCause: Throwable? = null
+        private var lastFailure: Throwable? = null
+        private var refreshed = false
+
+        private fun retry(id: String, url: String?, expired: Boolean = false): Boolean {
+            url?.let(excludedUrls::add)
+            consumed++
+            val remaining = TimeUnit.NANOSECONDS.toMillis(startRetryWindow() - System.nanoTime())
+            val retry = shouldRetryDownloadTransfer(request.autoSwitch, NetworkState.isConnected(context), consumed, remaining)
+            if (retry && expired && !refreshed) refreshed = true else excludedResources.add(id)
+            return retry
+        }
+
+        private fun startRetryWindow(): Long {
+            deadlineNanos?.let { return it }
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DOWNLOAD_RETRY_WINDOW_MS)
+            deadlineNanos = deadline
+            return deadline
+        }
+
+        /** 留下已校验的最高档整曲，只在需要继续换源时返回 true。 */
+        fun shouldTryBetterSource(candidate: DownloadTransfer.Copied): Boolean {
+            val previous = best
+            val input = candidate.input
+            val measured = candidate.measured
+            if (measured != null) input.confirmQuality(context, measured)
+            if (previous == null || candidate.improvesOn(previous, request.prefersMaster)) {
+                previous?.file?.delete()
+                best = candidate
+            }
+            if (!request.autoSwitch || fallbackCause != null || measured == null) return false
+            // 解析器主动降档时已找过高档，只有实物比所选档还低才继续。
+            val actual = SourceResolver.effectiveQuality(measured, input.sourceQuality)
+            val selected = SourceResolver.effectiveQuality(input.actualQuality, input.sourceQuality)
+            if (SourceResolver.qualitySatisfies(request.quality, actual) ||
+                SourceResolver.qualityRank(actual) >= SourceResolver.qualityRank(selected)) return false
+            val id = audioResourceId(input.resourceKey) ?: return false
+            return LxScriptPool.hasEnabledScripts(context) && retry(id, input.requestUrl)
+        }
+
+        fun retryAfterFailure(song: OnlineSong, input: CachedAudioInput?, failure: Throwable): Boolean {
+            val invalid = input?.takeIf { failure is InvalidDownloadedAudio }
+            if (invalid != null) AudioCacheStore.discardInvalidDownload(song, invalid)
+            if (fallbackCause != null) {
+                if (invalid != null && best != null) return false
+                throw failure
+            }
+            val http = findDownloadHttpTransferFailure(failure)
+            val id = invalid?.resourceKey?.let(::audioResourceId) ?: http?.resourceId
+            // 本地读写错误不触发重试。仅上游明确拒绝链接时才让直链缓存失效。
+            if (id == null && failure !is SourceResolver.DownloadUnavailable) throw failure
+            val expired = http?.requestUrl?.takeIf { http.expired }
+            expired?.let(SourceResolver::invalidateUrl)
+            // 损坏的旧缓存允许绕过一次，不占用网络传输次数。
+            if (invalid?.completeCacheHit == true && rejectedCacheKey == null &&
+                NetworkState.isConnected(context) && LxScriptPool.hasEnabledScripts(context)) {
+                startRetryWindow()
+                rejectedCacheKey = invalid.resourceKey
+                lastFailure = failure
+                return true
+            }
+            if (!request.autoSwitch) throw if (id == null) lastFailure ?: failure else failure
+            if (id != null) {
+                lastFailure = failure
+                if (retry(id, invalid?.requestUrl ?: http?.requestUrl, expired != null)) return true
+            }
+            val cause = lastFailure ?: failure
+            if (request.upgradeFrom != null) {
+                if (best != null) return false
+                throw cause
+            }
+            fallbackCause = cause
+            return true
+        }
+    }
+
     /** 每个资源在独立临时文件中完成传输和音频校验，失败可换源，存储故障直接退出。 */
     private suspend fun downloadAudioTransfer(
         context: Context,
@@ -611,116 +704,101 @@ object Downloader {
         notificationId: Int,
         reuseMaster: (suspend (DownloadAudio, String?) -> String?)?,
     ): DownloadTransfer? {
-        val excludedResources = linkedSetOf<String>()
-        val excludedUrls = linkedSetOf<String>()
-        var retryDeadlineNanos: Long? = null
-        var lastTransferFailure: Throwable? = null
-        var fallbackCause: Throwable? = null
-        while (true) {
-            ensureCurrent(recordId, token)
-            val temp = File.createTempFile("melora-", ".part", tempDir)
-            var input: CachedAudioInput? = null
-            var keepTemporaryFile = false
-            try {
-                val fallback = fallbackCause
-                val opened = if (fallback != null) {
-                    val cached = AudioCacheStore.openDownloadFallback(context, song, request.quality, excludedResources)
-                        ?: throw fallback
-                    cached to null
-                } else openDownloadInput(
-                    context, song, request, baseline, recordId, token,
-                    excludedResources, excludedUrls, retryDeadlineNanos,
-                    probeExistingMaster = reuseMaster != null,
-                ) ?: return null
-                val (downloadInput, probe) = opened
-                input = downloadInput
-                val prefix = probe?.prefix ?: byteArrayOf()
-                val coroutine = currentCoroutineContext()
-                downloadInput.stream.use { stream ->
-                    ensureCurrent(recordId, token)
-                    probe?.flac?.let { flac ->
-                        reuseMaster?.invoke(flac, downloadInput.sourceQuality)?.let {
-                            return DownloadTransfer.Reused(it)
-                        }
-                    }
-                    if (baseline != null) updateCurrent(recordId, token) {
-                        it.recordStarted = true
-                        check(DownloadCenter.start(song, "已确认更高音质，开始下载…", id = recordId, upgradeFrom = request.upgradeFrom)) { "无法保存下载记录" }
-                    }
-                    updateCurrent(recordId, token) {
-                        DownloadNotifications.progress(context, notificationId, baseName, null)
-                    }
-                    temp.outputStream().use { output ->
-                        copyWithProgress(
-                            input = if (prefix.isEmpty()) stream else SequenceInputStream(ByteArrayInputStream(prefix), stream),
-                            output = output,
-                            totalBytes = downloadInput.contentLength,
-                            checkActive = {
-                                coroutine.ensureActive()
-                                ensureCurrent(recordId, token)
-                            },
-                        ) { percent ->
-                            updateCurrent(recordId, token) {
-                                DownloadNotifications.progress(context, notificationId, baseName, percent)
-                                DownloadCenter.progress(recordId, percent)
-                            }
-                        }
-                    }
-                }
+        val attempts = TransferAttempts(context, request)
+        fun report(stage: Int, percent: Int? = null) {
+            updateCurrent(recordId, token) { task ->
+                // 升级探测期间，原有的已完成记录和通知保持不变。
+                if (!task.recordStarted) return@updateCurrent
+                val title = context.getString(stage)
+                DownloadCenter.progress(recordId, percent ?: 0, title)
+                DownloadNotifications.progress(context, notificationId, baseName, title, percent)
+            }
+        }
+
+        suspend fun copy(input: CachedAudioInput, probe: DownloadUpgradeProbe?, temp: File): DownloadTransfer {
+            val prefix = probe?.prefix ?: byteArrayOf()
+            val progressLength = input.progressLength
+            val coroutine = currentCoroutineContext()
+            input.stream.use { stream ->
                 ensureCurrent(recordId, token)
-                val size = temp.length()
-                val expectedSize = downloadInput.contentLength
-                if (size <= 0 || (expectedSize != null && expectedSize > 0 && size != expectedSize)) {
-                    throw InvalidDownloadedAudio("音频下载不完整，原文件未修改")
-                }
-                val audio = inspectDownloadAudio(context, Uri.fromFile(temp))
-                    ?: throw InvalidDownloadedAudio("下载内容不是可识别的音频，原文件未修改")
-                if (audio.durationMs <= 0 || isPreviewDuration(song.intervalSeconds, audio.durationMs)) {
-                    throw InvalidDownloadedAudio("下载音频时长异常，可能是试听片段，原文件未修改")
-                }
-                ensureCurrent(recordId, token)
-                keepTemporaryFile = true
-                return DownloadTransfer.Copied(temp, downloadInput, audio)
-            } catch (failure: Throwable) {
-                if (failure is CancellationException || fallbackCause != null) throw failure
-                currentCoroutineContext().ensureActive()
-                ensureCurrent(recordId, token)
-                val http = findDownloadHttpTransferFailure(failure)
-                val failedResource = if (failure is InvalidDownloadedAudio) input?.resourceKey?.let(::audioResourceId)
-                    else http?.resourceId
-                // 目标目录、缓存写入等本地错误不换源。重解析无果时保留上一次真实传输的失败原因。
-                if (failedResource == null && failure !is SourceResolver.DownloadUnavailable) throw failure
-                if (!request.autoSwitch) throw failure
-                val failedUrl = if (failure is InvalidDownloadedAudio) input?.requestUrl else http?.requestUrl
-                failedUrl?.let(excludedUrls::add)
-                val now = System.nanoTime()
-                val deadline = retryDeadlineNanos ?: (now + TimeUnit.MILLISECONDS.toNanos(DOWNLOAD_RETRY_WINDOW_MS))
-                    .also { retryDeadlineNanos = it }
-                val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - now).coerceAtLeast(0L)
-                if (failedResource == null || !excludedResources.add(failedResource) || !shouldRetryDownloadTransfer(
-                        request.autoSwitch,
-                        NetworkState.isConnected(context),
-                        excludedResources.size,
-                        remaining,
-                    )) {
-                    val cause = if (failedResource == null) lastTransferFailure ?: failure else failure
-                    if (baseline != null) throw cause
-                    fallbackCause = cause
-                }
-                lastTransferFailure = failure
-                updateCurrent(recordId, token) {
-                    // 升级尚在探测阶段时，不能把旧的已完成记录进度改成0或提前显示下载通知。
-                    if (it.recordStarted) {
-                        DownloadCenter.progress(recordId, 0)
-                        DownloadNotifications.progress(context, notificationId, baseName, null)
+                probe?.flac?.let { flac ->
+                    reuseMaster?.invoke(flac, input.sourceQuality)?.let {
+                        return DownloadTransfer.Reused(it)
                     }
                 }
-            } finally {
-                if (!keepTemporaryFile) {
-                    val _ = runCatching { input?.stream?.close() }
-                    val _ = runCatching { temp.delete() }
+                if (baseline != null) updateCurrent(recordId, token) {
+                    if (it.recordStarted) return@updateCurrent
+                    it.recordStarted = true
+                    check(DownloadCenter.start(song, "已确认更高音质，开始下载…", id = recordId, upgradeFrom = request.upgradeFrom)) { "无法保存下载记录" }
+                }
+                report(if (input.completeCacheHit) R.string.download_stage_cache else R.string.download_stage_transfer)
+                temp.outputStream().use { output ->
+                    copyWithProgress(
+                        input = if (prefix.isEmpty()) stream else SequenceInputStream(ByteArrayInputStream(prefix), stream),
+                        output = output,
+                        totalBytes = progressLength,
+                        checkActive = {
+                            coroutine.ensureActive()
+                            ensureCurrent(recordId, token)
+                        },
+                    ) { percent ->
+                        report(R.string.download_stage_transfer, percent)
+                    }
                 }
             }
+            ensureCurrent(recordId, token)
+            report(R.string.download_stage_verify, progressLength?.let { 99 })
+            val size = temp.length()
+            val expectedSize = input.contentLength
+            if (size <= 0 || (expectedSize != null && expectedSize > 0 && size != expectedSize)) {
+                throw InvalidDownloadedAudio("音频下载不完整，原文件未修改")
+            }
+            val audio = inspectDownloadAudio(context, Uri.fromFile(temp))
+                ?: throw InvalidDownloadedAudio("下载内容不是可识别的音频，原文件未修改")
+            if (audio.durationMs <= 0 || isPreviewDuration(song.intervalSeconds, audio.durationMs)) {
+                throw InvalidDownloadedAudio(
+                    "下载音频时长异常，可能是试听片段，原文件未修改",
+                    "duration ${song.intervalSeconds.coerceAtLeast(0)} ${audio.durationMs.coerceAtLeast(0)} ${attempts.consumed + 1}",
+                )
+            }
+            ensureCurrent(recordId, token)
+            return DownloadTransfer.Copied(temp, input, audio)
+        }
+
+        try {
+            while (true) {
+                ensureCurrent(recordId, token)
+                val temp = File.createTempFile("melora-", ".part", tempDir)
+                var input: CachedAudioInput? = null
+                try {
+                    val (opened, probe) = openDownloadInput(
+                        context, song, request, baseline, recordId, token, attempts, reuseMaster != null,
+                    ) ?: break
+                    input = opened
+                    when (val candidate = copy(opened, probe, temp)) {
+                        is DownloadTransfer.Reused -> return candidate
+                        is DownloadTransfer.Copied -> if (!attempts.shouldTryBetterSource(candidate)) break
+                    }
+                } catch (failure: Throwable) {
+                    if (failure is CancellationException) throw failure
+                    currentCoroutineContext().ensureActive()
+                    ensureCurrent(recordId, token)
+                    if (!attempts.retryAfterFailure(song, input, failure)) break
+                } finally {
+                    if (temp != attempts.best?.file) temp.delete()
+                }
+                report(when {
+                    attempts.fallbackCause != null -> R.string.download_stage_cache
+                    attempts.consumed == 0 -> R.string.download_stage_prepare
+                    else -> R.string.download_stage_switch
+                })
+            }
+            val winner = attempts.best ?: return null
+            report(R.string.download_stage_save, winner.input.progressLength?.let { 99 })
+            attempts.best = null
+            return winner
+        } finally {
+            attempts.best?.file?.delete()
         }
     }
 
@@ -780,20 +858,25 @@ object Downloader {
     /** 只读有界前缀；命中后复用同一条流与已读字节，不二次解析或重新下载。 */
     private suspend fun openDownloadInput(
         context: Context, song: OnlineSong, request: DownloadRequest, baseline: AudioSpecification?,
-        recordId: String, token: Long, excludedResources: Set<String>, excludedUrls: Set<String>, resolveDeadlineNanos: Long?,
-        probeExistingMaster: Boolean,
+        recordId: String, token: Long, attempts: TransferAttempts, probeExistingMaster: Boolean,
     ): Pair<CachedAudioInput, DownloadUpgradeProbe?>? {
-        repeat(minOf(if (baseline == null) 1 else 3, MAX_DOWNLOAD_TRANSFER_RESOURCES - excludedResources.size)) {
-            val resolveTimeoutMs = resolveDeadlineNanos?.let { deadline ->
+        attempts.fallbackCause?.let { failure ->
+            val cached = AudioCacheStore.openDownloadFallback(context, song, request.quality, attempts.excludedResources)
+            if (cached == null && attempts.best == null) throw failure
+            return cached?.let { it to null }
+        }
+        repeat(if (baseline == null) 1 else MAX_DOWNLOAD_TRANSFER_RESOURCES - attempts.consumed) {
+            val resolveTimeoutMs = attempts.deadlineNanos?.let { deadline ->
                 val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
                 if (remaining <= 0L) throw SourceResolver.DownloadUnavailable("自动换源解析超时，已停止重试")
                 remaining
             }
             val input = AudioCacheStore.openForDownload(
                 context, song, request.quality, request.autoSwitch,
-                excludedResources = excludedResources,
-                excludedUrls = excludedUrls,
+                excludedResources = attempts.excludedResources,
+                excludedUrls = attempts.excludedUrls,
                 resolveTimeoutMs = resolveTimeoutMs,
+                rejectedCacheKey = attempts.rejectedCacheKey,
             )
             try {
                 ensureCurrent(recordId, token)
@@ -802,12 +885,7 @@ object Downloader {
                 currentCoroutineContext().ensureActive()
                 ensureCurrent(recordId, token)
                 val actual = probe.spec
-                actual?.verifiedQuality?.let { quality ->
-                    audioResourceId(input.resourceKey)?.let { resource ->
-                        SourceResolver.confirmQuality(resource, quality)
-                        AudioCacheStore.recordObservedQuality(context, resource, quality)
-                    }
-                }
+                actual?.verifiedQuality?.let { input.confirmQuality(context, it) }
                 if (baseline == null) return input to probe
                 checkNotNull(actual) { "无法确认音源的实际音质，未开始下载" }
                 when (isBetterDownloadQuality(actual, baseline, request.prefersMaster)) {
@@ -1031,18 +1109,18 @@ private object DownloadNotifications {
         }
     }
 
-    fun progress(context: Context, id: Int, displayName: String, percent: Int?) {
+    fun progress(context: Context, id: Int, displayName: String, title: String, percent: Int?) {
         ensureChannel(context)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("正在下载")
+            .setContentTitle(title)
             .setContentText(displayName)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (percent == null) {
             builder.setProgress(0, 0, true)
         } else {
-            builder.setProgress(100, percent.coerceIn(0, 100), false)
+            builder.setProgress(100, percent, false)
         }
         notify(context, id, builder.build())
     }
@@ -1645,8 +1723,9 @@ internal fun copyWithProgress(
         output.write(buffer, 0, read)
         copied += read
         val total = totalBytes?.takeIf { it > 0L } ?: continue
-        val percent = (copied * 100 / total).toInt().coerceIn(0, 100)
-        if (percent != lastPercent && percent % 2 == 0) {
+        // 100% 由 DownloadCenter.done 在文件和下载记录均提交后发布。
+        val percent = (copied * 100 / total).toInt().coerceAtMost(99)
+        if (percent != lastPercent && percent > 0 && (percent % 2 == 0 || percent == 99)) {
             lastPercent = percent
             onProgress(percent)
         }

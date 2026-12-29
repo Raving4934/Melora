@@ -105,6 +105,11 @@ class DynamicCacheEvictor(
         return max > 0L && (!blocked || currentBytes < max)
     }
 
+    /** 校验失败只淘汰本次下载的物理资源，正在播放或读写的分片继续受保护。 */
+    internal fun discardIfIdle(target: Cache, key: String) = withCacheLock(target) {
+        if (!isProtected(key) && key in sizes) target.removeResource(key)
+    }
+
     /** 主动清理未占用的缓存。播放与下载仍可能跨分片读取，整个资源都需保留。 */
     fun clearAll(target: Cache) {
         withCacheLock(target) {
