@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.local
 
+import androidx.compose.ui.res.stringResource
+import com.leyu.melora.R
 import com.leyu.melora.ui.common.ChromeTitle
 import com.leyu.melora.ui.common.chromeActionTint
 import com.leyu.melora.ui.common.isPhonePortrait
@@ -183,7 +185,7 @@ internal fun LocalSongsPage(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
     var moreSong by remember { mutableStateOf<LocalSong?>(null) }
-    var pendingDelete by remember { mutableStateOf<List<LocalDeletionTarget>?>(null) }
+    var pendingDelete by remember { mutableStateOf<List<LocalSong>?>(null) }
     var addToPlaylist by remember { mutableStateOf<List<OnlineSong>?>(null) }
     val selection = remember { SongSelectionState() }
     val listState = rememberLazyGridState()
@@ -199,9 +201,8 @@ internal fun LocalSongsPage(
 
     fun requestDeleteConfirmation(songsToDelete: List<LocalSong>) {
         if (deletionStep.inProgress || pendingDelete != null) return
-        if (songsToDelete.any { it.cue != null }) return
-        val uniqueTargets = distinctLocalDeletionTargets(songsToDelete.map(LocalSong::toLocalDeletionTarget))
-        if (uniqueTargets.isNotEmpty()) pendingDelete = uniqueTargets
+        if (songsToDelete.isEmpty() || songsToDelete.any { it.cue != null }) return
+        pendingDelete = songsToDelete.toList()
     }
 
     // 下拉刷新 = 重新扫描本地媒体（含权限申请与元数据补全），免去进设置手动扫描
@@ -341,11 +342,17 @@ internal fun LocalSongsPage(
         AddToPlaylistSheet(selected, onAdded = selection::finish, onDismiss = { addToPlaylist = null })
     }
 
-    pendingDelete?.let { targets ->
+    pendingDelete?.let { selected ->
+        val targets = remember(selected) { distinctLocalDeletionTargets(selected.map(LocalSong::toLocalDeletionTarget)) }
         MeloraConfirmSheet(
-            title = "永久删除",
-            message = "将从设备中删除 ${targets.size} 个音频文件，且无法恢复。",
-            confirmText = "删除",
+            title = stringResource(R.string.audio_delete_title),
+            message = if (targets.size == 1) {
+                stringResource(R.string.audio_delete_song, selected.first().title)
+            } else {
+                stringResource(R.string.audio_delete_batch, targets.size)
+            },
+            confirmText = stringResource(R.string.audio_delete_confirm),
+            cancelText = stringResource(R.string.audio_delete_cancel),
             onDismiss = { pendingDelete = null },
             onConfirm = {
                 pendingDelete = null

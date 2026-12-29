@@ -2216,14 +2216,6 @@ internal fun DownloadsPage(onBack: () -> Unit) {
         scope.launch(Dispatchers.IO) { Downloader.pause(context, id) }
     }
 
-    fun delete(record: DownloadCenter.Record) {
-        scope.launch(Dispatchers.IO) {
-            Downloader.delete(context, record)
-                .onSuccess { PlaybackController.postMessage(context, it) }
-                .onFailure { PlaybackController.postMessage(context, it.message ?: "删除失败") }
-        }
-    }
-
     fun retry(record: DownloadCenter.Record) {
         if (record.song == null) return
         if (record.upgradeFrom != null) {
@@ -2337,8 +2329,12 @@ internal fun DownloadsPage(onBack: () -> Unit) {
                 actionRecordId = null
             },
             onDelete = {
-                delete(record)
                 actionRecordId = null
+                scope.launch(Dispatchers.IO) {
+                    Downloader.delete(context, record)
+                        .onSuccess { PlaybackController.postMessage(context, it) }
+                        .onFailure { PlaybackController.postMessage(context, it.message ?: "删除失败") }
+                }
             },
             onRemoveRecord = {
                 scope.launch(Dispatchers.IO) {
@@ -2627,6 +2623,23 @@ internal fun DownloadRecordSheet(
     onRemoveRecord: () -> Unit,
     onAddToPlaylist: () -> Unit,
 ) {
+    var pendingFile by remember { mutableStateOf<DownloadCenter.Record?>(null) }
+    pendingFile?.let { target ->
+        // 确认期间任务可能重试或被新文件替换。异步补图不改变删除目标。
+        if (target.sameDownloadStateAs(record)) {
+            MeloraConfirmSheet(
+                title = stringResource(R.string.audio_delete_title),
+                message = stringResource(R.string.audio_delete_download, target.fileName?.takeIf { it.isNotBlank() } ?: target.name),
+                confirmText = stringResource(R.string.audio_delete_confirm),
+                cancelText = stringResource(R.string.audio_delete_cancel),
+                onDismiss = onDismiss,
+                onConfirm = onDelete,
+            )
+        } else {
+            LaunchedEffect(target) { onDismiss() }
+        }
+        return
+    }
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
     val song = record.song
     val isFavorite = song != null && song.audioUid in favoriteUids
@@ -2700,12 +2713,12 @@ internal fun DownloadRecordSheet(
                 DuotoneIcons.Remove, if (failed) "移除失败记录" else "仅移除下载记录",
                 if (failed) "仅清理下载列表记录，不触碰本地文件" else "从下载任务列表中清理该记录，保留本地音频文件",
             ) { closeSheet(onRemoveRecord) }
-            if (record.hasSavedResource && (record.fileName != null || record.savedUri != null)) {
+            if (record.hasSavedAddress) {
                 SheetAction(
-                    DuotoneIcons.Trash, "删除本地文件",
+                    DuotoneIcons.Trash, stringResource(R.string.audio_delete_action),
                     if (failed) "删除仍保留的真实音频文件并清理记录" else "删除真实音频文件并同步清理下载记录",
                     destructive = true,
-                ) { closeSheet(onDelete) }
+                ) { closeSheet { pendingFile = record } }
             }
         }
     }

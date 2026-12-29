@@ -35,6 +35,7 @@ class DownloadRecordSheetTest {
     @get:Rule val compose = createComposeRule()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val actions = mutableListOf<String>()
+    private val current = mutableStateOf<DownloadCenter.Record?>(null)
     private val dnsFailure =
         "java.io.IOException: java.util.concurrent.ExecutionException: java.net.UnknownHostException: " +
             "Unable to resolve host \"audio.example.invalid\": No address associated with hostname"
@@ -46,7 +47,7 @@ class DownloadRecordSheetTest {
         fontScale: Float = 1f,
     ) {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "sheet-song").put("name", "示例"))
-        val record = DownloadCenter.Record(
+        current.value = DownloadCenter.Record(
             id = song.uid, name = song.name, song = song, status = status, percent = 0,
             detail = detail, fileName = fileName, updatedAt = 0,
         )
@@ -54,7 +55,7 @@ class DownloadRecordSheetTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 MeloraTheme {
                     DownloadRecordSheet(
-                        record, onDismiss = { actions += "dismiss" }, onPlay = { actions += "play" },
+                        checkNotNull(current.value), onDismiss = { actions += "dismiss" }, onPlay = { actions += "play" },
                         onPause = { actions += "pause" }, onResume = { actions += "resume" },
                         onRetry = { actions += "retry" }, onDelete = { actions += "delete" },
                         onRemoveRecord = { actions += "remove" }, onAddToPlaylist = { actions += "add" },
@@ -63,6 +64,48 @@ class DownloadRecordSheetTest {
             }
         }
         compose.awaitStable(compose.onNodeWithText("示例"))
+    }
+
+    private fun requestFileDeletion() {
+        compose.onNodeWithText(context.getString(R.string.audio_delete_action)).performScrollTo().performClick()
+        compose.awaitStable(compose.onNodeWithText(context.getString(R.string.audio_delete_title)))
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+    }
+
+    @Test fun completedFileRequiresExplicitConfirmationAndCanBeCancelled() {
+        show(DownloadCenter.Status.Done, "audio.flac")
+        requestFileDeletion()
+        acrossThemes {
+            compose.onNodeWithText(context.getString(R.string.audio_delete_download, "audio.flac")).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.audio_delete_confirm)).assertHasClickAction()
+        }
+        compose.onNodeWithText(context.getString(R.string.audio_delete_cancel)).performClick()
+        compose.runOnIdle { assertEquals(listOf("dismiss"), actions) }
+    }
+
+    @Test fun failedTaskWithAFileRequiresConfirmationInShortWindow() {
+        show(DownloadCenter.Status.Failed, "old.flac", fontScale = 1.8f)
+        requestFileDeletion()
+        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+            compose.onNodeWithText(context.getString(R.string.audio_delete_cancel)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.audio_delete_confirm))
+                .performScrollTo().assertIsDisplayed().performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf("delete"), actions) }
+    }
+
+    @Test fun replacingTheSavedFileInvalidatesAnOpenConfirmation() {
+        show(DownloadCenter.Status.Done, "old.flac")
+        requestFileDeletion()
+        compose.runOnIdle { current.value = checkNotNull(current.value).copy(fileName = "new.flac") }
+        compose.onNodeWithText(context.getString(R.string.audio_delete_confirm)).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf("dismiss"), actions) }
+    }
+
+    @Test fun cancellingATransferDoesNotRequestDeletionOfItsPreviousFile() {
+        show(DownloadCenter.Status.Paused, "old.flac")
+        compose.onNodeWithText("删除下载任务").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("delete"), actions) }
     }
 
     @Test fun removingACompletedRecordKeepsItsFile() {
@@ -142,18 +185,24 @@ class DownloadRecordSheetTest {
     }
 
     @Test fun diagnosticStaysExpandedWhenSwitchingThemeAndInkMode() {
+        show(DownloadCenter.Status.Failed, detail = dnsFailure)
+        compose.onNodeWithText(context.getString(R.string.download_show_failure_details)).performScrollTo().performClick()
+        acrossThemes {
+            compose.onNodeWithText("audio.example.invalid", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("重试下载").performScrollTo().assertHasClickAction()
+        }
+    }
+
+    private fun acrossThemes(check: () -> Unit) {
         val previous = MeloraSettings.themeMode.value
         val ink = MeloraSettings.eInkMode.value
         try {
-            show(DownloadCenter.Status.Failed, detail = dnsFailure)
-            compose.onNodeWithText(context.getString(R.string.download_show_failure_details)).performScrollTo().performClick()
             for ((mode, eInk) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
                 compose.runOnIdle {
                     MeloraSettings.themeMode.value = mode
                     MeloraSettings.eInkMode.value = eInk
                 }
-                compose.onNodeWithText("audio.example.invalid", substring = true).performScrollTo().assertIsDisplayed()
-                compose.onNodeWithText("重试下载").performScrollTo().assertHasClickAction()
+                check()
             }
         } finally {
             compose.runOnIdle {

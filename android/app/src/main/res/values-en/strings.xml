@@ -32,6 +32,13 @@
     <string name="download_error_space">Free up storage and try again.</string>
     <string name="download_error_permission">Allow access to the download folder.</string>
     <string name="download_error_generic">Download failed. Try again later.</string>
+    <string name="audio_delete_action">Delete local file</string>
+    <string name="audio_delete_title">Delete local audio?</string>
+    <string name="audio_delete_song">The audio file for “%1$s” will be permanently deleted from this device. This cannot be undone.</string>
+    <string name="audio_delete_batch">%1$d audio files will be permanently deleted from this device. This cannot be undone.</string>
+    <string name="audio_delete_download">“%1$s” will be permanently deleted from this device and its download record removed. This cannot be undone.</string>
+    <string name="audio_delete_confirm">Delete</string>
+    <string name="audio_delete_cancel">Cancel</string>
     <string name="playlist_empty_label">Empty playlist</string>
     <plurals name="playlist_song_count">
         <item quantity="one">%1$d song</item>

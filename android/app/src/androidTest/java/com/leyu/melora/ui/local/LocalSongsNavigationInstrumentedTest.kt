@@ -39,7 +39,10 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -386,9 +389,7 @@ class LocalSongsNavigationInstrumentedTest {
         compose.onNodeWithContentDescription("在 ${ready.songs.size} 首歌曲中搜索").assertIsDisplayed()
     }
 
-    @Test
-    fun tabletDeleteMenuStillRequiresConfirmationAndCanBeCancelled() {
-        val target = songs.value.first()
+    private fun showDeletionPage(targets: List<LocalSong>) {
         compose.setContent {
             val window = object : WindowInfo by LocalWindowInfo.current { override val containerSize = IntSize(800, 620) }
             MaterialTheme {
@@ -396,21 +397,44 @@ class LocalSongsNavigationInstrumentedTest {
                     LocalSongListState provides shared, LocalWindowInfo provides window, LocalDensity provides Density(1f),
                 ) {
                     Box(Modifier.widthIn(max = 800.dp).heightIn(max = 620.dp)) {
-                        val content = rememberLocalSongsContent(listOf(target), field.value, ascending = true)
+                        val content = rememberLocalSongsContent(targets, field.value, ascending = true)
                         LocalSongsPage(content = content, deletion = rememberLocalSongDeletion(), onOpenDrawer = {})
                     }
                 }
             }
         }
+    }
+
+    @Test fun batchDeleteCountsDistinctFilesAndKeepsSelectionOnCancel() {
+        showDeletionPage(songs.value.take(2))
+        val batch = compose.onNodeWithContentDescription("批量管理")
+        compose.awaitStable(batch)
+        batch.performClick()
+        compose.awaitStable(compose.onNodeWithText("全选"))
+        compose.onNodeWithText("全选").performClick()
+        compose.onNodeWithText("永久删除").performClick()
+        val warning = compose.onNodeWithText("将从设备中永久删除 2 个音频文件，此操作无法撤销。")
+        compose.awaitStable(warning)
+        compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
+        compose.awaitStable(compose.onNodeWithText("永久删除"))
+        warning.assertDoesNotExist()
+        compose.onNodeWithText("已选中 2 项").assertIsDisplayed()
+        compose.onNodeWithText("永久删除").assertIsEnabled()
+    }
+
+    @Test
+    fun tabletDeleteMenuStillRequiresConfirmationAndCanBeCancelled() {
+        val target = songs.value.first()
+        showDeletionPage(listOf(target))
         val more = compose.onNodeWithContentDescription("更多")
         compose.awaitStable(more)
         more.performClick()
         val delete = compose.onNodeWithText("永久删除")
         compose.awaitStable(delete)
         delete.performClick()
-        val warning = compose.onNodeWithText("将从设备中删除 1 个音频文件，且无法恢复。")
+        val warning = compose.onNodeWithText("将从设备中永久删除《${target.title}》的音频文件，此操作无法撤销。")
         compose.awaitStable(warning)
-        compose.onNodeWithText("取消").performClick()
+        compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
         compose.awaitStable(more)
         warning.assertDoesNotExist()
         compose.onNodeWithText(target.title).assertIsDisplayed()
