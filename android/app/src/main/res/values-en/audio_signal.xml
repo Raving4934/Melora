@@ -22,7 +22,6 @@
     <string name="audio_pcm_other">System audio</string>
     <string name="audio_pcm_waiting">Waiting for the output route</string>
     <string name="audio_pcm_bt_conversion">Bluetooth may encode or resample the stream. Lossless delivery is unconfirmed.</string>
-    <string name="audio_pcm_eq">Equalizer</string>
     <string name="audio_pcm_eq_preset">Equalizer · %1$s</string>
     <string name="audio_pcm_effects_pending">Checking effects</string>
     <string name="audio_pcm_bt_output">Bluetooth output</string>

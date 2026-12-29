@@ -302,7 +302,7 @@ class PcmOutputInstrumentedTest {
                         val state = signal.get()
                         main { player.playerError?.let { throw it } }
                         if (state?.key?.slot?.uid == "dac-$rate-$bytes" && state.device.startsWith("USB") &&
-                            (if (tuned) context.getString(R.string.audio_pcm_eq) in state.processing
+                            (if (tuned) context.getString(R.string.dsp_equalizer) in state.processing
                             else state.processing == context.getString(R.string.audio_pcm_bypass))) break
                         SystemClock.sleep(25)
                     }
@@ -381,7 +381,7 @@ class PcmOutputInstrumentedTest {
             assertEquals(Player.STATE_ENDED, main { player.playbackState })
             assertEquals(1, tracks.get())
             val applied = seen.filter { it.processing.contains("1.25×") &&
-                it.processing.contains(context.getString(R.string.audio_pcm_eq)) }
+                it.processing.contains(context.getString(R.string.dsp_equalizer)) }
             val output = applied.map { it.output }.distinct().single()
             if (rate == 44_100) {
                 assertTrue(output, output.startsWith("16 bit · 44.1 kHz"))
@@ -514,7 +514,7 @@ class PcmOutputInstrumentedTest {
             await(0) { main { player.currentPosition in 450L..1250L } }
             assertEquals("同曲快进和回拖不应重建音轨", opened, tracks.get())
             val hall = context.getString(R.string.dsp_hall)
-            val eq = context.getString(R.string.audio_pcm_eq)
+            val eq = context.getString(R.string.dsp_equalizer)
             val pending = context.getString(R.string.audio_pcm_effects_pending)
             val vocal = AudioEffects.preset("vocal")
             val manual = SoundTuning(SoundTuning.MANUAL, vocal.equalizer, concert = true)

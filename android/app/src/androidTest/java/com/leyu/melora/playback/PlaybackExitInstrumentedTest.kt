@@ -130,7 +130,7 @@ class PlaybackExitInstrumentedTest {
         val seconds = InstrumentationRegistry.getArguments().getString("hifiSeconds")?.toIntOrNull()?.coerceIn(1, 120) ?: 1
         val eq = GraphicEq(List(10) { if (it % 2 == 0) 2f else -2f })
         val silence = File.createTempFile("session-", ".wav", context.cacheDir)
-        val equalizer = context.getString(R.string.audio_pcm_eq)
+        val equalizer = context.getString(R.string.dsp_equalizer)
         val manual = context.getString(R.string.dsp_eq)
         val pending = context.getString(R.string.audio_pcm_effects_pending)
         fun measure(label: String, output: String) {

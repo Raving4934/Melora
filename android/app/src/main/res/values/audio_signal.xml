@@ -22,7 +22,6 @@
     <string name="audio_pcm_other">系统音频</string>
     <string name="audio_pcm_waiting">等待播放路由</string>
     <string name="audio_pcm_bt_conversion">蓝牙链路可能重新编码或重采样，无法据此确认无损。</string>
-    <string name="audio_pcm_eq">均衡器</string>
     <string name="audio_pcm_eq_preset">均衡器 · %1$s</string>
     <string name="audio_pcm_effects_pending">正在确认音效</string>
     <string name="audio_pcm_bt_output">蓝牙输出</string>
