@@ -1177,6 +1177,32 @@ class PlaybackQueueAppendInstrumentedTest {
         main { assertEquals(listOf("new"), uids(player)) }
     }
 
+    @Test fun guardedClearUsesQueueRevisionAndIgnoresPlaybackPosition() =
+        withPlayer(listen = true) { player, controller ->
+            val previousRevision = main {
+                field("currentQueueId").set(PlaybackController, "user_playlist.A")
+                PlaybackController.publish()
+                PlaybackController.state.value.queueRevision
+            }
+            main {
+                // 模拟同一歌单在确认抽屉退场期间重新装入。
+                val currentQueue = (0 until controller.mediaItemCount).map(controller::getMediaItemAt)
+                controller.setMediaItems(currentQueue, 1, 3000L)
+            }
+            await { player.currentMediaItemIndex == 1 && PlaybackController.state.value.queueRevision != previousRevision }
+            main {
+                PlaybackController.clearQueueIfCurrent("user_playlist.A", previousRevision)
+                assertEquals(listOf("a", "b"), uids(player))
+                val activeRevision = PlaybackController.state.value.queueRevision
+                controller.seekTo(4100L)
+                PlaybackController.publish()
+                assertEquals(activeRevision, PlaybackController.state.value.queueRevision)
+                PlaybackController.clearQueueIfCurrent("user_playlist.A", activeRevision)
+                assertTrue(PlaybackController.state.value.queue.isEmpty())
+            }
+            await { player.mediaItemCount == 0 }
+        }
+
     @Test fun removingEveryPlaylistItemThenAppendingDoesNotReusePlaylistIdentity() =
         withPlayer(listen = true) { player, controller ->
             main {

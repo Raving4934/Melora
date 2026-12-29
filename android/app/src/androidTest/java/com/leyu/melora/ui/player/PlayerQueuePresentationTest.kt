@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.PlayMode
+import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.awaitStable
@@ -24,6 +25,7 @@ import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.theme.MeloraTheme
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -93,6 +95,56 @@ class PlayerQueuePresentationTest {
             up()
         }
         compose.waitForIdle()
+    }
+
+    @Test fun clearConfirmationCannotDeleteAnotherPlaylist() = assertClearProtectsReplacement("playlist.B", 1)
+
+    @Test fun clearConfirmationCannotDeleteAReplacementWithTheSamePlaylistId() = assertClearProtectsReplacement("playlist.A", 2)
+
+    private fun assertClearProtectsReplacement(replacementId: String, replacementRevision: Long) {
+        val owner = PlaybackController
+        val stateField = owner.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+        val revisionField = owner.javaClass.getDeclaredField("queueRevision").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val playback = stateField.get(owner) as MutableStateFlow<PlayerUiState>
+        val previous = playback.value
+        val previousRevision = revisionField.getLong(owner)
+        val clear = compose.onNodeWithText("清除")
+        val confirm = compose.onNodeWithText("清空")
+        val title = compose.onNodeWithText("清空播放队列")
+        try {
+            show(index = 0, queue = tracks.take(1))
+            compose.runOnIdle {
+                state.value = state.value.copy(queueId = "playlist.A", pendingQueueId = replacementId, queueRevision = 1)
+                revisionField.setLong(owner, 1)
+                playback.value = state.value
+            }
+            clear.performClick()
+            compose.awaitStable(confirm)
+            compose.mainClock.autoAdvance = false
+            confirm.performClick()
+            compose.runOnUiThread {
+                assertEquals(1L, playback.value.queueRevision)
+                state.value = state.value.copy(
+                    queue = tracks.takeLast(1), current = tracks.last(), pendingQueueId = null,
+                    queueId = replacementId, queueRevision = replacementRevision,
+                )
+                revisionField.setLong(owner, replacementRevision)
+                playback.value = state.value
+            }
+            compose.mainClock.advanceTimeBy(1000)
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            title.assertDoesNotExist()
+            assertEquals(replacementId, playback.value.queueId)
+            assertEquals(tracks.takeLast(1), playback.value.queue)
+        } finally {
+            compose.mainClock.autoAdvance = true
+            compose.runOnIdle {
+                revisionField.setLong(owner, previousRevision)
+                playback.value = previous
+            }
+        }
     }
 
     @Test fun firstOpenLargeQueueShowsCurrentInsteadOfQueueBeginning() {

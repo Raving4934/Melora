@@ -177,7 +177,7 @@ fun QueuePageContent(
     dockActions: Boolean = false,
 ) {
     val current = state.current
-    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+    var queueToClear by rememberSaveable { mutableStateOf<Pair<String?, Long>?>(null) }
     val order = state.queueOrder
     val currentRow = remember(order, state.currentIndex) { order.indexOf(state.currentIndex) }
     // 身份来自原队列中的歌曲及重复次数，不随随机显示顺序/前面其他歌曲的删除改变。
@@ -220,7 +220,7 @@ fun QueuePageContent(
     @Composable
     fun ClearQueue() {
         TextButton(
-            onClick = { showClearConfirm = true },
+            onClick = { queueToClear = state.queueId to state.queueRevision },
             enabled = state.queue.isNotEmpty(),
             modifier = Modifier.size(QueueActionSize),
             contentPadding = PaddingValues(0.dp),
@@ -521,16 +521,16 @@ fun QueuePageContent(
     }
 
     // 清空播放队列二次确认抽屉
-    if (showClearConfirm) {
+    queueToClear?.let { (queueId, revision) ->
         WithMeloraSheetTheme(darkTheme = LocalPlayerColors.current.isDark) {
             MeloraConfirmSheet(
                 title = "清空播放队列",
                 message = "清空后将移除队列中的全部歌曲并停止当前播放。",
                 confirmText = "清空",
-                onDismiss = { showClearConfirm = false },
+                onDismiss = { queueToClear = null },
                 onConfirm = {
-                    showClearConfirm = false
-                    PlaybackController.clearQueue()
+                    queueToClear = null
+                    PlaybackController.clearQueueIfCurrent(queueId, revision)
                 },
             )
         }

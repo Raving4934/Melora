@@ -165,6 +165,8 @@ data class PlayerUiState(
     val lyricPositionFloorMs: Long = 0,
     val localPlaybackFile: LocalPlaybackFile? = null,
     internal val signalKey: PlaybackSignalKey? = null,
+    /** 队列确认操作只作用于打开时的内容版本，同一来源也可能重新生成队列。 */
+    internal val queueRevision: Long = 0,
 ) {
     val message: String? get() = notice?.visibleText
 }

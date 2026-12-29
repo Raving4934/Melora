@@ -232,10 +232,13 @@ object PlaybackController {
     private var pendingRoamingAppend: RoamingAppend? = null
     internal val sleepTimer = PlaybackSleepTimer(scope, onStopRequested = ::cancelPendingPlayback)
     private var collectionSource: CollectionQueueSource? = null
+    // 确认抽屉可随 Activity 恢复，进程重建后的队列不能从相同的初始版本开始。
+    private var queueRevision = System.nanoTime()
     // 当前队列来源标识（卡片播放按钮据此显示播放/暂停）
     private var currentQueueId: String? = null
         set(value) {
             field = value
+            invalidateQueueConfirmation()
             musicRoaming?.reset()
             pendingRoamingAppend = null
             collectionSource = null
@@ -343,6 +346,7 @@ object PlaybackController {
     }
 
     private fun attach(player: MediaController) {
+        invalidateQueueConfirmation()
         val roaming = MusicRoaming(
             player, scope,
             knownUids = { collectionSource?.knownUids.orEmpty() },
@@ -376,7 +380,10 @@ object PlaybackController {
                         written = null
                         queueIdentity.takeIf { change?.matches(timeline, verifyWindows = false) == true }
                     }
-                    if (presentationQueue == null) projectedQueue = null
+                    if (presentationQueue == null) {
+                        projectedQueue = null
+                        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) invalidateQueueConfirmation()
+                    }
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -683,6 +690,7 @@ object PlaybackController {
             audioSpec = audioSpec,
             signalKey = currentItem?.signalKey(resolution),
             queueId = currentQueueId.takeIf { hasItems },
+            queueRevision = queueRevision,
             localPlaybackFile = localPlaybackFile,
         )
         if (currentTrack == null) {
@@ -1302,7 +1310,7 @@ object PlaybackController {
         }
         if (_state.value.pendingQueueId == queueId) return
         // 目录未返回前只登记意图，不启动服务或恢复旧队列自动播放。
-        cancelPendingPlayback()
+        beginQueueSelection()
         _state.value = _state.value.copy(pendingQueueId = queueId, notice = null)
         // 先登记任务身份，再启动，避免同步缓存完成或旧请求取消回调抢占新请求。
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
@@ -1433,7 +1441,7 @@ object PlaybackController {
     private fun requestBookResume(context: Context, book: BookAlbumRef, song: OnlineSong, ended: Boolean) {
         // 断点和后续目录都可取消，恢复期间保留当前音频。
         appContext = context.applicationContext
-        cancelPendingPlayback()
+        beginQueueSelection()
         _state.value = _state.value.copy(pendingQueueId = book.queueId, notice = null)
         queueLoadJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -1498,7 +1506,7 @@ object PlaybackController {
     /** 整理大歌单与本地文件检查共用点播任务，后一次点歌或清空队列会撤销前一次。 */
     internal fun playLibrarySong(context: Context, source: LibraryPlaybackSource, startIndex: Int, queueId: String) {
         val song = source.songs.getOrNull(startIndex) ?: return
-        cancelPendingPlayback()
+        beginQueueSelection()
         playbackPreflight = scope.launch(start = CoroutineStart.LAZY) {
             val uids = source.orderedUids()
             playbackPreflight = null
@@ -1602,7 +1610,7 @@ object PlaybackController {
         download: DownloadCenter.Record? = null, play: (UiTrack) -> Unit,
     ) {
         // 新点歌立即撤销旧目录请求；不能等离线缓存检查结束后才取消，导致旧结果抢播。
-        cancelPendingPlayback()
+        beginQueueSelection()
         fun select(available: UiTrack) {
             appContext = context.applicationContext
             consumeMessage()
@@ -2071,6 +2079,15 @@ object PlaybackController {
         publish()
     }
 
+    private fun invalidateQueueConfirmation() {
+        queueRevision++
+    }
+
+    private fun beginQueueSelection() {
+        invalidateQueueConfirmation()
+        cancelPendingPlayback()
+    }
+
     /** 撤销尚未接管播放的请求，暂停和队列内切歌保留已接管的播放来源。 */
     internal fun cancelPendingPlayback() {
         startupPlayback.cancelAutoPlay()
@@ -2078,7 +2095,7 @@ object PlaybackController {
         playbackPreflight?.cancel()
         playbackPreflight = null
         // 撤销播放意图必须独立于MediaController是否已经连接。
-        _state.value = _state.value.copy(pendingQueueId = null)
+        _state.value = _state.value.copy(pendingQueueId = null, queueRevision = queueRevision)
         queueLoadJob?.cancel()
         queueLoadJob = null
         pendingPlayback = null
@@ -2089,6 +2106,13 @@ object PlaybackController {
         cancelPendingPlayback()
         // STOP 保留 Media3 的 playWhenReady。清除它，避免输出接管完成后再次起播。
         player.pause()
+    }
+
+    internal fun clearQueueIfCurrent(expectedId: String?, expectedRevision: Long) {
+        val current = _state.value
+        if (expectedRevision == queueRevision && expectedRevision == current.queueRevision && expectedId == current.queueId) {
+            clearQueue()
+        }
     }
 
     /** 主动清空才删除持久化队列；不能与通知退出共用删除路径。 */
@@ -2120,7 +2144,7 @@ object PlaybackController {
         artworkJob?.cancel()
         val previous = _state.value
         _state.value = PlayerUiState(
-            ready = controller?.isConnected == true, mode = previous.mode, speed = previous.speed,
+            ready = controller?.isConnected == true, mode = previous.mode, speed = previous.speed, queueRevision = queueRevision,
         )
         appContext?.let { LocalTagFiller.consider(it, null) }
     }
@@ -2141,6 +2165,7 @@ object PlaybackController {
     }
 
     private fun releaseController() {
+        invalidateQueueConfirmation()
         pendingNextTracks.clear()
         pendingRoamingAppend = null
         cancelSleepTimer()
@@ -2168,7 +2193,7 @@ object PlaybackController {
         clearCurrentTrackLyrics()
         artworkJob?.cancel()
         val previous = _state.value
-        _state.value = PlayerUiState(mode = previous.mode, speed = previous.speed)
+        _state.value = PlayerUiState(mode = previous.mode, speed = previous.speed, queueRevision = queueRevision)
         if (previousFuture != null) MediaController.releaseFuture(previousFuture)
         else previousController?.release()
     }
