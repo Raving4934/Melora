@@ -464,11 +464,10 @@ internal fun CompactLandscapeControls(
         val cover = coverSlot.measure(Constraints.fixed(side, side))
 
         val groupHeight = if (inline) maxOf(title.height, side) else title.height + gap + side
-        val height = maxOf(viewport, groupHeight + gap + controls.height)
-        val controlsY = height - controls.height
-        // 封面与标题共享进度条上方的空间，接近方屏的窗口也均分上下留白。
-        val groupY = (controlsY - gap - groupHeight) / 2
-        layout(width, height) {
+        // 矮窗优先收紧标题和进度条之间的留白，两组控件本身放不下时才需要滚动。
+        val controlsY = maxOf(room, groupHeight)
+        val groupY = (controlsY - groupHeight - gap).coerceAtLeast(0) / 2
+        layout(width, controlsY + controls.height) {
             title.placeRelative(titleOffset, if (inline) groupY + (groupHeight - title.height) / 2 else groupY)
             if (inline) cover.placeRelative(0, groupY + (groupHeight - side) / 2)
             else cover.placeRelative((width - side) / 2, groupY + title.height + gap)
