@@ -88,7 +88,7 @@ internal class ApkUpdater(
 
     fun checkForUpdates() = synchronized(lock) {
         if (state.value.release?.hasUpdate == true) return@synchronized
-        start(ApkUpdateState(ApkUpdatePhase.Checking)) { token ->
+        start(ApkUpdateState(ApkUpdatePhase.Checking, release = state.value.release)) { token ->
             withContext(Dispatchers.IO) {
                 directory.listFiles()?.filter(::expired)?.forEach { it.delete() }
             }

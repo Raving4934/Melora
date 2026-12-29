@@ -7,6 +7,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 class UpdateCheckerTest {
     @Test
@@ -33,6 +35,45 @@ class UpdateCheckerTest {
             .put(release("android-v1.8.0", asset("Melora.fpk", "https://example.test/release.fpk")))
 
         assertNull(UpdateChecker.selectAndroidRelease(releases))
+    }
+
+    @Test
+    fun `retains the selected release notes and converts its published date to the device zone`() {
+        val releases = JSONArray()
+            .put(release("android-v1.4.0", asset("Melora.apk", "https://example.test/older.apk"))
+                .put("published_at", "2026-12-20T17:00:00Z"))
+            .put(release("android-v1.5.0", asset("Melora.apk", "https://example.test/latest.apk"))
+                .put("created_at", "2026-12-22T10:00:00Z")
+                .put("published_at", "2026-12-23T17:00:00Z")
+                .put("body", "## 更新说明\n\n- 播放优化"))
+
+        val selected = UpdateChecker.selectAndroidRelease(releases, ZoneOffset.ofHours(8))
+
+        assertEquals("android-v1.5.0", selected?.tagName)
+        assertEquals("## 更新说明\n\n- 播放优化", selected?.releaseNotes)
+        assertEquals(LocalDate.of(2026, 12, 24), selected?.publishedDate)
+        assertEquals(LocalDate.of(2026, 12, 23), UpdateChecker.selectAndroidRelease(releases, ZoneOffset.UTC)?.publishedDate)
+    }
+
+    @Test
+    fun `missing invalid and null metadata leave the release usable`() {
+        val item = release("android-v1.5.0", asset("Melora.apk", "https://example.test/latest.apk"))
+            .put("created_at", "2026-12-22T10:00:00Z")
+        item.remove("body")
+        val releases = JSONArray().put(item)
+
+        for ((publishedAt, body) in listOf(
+            null to null,
+            JSONObject.NULL to JSONObject.NULL,
+            "invalid" to "  \n ",
+        )) {
+            item.put("published_at", publishedAt)
+            item.put("body", body)
+            val selected = UpdateChecker.selectAndroidRelease(releases)
+            assertEquals("android-v1.5.0", selected?.tagName)
+            assertNull(selected?.publishedDate)
+            assertEquals("", selected?.releaseNotes)
+        }
     }
 
     @Test

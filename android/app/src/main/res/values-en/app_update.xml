@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_update_title">Check for updates</string>
+    <string name="app_update_close">Close</string>
+    <string name="app_update_checking">Checking for updates</string>
+    <string name="app_update_latest">Up to date</string>
+    <string name="app_update_none">No update needed</string>
+    <string name="app_update_available">Update available %1$s</string>
+    <string name="app_update_current">Installed v%1$s</string>
+    <string name="app_update_date">Released %1$s</string>
+    <string name="app_update_check_failed">Update check failed</string>
+    <string name="app_update_check">Check again</string>
+    <string name="app_update_retry">Try again</string>
+    <string name="app_update_notes">Release notes</string>
+    <string name="app_update_collapse">Hide notes</string>
+    <string name="app_update_releases">Version history</string>
+    <string name="app_update_no_notes">No release notes available</string>
+    <string name="app_update_download">Download update</string>
+    <string name="app_update_redownload">Retry download</string>
+    <string name="app_update_downloading">Downloading %1$s / %2$s</string>
+    <string name="app_update_downloaded">Downloaded %1$s</string>
+    <string name="app_update_verifying">Verifying package and signature…</string>
+    <string name="app_update_cancel">Cancel</string>
+    <string name="app_update_close_cancels">Closing this sheet cancels the transfer.</string>
+    <string name="app_update_ready">Verified. Closing before installation removes the package.</string>
+    <string name="app_update_install">Install update</string>
+    <string name="app_update_authorize">Allow installs from this app, then return to continue.</string>
+    <string name="app_update_wait_permission">Waiting for permission…</string>
+    <string name="app_update_installing">Opening installer…</string>
+</resources>

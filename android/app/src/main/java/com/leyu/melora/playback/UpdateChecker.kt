@@ -14,6 +14,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import java.net.URI
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
 data class UpdateResult(
@@ -25,6 +29,7 @@ data class UpdateResult(
     val pageUrl: String,
     val message: String? = null,
     val checkFailed: Boolean = false,
+    val publishedDate: LocalDate? = null,
 )
 
 internal data class AndroidRelease(
@@ -33,6 +38,7 @@ internal data class AndroidRelease(
     val releaseNotes: String,
     val downloadUrl: String,
     val pageUrl: String,
+    val publishedDate: LocalDate? = null,
 )
 
 object UpdateChecker {
@@ -142,6 +148,7 @@ object UpdateChecker {
                             releaseNotes = selected.releaseNotes,
                             downloadUrl = selected.downloadUrl,
                             pageUrl = selected.pageUrl,
+                            publishedDate = selected.publishedDate,
                             message = if (versionComparison < 0) {
                                 "当前安装版本高于 ${selected.tagName}，不会自动降级。"
                             } else {
@@ -202,7 +209,10 @@ object UpdateChecker {
      * 只选择稳定的 Android 发布：标签必须是 android-v<数字版本>，并且至少有一个 APK 资产。
      * FPK 或没有直接下载地址的资产不会被当作可更新版本。
      */
-    internal fun selectAndroidRelease(releases: JSONArray): AndroidRelease? {
+    internal fun selectAndroidRelease(
+        releases: JSONArray,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): AndroidRelease? {
         var selected: AndroidRelease? = null
         for (index in 0 until releases.length()) {
             val release = releases.optJSONObject(index) ?: continue
@@ -214,9 +224,16 @@ object UpdateChecker {
             val candidate = AndroidRelease(
                 tagName = tagName,
                 version = version,
-                releaseNotes = release.optString("body").trim().ifBlank { "暂无更新说明" },
+                releaseNotes = (release.opt("body") as? String).orEmpty().trim(),
                 downloadUrl = downloadUrl,
                 pageUrl = release.optString("html_url").trim().ifBlank { RELEASES_PAGE_URL },
+                publishedDate = (release.opt("published_at") as? String)?.takeIf(String::isNotBlank)?.let {
+                    try {
+                        Instant.parse(it).atZone(zoneId).toLocalDate()
+                    } catch (_: DateTimeException) {
+                        null
+                    }
+                },
             )
 
             if (selected == null || compareVersions(candidate.version, selected.version) > 0) {

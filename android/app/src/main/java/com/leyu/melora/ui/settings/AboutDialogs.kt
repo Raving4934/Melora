@@ -11,7 +11,6 @@ import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.runCatchingCancellable
 import android.content.Context
 import android.content.Intent
-import com.leyu.melora.playback.UpdateChecker
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -61,23 +60,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import com.leyu.melora.BuildConfig
 import com.leyu.melora.playback.CrashLogger
 import com.leyu.melora.playback.PlaybackController
-import com.leyu.melora.playback.ApkUpdater
-import com.leyu.melora.playback.ApkUpdatePhase
-import com.leyu.melora.playback.ApkUpdateState
-import com.leyu.melora.playback.formatCacheBytes
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.text.style.TextOverflow
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal enum class AboutModal(val title: String) {
-    Update("检测更新"),
     Privacy("用户隐私协议"),
     Licenses("开源许可"),
     Disclaimer("免责声明"),
@@ -141,7 +130,6 @@ internal fun AboutModalSheet(
 
             // 内容区
             when (modal) {
-                AboutModal.Update -> UpdateContent()
                 AboutModal.Privacy -> PrivacyPolicyContent()
                 AboutModal.Licenses -> OpenSourceLicensesContent()
                 AboutModal.Disclaimer -> DisclaimerContent()
@@ -159,142 +147,7 @@ internal fun Context.openProjectLink(url: String) {
     }
 }
 
-// ---------------- 1. 检测更新 ----------------
-@Composable
-private fun UpdateContent() {
-    val context = LocalContext.current
-    val updater: ApkUpdater = viewModel(factory = ApkUpdater.factory)
-    val state by updater.state.collectAsStateWithLifecycle()
-    ApkUpdatePanel(
-        state = state,
-        onDownload = updater::download,
-        onCancel = updater::cancel,
-        onInstall = updater::install,
-        onCheck = updater::checkForUpdates,
-        onReleases = {
-            context.openProjectLink(UpdateChecker.RELEASES_PAGE_URL)
-        },
-    )
-}
-
-@Composable
-internal fun ApkUpdatePanel(
-    state: ApkUpdateState,
-    onDownload: () -> Unit,
-    onCancel: () -> Unit,
-    onInstall: () -> Unit,
-    onCheck: () -> Unit,
-    onReleases: () -> Unit,
-) {
-    val phase = state.phase
-    val release = state.release
-    val hasUpdate = release?.hasUpdate == true
-    val transferring = phase == ApkUpdatePhase.Downloading || phase == ApkUpdatePhase.Verifying
-    val transferTotal = state.totalBytes?.takeIf { it > 0 }
-    val (actionLabel, action) = when (phase) {
-        ApkUpdatePhase.Idle, ApkUpdatePhase.Latest -> "重新检查" to onCheck
-        ApkUpdatePhase.Checking -> "正在检查…" to null
-        ApkUpdatePhase.Downloading -> "正在下载…" to null
-        ApkUpdatePhase.Verifying -> "正在校验…" to null
-        ApkUpdatePhase.Ready -> "安装更新" to onInstall
-        ApkUpdatePhase.PermissionRequired, ApkUpdatePhase.AwaitingPermission -> "等待安装授权…" to null
-        ApkUpdatePhase.InstallRequested -> "正在打开安装器…" to null
-        ApkUpdatePhase.Failed -> if (hasUpdate) "重新下载" to onDownload else "重试检查" to onCheck
-        ApkUpdatePhase.Available -> "下载 Android APK" to onDownload
-    }
-    val title = when {
-        hasUpdate -> "发现新版本 ${release.latestVersion.removePrefix("android-")}"
-        phase == ApkUpdatePhase.Checking -> "正在检查更新"
-        phase == ApkUpdatePhase.Failed -> "检查更新失败"
-        release?.message == "尚未找到Android发布版本" -> "尚未找到 Android 发布版本"
-        else -> "当前无需更新"
-    }
-    Column(
-        modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier.size(56.dp).clip(CircleShape).background(MeloraAppearance.softFill),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (phase == ApkUpdatePhase.Checking) {
-                MeloraWaitingIndicator(modifier = Modifier.size(32.dp), color = SettingsTextSub, strokeWidth = 3.dp)
-            } else {
-                Icon(
-                    when {
-                        phase == ApkUpdatePhase.Failed -> DuotoneIcons.Error
-                        hasUpdate -> SettingsIcons.Update
-                        else -> DuotoneIcons.Success
-                    },
-                    contentDescription = null, tint = SettingsTextMain, modifier = Modifier.size(32.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SettingsTextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("当前安装版本: v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = SettingsTextSub, modifier = Modifier.padding(top = 4.dp))
-        Spacer(Modifier.height(16.dp))
-        // 检查、下载、授权往返共享固定内容区，进度和按钮切换不会推挤弹层。
-        Surface(shape = RoundedCornerShape(14.dp), color = MeloraAppearance.softFill, modifier = Modifier.fillMaxWidth().height(144.dp)) {
-            Column(modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                Text(if (hasUpdate) "更新日志" else "Android 更新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SettingsTextMain)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (hasUpdate) release.releaseNotes.ifBlank { "暂无更新说明" }
-                    else when (phase) {
-                        ApkUpdatePhase.Checking -> "正在连接 GitHub 检查最新 Android 发布…"
-                        ApkUpdatePhase.Failed -> "未能完成版本检查，请重试。"
-                        else -> release?.message ?: "当前版本已是最新稳定版，暂无更新发布。"
-                    },
-                    fontSize = 12.sp, color = SettingsTextSub, lineHeight = 18.sp,
-                )
-            }
-        }
-        Column(modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp), verticalArrangement = Arrangement.Center) {
-            val status = state.message ?: when (phase) {
-                ApkUpdatePhase.Downloading -> (transferTotal?.let {
-                    "${formatCacheBytes(state.bytes)} / ${formatCacheBytes(it)}"
-                } ?: "已下载 ${formatCacheBytes(state.bytes)}（总大小未知）") + "\n关闭弹层即取消，不在后台下载。"
-                ApkUpdatePhase.Verifying -> "正在校验完整安装包、版本码与签名…"
-                ApkUpdatePhase.Ready -> "安装包校验通过，安装需由系统确认。"
-                ApkUpdatePhase.PermissionRequired, ApkUpdatePhase.AwaitingPermission -> "请允许本应用安装未知应用，返回后继续安装。"
-                ApkUpdatePhase.InstallRequested -> "正在打开系统安装器…"
-                else -> ""
-            }
-            Text(status, fontSize = 12.sp, lineHeight = 18.sp, color = SettingsTextSub, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(8.dp))
-            if (phase == ApkUpdatePhase.Downloading) {
-                if (transferTotal == null) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp), color = SettingsBrandBlue)
-                } else {
-                    LinearProgressIndicator(progress = { (state.bytes.toFloat() / transferTotal).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp), color = SettingsBrandBlue)
-                }
-            } else Spacer(Modifier.height(4.dp))
-        }
-        Button(
-            onClick = action ?: {},
-            enabled = action != null,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = SettingsBrandBlue),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-        ) {
-            Text(actionLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-            when {
-                transferring -> TextButton(onClick = onCancel) { Text("取消", color = SettingsTextSub) }
-                phase == ApkUpdatePhase.Latest -> TextButton(onClick = onReleases) { Text("查看 GitHub Releases 仓库页面", color = SettingsTextSub, fontSize = 12.sp) }
-                hasUpdate -> Text(
-                    if (state.apk == null) "关闭弹层会取消未完成的下载。" else "安装器接管前，关闭将清理安装包。",
-                    color = SettingsTextSub, fontSize = 12.sp,
-                )
-            }
-        }
-    }
-}
-
-// ---------------- 2. 用户隐私协议 ----------------
+// ---------------- 用户隐私协议 ----------------
 @Composable
 private fun PrivacyPolicyContent() {
     Column(
@@ -328,7 +181,7 @@ private fun PrivacyPolicyContent() {
     }
 }
 
-// ---------------- 3. 开源许可 ----------------
+// ---------------- 开源许可 ----------------
 @Composable
 private fun OpenSourceLicensesContent() {
     val context = LocalContext.current
@@ -475,7 +328,7 @@ private fun LicenseEntryCard(
     }
 }
 
-// ---------------- 4. 免责声明 ----------------
+// ---------------- 免责声明 ----------------
 @Composable
 private fun DisclaimerContent() {
     Column(
@@ -513,7 +366,7 @@ private fun DisclaimerContent() {
     }
 }
 
-// ---------------- 5. 崩溃日志 ----------------
+// ---------------- 崩溃日志 ----------------
 @Composable
 private fun CrashLogContent() {
     val context = LocalContext.current

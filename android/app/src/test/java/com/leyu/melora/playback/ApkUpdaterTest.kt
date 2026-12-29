@@ -313,6 +313,25 @@ class ApkUpdaterTest {
         } finally { updater.close() }
     }
 
+    @Test fun recheckRetainsCurrentNotesUntilTheNextVersionIsKnown() = runBlocking {
+        val latest = release.copy(hasUpdate = false, latestVersion = "android-v0.1.6")
+        val next = CompletableDeferred<UpdateResult>()
+        var first = true
+        val updater = updater(temporary.newFolder(), checkRelease = {
+            if (first) latest.also { first = false } else next.await()
+        })
+        try {
+            updater.checkForUpdates()
+            updater.await(ApkUpdatePhase.Latest)
+            updater.checkForUpdates()
+            assertEquals(latest, updater.await(ApkUpdatePhase.Checking).release)
+            updater.download()
+            assertEquals(ApkUpdatePhase.Checking, updater.state.value.phase)
+            next.complete(release)
+            assertEquals(release, updater.await(ApkUpdatePhase.Available).release)
+        } finally { updater.close() }
+    }
+
     @Test fun discoveredReleaseCanDownloadImmediately() = runBlocking {
         val updater = updater(
             temporary.newFolder(),

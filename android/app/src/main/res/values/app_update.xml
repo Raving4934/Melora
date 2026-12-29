@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_update_title">检测更新</string>
+    <string name="app_update_close">关闭</string>
+    <string name="app_update_checking">正在检查更新</string>
+    <string name="app_update_latest">已是最新版本</string>
+    <string name="app_update_none">当前无需更新</string>
+    <string name="app_update_available">发现新版本 %1$s</string>
+    <string name="app_update_current">当前 v%1$s</string>
+    <string name="app_update_date">%1$s发布</string>
+    <string name="app_update_check_failed">检查更新失败</string>
+    <string name="app_update_check">重新检查</string>
+    <string name="app_update_retry">重试检查</string>
+    <string name="app_update_notes">查看更新日志</string>
+    <string name="app_update_collapse">收起日志</string>
+    <string name="app_update_releases">版本记录</string>
+    <string name="app_update_no_notes">暂无更新说明</string>
+    <string name="app_update_download">下载更新</string>
+    <string name="app_update_redownload">重新下载</string>
+    <string name="app_update_downloading">正在下载 %1$s / %2$s</string>
+    <string name="app_update_downloaded">已下载 %1$s</string>
+    <string name="app_update_verifying">正在校验安装包与签名…</string>
+    <string name="app_update_cancel">取消</string>
+    <string name="app_update_close_cancels">关闭弹层即取消，不在后台下载。</string>
+    <string name="app_update_ready">校验通过，安装前关闭将清理安装包</string>
+    <string name="app_update_install">安装更新</string>
+    <string name="app_update_authorize">请允许安装未知应用，返回后继续安装。</string>
+    <string name="app_update_wait_permission">等待安装授权…</string>
+    <string name="app_update_installing">正在打开安装器…</string>
+</resources>

@@ -70,8 +70,7 @@ import com.leyu.melora.ui.common.RootBackCallback
 import com.leyu.melora.ui.common.runCatchingCancellable
 import com.leyu.melora.ui.common.shouldResetRootBackOnKeyEvent
 import com.leyu.melora.ui.player.UsbDirectOutputSheet
-import com.leyu.melora.ui.settings.AboutModal
-import com.leyu.melora.ui.settings.AboutModalSheet
+import com.leyu.melora.ui.settings.ApkUpdateSheet
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.theme.AdaptiveDisplay
@@ -249,7 +248,14 @@ class MainActivity : ComponentActivity() {
                                 UsbDirectOutputSheet()
                                 val update by appUpdater.state.collectAsStateWithLifecycle()
                                 if (update.phase != ApkUpdatePhase.Idle) {
-                                    AboutModalSheet(AboutModal.Update) { appUpdater.dismiss() }
+                                    ApkUpdateSheet(
+                                        state = update,
+                                        onCheck = appUpdater::checkForUpdates,
+                                        onDownload = appUpdater::download,
+                                        onCancel = appUpdater::cancel,
+                                        onInstall = appUpdater::install,
+                                        onDismiss = { appUpdater.dismiss() },
+                                    )
                                 }
                             }
                         }
