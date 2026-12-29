@@ -631,7 +631,7 @@ class LibraryPresentationTest {
         }
     }
 
-    @Test fun downloadSwipeRevealsOnlyItsOwnDeleteActionWithoutMovingTheList() {
+    @Test fun downloadSwipeKeepsRowsStillAndExposesNoDeleteAction() {
         val records = DownloadCenter.records as MutableStateFlow<List<DownloadCenter.Record>>
         val previous = records.value
         val visible = androidx.compose.runtime.mutableStateOf(true)
@@ -654,10 +654,12 @@ class LibraryPresentationTest {
                 swipe(androidx.compose.ui.geometry.Offset(width * .8f, y), androidx.compose.ui.geometry.Offset(width * .3f, y), 300)
             }
             val after = compose.boundsInSameFrame(first, second)
-            assertTrue(after.first().left < before.first().left)
-            assertEquals(before.first().top, after.first().top, 1f)
-            assertEquals(before.last(), after.last())
-            compose.onAllNodesWithContentDescription("删除本地文件或下载任务").onFirst().assertIsDisplayed()
+            assertEquals(before, after)
+            compose.onAllNodesWithContentDescription("删除本地文件或下载任务").assertCountEquals(0)
+            compose.onNodeWithText("删除").assertDoesNotExist()
+            compose.onAllNodesWithContentDescription("更多操作").onFirst().performClick()
+            compose.awaitStable(compose.onNodeWithText("仅移除下载记录"))
+            compose.onNodeWithText("仅移除下载记录").assertHasClickAction()
         } finally {
             compose.runOnIdle {
                 visible.value = false

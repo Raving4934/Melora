@@ -51,30 +51,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
-import kotlin.math.roundToInt
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.findPlaylistDetail
@@ -127,26 +114,22 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -264,7 +247,6 @@ import com.leyu.melora.ui.theme.DarkGlass
 import com.leyu.melora.ui.theme.LightSheetFrost
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.currentMeloraSheetPalette
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -2257,17 +2239,15 @@ internal fun DownloadsPage(onBack: () -> Unit) {
     }
 
     val recordRow: @Composable (DownloadCenter.Record, Boolean, Boolean) -> Unit = { record, first, last ->
-        SwipeToRevealDeleteCard(onDelete = { delete(record) }) {
-            DownloadRecordRow(
-                record = record,
-                indexedFile = indexedDownloads[record.id],
-                onPause = { pause(record.id) },
-                onResume = { retry(record) },
-                onRetry = { retry(record) },
-                onMore = { actionRecordId = record.id },
-                modifier = Modifier.libraryGroupItem(first, last),
-            )
-        }
+        DownloadRecordRow(
+            record = record,
+            indexedFile = indexedDownloads[record.id],
+            onPause = { pause(record.id) },
+            onResume = { retry(record) },
+            onRetry = { retry(record) },
+            onMore = { actionRecordId = record.id },
+            modifier = Modifier.libraryGroupItem(first, last),
+        )
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2517,155 +2497,6 @@ private fun DownloadRecordList(
             }
             itemsIndexed(group.records, key = { _, record -> downloadRecordKey(record.id) }, contentType = { _, _ -> "download" }) { row, record ->
                 recordRow(record, row == 0, row == group.records.lastIndex)
-            }
-        }
-    }
-}
-
-/** 微信/iOS 风格联动推入滑动容器：卡片与删除按钮整行联动，手势跟手，弹性阻尼 */
-@Composable
-private fun SwipeToRevealDeleteCard(
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val density = LocalDensity.current
-    val colors = MaterialTheme.colorScheme
-    val deleteButtonWidth = 72.dp
-    val spacing = 8.dp
-    val totalRevealWidth = deleteButtonWidth + spacing
-    val totalRevealPx = with(density) { totalRevealWidth.toPx() }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    val revealed by remember { derivedStateOf { offsetX < -1f } }
-    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-    val scope = rememberCoroutineScope()
-    val shape = RoundedCornerShape(16.dp)
-
-    val eInk by rememberUpdatedState(MeloraAppearance.isEInk)
-    fun settle(target: Float) {
-        settleJob?.cancel()
-        if (eInk) {
-            offsetX = target
-            return
-        }
-        settleJob = scope.launch {
-            animate(
-                initialValue = offsetX,
-                targetValue = target,
-                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-            ) { value, _ -> offsetX = value }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clipToBounds(),
-    ) {
-        Layout(
-            content = {
-                // Child 0: 歌曲卡片（占满整个视口宽度）
-                Box(
-                    modifier = Modifier.clickable(
-                        enabled = revealed,
-                        onClick = { settle(0f) },
-                    ),
-                ) {
-                    content()
-                }
-
-                // Child 1: 红色删除按钮（整行跟随推入）
-                Box(
-                    modifier = Modifier
-                        .width(deleteButtonWidth)
-                        .clip(shape)
-                        .background(colors.error)
-                        .clickable {
-                            settleJob?.cancel()
-                            offsetX = 0f
-                            onDelete()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            DuotoneIcons.Trash,
-                            contentDescription = "删除本地文件或下载任务",
-                            tint = colors.onError,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "删除",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.onError,
-                        )
-                    }
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(totalRevealPx, direction) {
-                    val tracker = VelocityTracker()
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                            val delta = overSlop * direction
-                            if (delta >= 0f && offsetX >= 0f) return@awaitHorizontalTouchSlopOrCancellation
-                            change.consume()
-                            settleJob?.cancel()
-                            tracker.resetTracking()
-                            tracker.addPosition(down.uptimeMillis, down.position)
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            offsetX = (offsetX + delta).coerceIn(-totalRevealPx, 0f)
-                        } ?: return@awaitEachGesture
-                        val ended = horizontalDrag(drag.id) { change ->
-                            val delta = change.positionChange().x * direction
-                            change.consume()
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            offsetX = (offsetX + delta).coerceIn(-totalRevealPx, 0f)
-                        }
-                        if (ended) {
-                            val velocity = tracker.calculateVelocity().x * direction
-                            val target = when {
-                                velocity < -400f -> -totalRevealPx
-                                velocity > 400f -> 0f
-                                offsetX < -totalRevealPx * 0.4f -> -totalRevealPx
-                                else -> 0f
-                            }
-                            if (kotlin.math.abs(target - offsetX) < 1f) offsetX = target else settle(target)
-                        } else {
-                            settle(0f)
-                        }
-                    }
-                },
-        ) { measurables, constraints ->
-            val cardWidth = constraints.maxWidth
-            val deleteWidth = with(density) { deleteButtonWidth.roundToPx() }
-            val gap = with(density) { spacing.roundToPx() }
-
-            val cardPlaceable = measurables[0].measure(
-                constraints.copy(minWidth = cardWidth, maxWidth = cardWidth),
-            )
-            val cardHeight = cardPlaceable.height
-            val deletePlaceable = measurables[1].measure(
-                constraints.copy(
-                    minWidth = deleteWidth,
-                    maxWidth = deleteWidth,
-                    minHeight = cardHeight,
-                    maxHeight = cardHeight,
-                ),
-            )
-
-            layout(cardWidth, cardHeight) {
-                val offset = offsetX.roundToInt()
-                cardPlaceable.placeRelative(offset, 0)
-                deletePlaceable.placeRelative(cardWidth + gap + offset, 0)
             }
         }
     }
