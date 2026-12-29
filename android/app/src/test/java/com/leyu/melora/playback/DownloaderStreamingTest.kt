@@ -203,7 +203,8 @@ class DownloaderStreamingTest {
         )
 
         assertEquals(256L * 1024L, copied)
-        assertEquals(100, progress.last())
+        assertEquals(99, progress.last())
+        assertTrue(progress.all { it in 1..99 })
         assertEquals(copied.toInt(), output.size())
     }
 

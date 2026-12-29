@@ -138,14 +138,27 @@ class DownloadRecordSheetTest {
         val previous = records.value
         val visible = mutableStateOf(true)
         try {
-            records.value = listOf(DownloadCenter.Record(
-                "failed-download", "示例", null, DownloadCenter.Status.Failed, 0, dnsFailure, null, 0,
-            ))
+            val task = DownloadCenter.Record(
+                "failed-download", "示例", null, DownloadCenter.Status.Downloading, 0,
+                context.getString(R.string.download_stage_switch), null, 0,
+            )
+            records.value = listOf(task)
             compose.setContent {
                 if (visible.value) MeloraTheme { SongListStateProvider { MyLibraryScreen() } }
             }
             compose.awaitStable("library-shortcuts")
             compose.onNodeWithText("下载").performClick()
+            val switching = compose.onNodeWithText(task.detail)
+            compose.awaitStable(switching)
+            acrossThemes {
+                switching.assertIsDisplayed()
+                compose.onNodeWithText("0%").assertDoesNotExist()
+            }
+            val saving = context.getString(R.string.download_stage_save)
+            compose.runOnIdle { DownloadCenter.progress(task.id, 99, saving) }
+            compose.onNodeWithText(saving).assertIsDisplayed()
+            compose.onNodeWithText("99%").assertIsDisplayed()
+            compose.runOnIdle { records.value = listOf(task.copy(status = DownloadCenter.Status.Failed, detail = dnsFailure)) }
             val message = compose.onNodeWithText(downloadFailureMessage(context, dnsFailure))
             compose.awaitStable(message)
             message.assertIsDisplayed()
@@ -155,6 +168,16 @@ class DownloadRecordSheetTest {
                 visible.value = false
                 records.value = previous
             }
+        }
+    }
+
+    @Test fun durationDetailsShowOnlyExpectedAndMeasuredValuesAcrossThemes() {
+        val issue = "duration 180 30000 2"
+        show(DownloadCenter.Status.Failed, detail = issue, fontScale = 1.5f)
+        compose.onNodeWithText(context.getString(R.string.download_error_preview)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.download_show_failure_details)).performScrollTo().performClick()
+        acrossThemes {
+            compose.onNodeWithText(context.getString(R.string.download_duration_seconds, "30"), substring = true, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         }
     }
 

@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.DocumentsContract
 import android.util.Log
+import com.leyu.melora.R
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.LocalMediaIoCoordinator
 import com.leyu.melora.playback.local.LocalSong
@@ -25,10 +26,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.leyu.melora.playback.sdk.CoverLoader
+import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.OnlineLyric
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
-import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
 import java.io.IOException
@@ -285,7 +286,7 @@ object Downloader {
     ): Result<String> = runCatching {
         if (request.upgradeFrom == null) {
             val queued = updateCurrent(taskId, token) {
-                check(DownloadCenter.start(original, "等待下载…", id = taskId)) { "无法保存下载记录" }
+                check(DownloadCenter.start(original, context.getString(R.string.download_stage_wait), id = taskId)) { "无法保存下载记录" }
             }
             if (!queued) throw CancellationException("下载已取消")
         }
@@ -302,7 +303,7 @@ object Downloader {
         slots.acquire()
         try {
             if (localSpec == null) updateCurrent(taskId, token) {
-                check(DownloadCenter.start(original, "准备下载…", id = taskId)) { "无法保存下载记录" }
+                check(DownloadCenter.start(original, context.getString(R.string.download_stage_prepare), id = taskId)) { "无法保存下载记录" }
             }
             if (original.source == LocalSong.SOURCE) check(LxScriptPool.hasEnabledScripts(context)) {
                 SourceResolver.NO_SOURCE_MESSAGE
@@ -313,7 +314,7 @@ object Downloader {
             }
             ensureCurrent(taskId, token)
             if (localSpec == null) updateCurrent(taskId, token) {
-                check(DownloadCenter.start(song, "准备下载…", id = taskId)) { "无法保存下载记录" }
+                check(DownloadCenter.start(song, context.getString(R.string.download_stage_prepare), id = taskId)) { "无法保存下载记录" }
             }
             downloadToTarget(context, song, taskId, request, token, localSpec)
         } finally {
@@ -369,7 +370,6 @@ object Downloader {
         data class Copied(val file: File, val input: CachedAudioInput, val audio: DownloadAudio) : DownloadTransfer
         data class Reused(val description: String) : DownloadTransfer
     }
-    private class InvalidDownloadedAudio(message: String) : IOException(message)
 
     private suspend fun downloadToTarget(
         context: Context,
@@ -663,6 +663,15 @@ object Downloader {
         reuseMaster: (suspend (DownloadAudio, String?) -> String?)?,
     ): DownloadTransfer? {
         val attempts = TransferAttempts()
+        fun report(stage: Int, percent: Int? = null) {
+            updateCurrent(recordId, token) { task ->
+                // 升级探测期间，原有的已完成记录和通知保持不变。
+                if (!task.recordStarted) return@updateCurrent
+                val title = context.getString(stage)
+                DownloadCenter.progress(recordId, percent ?: 0, title)
+                DownloadNotifications.progress(context, notificationId, baseName, title, percent)
+            }
+        }
         while (true) {
             ensureCurrent(recordId, token)
             val temp = File.createTempFile("melora-", ".part", tempDir)
@@ -681,6 +690,8 @@ object Downloader {
                 val (downloadInput, probe) = opened
                 input = downloadInput
                 val prefix = probe?.prefix ?: byteArrayOf()
+                val progressLength = downloadInput.contentLength.takeUnless { downloadInput.completeCacheHit }
+                val finishing = progressLength?.let { 99 }
                 val coroutine = currentCoroutineContext()
                 downloadInput.stream.use { stream ->
                     ensureCurrent(recordId, token)
@@ -693,27 +704,23 @@ object Downloader {
                         it.recordStarted = true
                         check(DownloadCenter.start(song, "已确认更高音质，开始下载…", id = recordId, upgradeFrom = request.upgradeFrom)) { "无法保存下载记录" }
                     }
-                    updateCurrent(recordId, token) {
-                        DownloadNotifications.progress(context, notificationId, baseName, null)
-                    }
+                    report(if (downloadInput.completeCacheHit) R.string.download_stage_cache else R.string.download_stage_transfer)
                     temp.outputStream().use { output ->
                         copyWithProgress(
                             input = if (prefix.isEmpty()) stream else SequenceInputStream(ByteArrayInputStream(prefix), stream),
                             output = output,
-                            totalBytes = downloadInput.contentLength,
+                            totalBytes = progressLength,
                             checkActive = {
                                 coroutine.ensureActive()
                                 ensureCurrent(recordId, token)
                             },
                         ) { percent ->
-                            updateCurrent(recordId, token) {
-                                DownloadNotifications.progress(context, notificationId, baseName, percent)
-                                DownloadCenter.progress(recordId, percent)
-                            }
+                            report(R.string.download_stage_transfer, percent)
                         }
                     }
                 }
                 ensureCurrent(recordId, token)
+                report(R.string.download_stage_verify, finishing)
                 val size = temp.length()
                 val expectedSize = downloadInput.contentLength
                 if (size <= 0 || (expectedSize != null && expectedSize > 0 && size != expectedSize)) {
@@ -722,9 +729,13 @@ object Downloader {
                 val audio = inspectDownloadAudio(context, Uri.fromFile(temp))
                     ?: throw InvalidDownloadedAudio("下载内容不是可识别的音频，原文件未修改")
                 if (audio.durationMs <= 0 || isPreviewDuration(song.intervalSeconds, audio.durationMs)) {
-                    throw InvalidDownloadedAudio("下载音频时长异常，可能是试听片段，原文件未修改")
+                    throw InvalidDownloadedAudio(
+                        "下载音频时长异常，可能是试听片段，原文件未修改",
+                        "duration ${song.intervalSeconds.coerceAtLeast(0)} ${audio.durationMs.coerceAtLeast(0)} ${attempts.failures + 1}",
+                    )
                 }
                 ensureCurrent(recordId, token)
+                report(R.string.download_stage_save, finishing)
                 keepTemporaryFile = true
                 return DownloadTransfer.Copied(temp, downloadInput, audio)
             } catch (failure: Throwable) {
@@ -732,13 +743,11 @@ object Downloader {
                 currentCoroutineContext().ensureActive()
                 ensureCurrent(recordId, token)
                 attempts.afterFailure(context, song, request, input, failure, baseline != null)
-                updateCurrent(recordId, token) {
-                    // 升级尚在探测阶段时，不能把旧的已完成记录进度改成0或提前显示下载通知。
-                    if (it.recordStarted) {
-                        DownloadCenter.progress(recordId, 0)
-                        DownloadNotifications.progress(context, notificationId, baseName, null)
-                    }
-                }
+                report(when {
+                    attempts.fallbackCause != null -> R.string.download_stage_cache
+                    attempts.failures == 0 -> R.string.download_stage_prepare
+                    else -> R.string.download_stage_switch
+                })
             } finally {
                 if (!keepTemporaryFile) {
                     val _ = runCatching { input?.stream?.close() }
@@ -1055,18 +1064,18 @@ private object DownloadNotifications {
         }
     }
 
-    fun progress(context: Context, id: Int, displayName: String, percent: Int?) {
+    fun progress(context: Context, id: Int, displayName: String, title: String, percent: Int?) {
         ensureChannel(context)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("正在下载")
+            .setContentTitle(title)
             .setContentText(displayName)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (percent == null) {
             builder.setProgress(0, 0, true)
         } else {
-            builder.setProgress(100, percent.coerceIn(0, 100), false)
+            builder.setProgress(100, percent, false)
         }
         notify(context, id, builder.build())
     }
@@ -1669,8 +1678,9 @@ internal fun copyWithProgress(
         output.write(buffer, 0, read)
         copied += read
         val total = totalBytes?.takeIf { it > 0L } ?: continue
-        val percent = (copied * 100 / total).toInt().coerceIn(0, 100)
-        if (percent != lastPercent && percent % 2 == 0) {
+        // 100% 由 DownloadCenter.done 在文件和下载记录均提交后发布。
+        val percent = (copied * 100 / total).toInt().coerceAtMost(99)
+        if (percent != lastPercent && percent > 0 && (percent % 2 == 0 || percent == 99)) {
             lastPercent = percent
             onProgress(percent)
         }

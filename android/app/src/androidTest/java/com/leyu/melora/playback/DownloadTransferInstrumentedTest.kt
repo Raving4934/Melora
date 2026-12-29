@@ -1,5 +1,6 @@
 package com.leyu.melora.playback
 
+import com.leyu.melora.R
 import com.leyu.melora.releaseAudioCacheFixture
 import android.content.Context
 import android.content.ContextWrapper
@@ -542,6 +543,9 @@ class DownloadTransferInstrumentedTest {
             responses["/same"] = HttpResponse(200, asset("audio/scheduling-12s.mp3"))
 
             val record = DownloadCenter.records.value.first { it.id == track.uid }
+            assertTrue(record.detail, record.detail.startsWith("duration 12 "))
+            assertEquals(context.getString(R.string.download_error_preview),
+                downloadFailureMessage(context, record.detail))
             val _ = withTimeout(15_000) { Downloader.retry(context, record).await() }.getOrThrow()
             assertEquals(2, server.count("/same"))
             val saved = requireNotNull(DownloadCenter.saved(track.uid)?.savedUri)
@@ -600,8 +604,18 @@ class DownloadTransferInstrumentedTest {
             server.resetGate("/preview")
             MeloraSettings.updateDownloadAutoSwitchSource(true)
 
-            val _ = withTimeout(25_000) { Downloader.retry(context, record).await() }.getOrThrow()
-
+            val stages = java.util.concurrent.CopyOnWriteArrayList<DownloadCenter.Record>()
+            val observer = launch(Dispatchers.Unconfined) {
+                DownloadCenter.records.collect { rows -> rows.firstOrNull { it.id == record.id }?.let(stages::add) }
+            }
+            try {
+                val _ = withTimeout(25_000) { Downloader.retry(context, record).await() }.getOrThrow()
+            } finally { observer.cancel() }
+            assertTrue(stages.none { it.status == DownloadCenter.Status.Downloading && it.percent == 100 })
+            for (label in listOf(R.string.download_stage_verify, R.string.download_stage_switch, R.string.download_stage_save)) {
+                assertTrue(stages.any { it.detail == context.getString(label) })
+            }
+            assertEquals(100, stages.last().percent)
             assertEquals(2, server.count("/preview"))
             assertEquals(1, server.count("/full"))
             assertEquals(1, listFiles().size)

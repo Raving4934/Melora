@@ -128,8 +128,12 @@ object DownloadCenter {
         }
     }
 
-    fun progress(id: String, percent: Int) = update(persist = false) { list ->
-        list.map { if (it.id == id) it.copy(percent = percent, updatedAt = System.currentTimeMillis()) else it }
+    fun progress(id: String, percent: Int, detail: String) = update(persist = false) { list ->
+        list.map {
+            if (it.id == id && it.status == Status.Downloading) {
+                it.copy(percent = percent.coerceIn(0, 99), detail = detail, updatedAt = System.currentTimeMillis())
+            } else it
+        }
     }
 
     fun done(

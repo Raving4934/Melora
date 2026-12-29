@@ -2519,7 +2519,7 @@ private fun DownloadRecordRow(
     val percent = record.percent.coerceIn(0, 100)
     val downloading = record.status == DownloadCenter.Status.Downloading
     val subtitle = when (record.status) {
-        DownloadCenter.Status.Downloading -> if (percent > 0) "正在下载" else record.detail.ifBlank { "正在下载" }
+        DownloadCenter.Status.Downloading -> record.detail.ifBlank { stringResource(R.string.download_stage_transfer) }
         DownloadCenter.Status.Paused -> if (percent > 0) "已暂停 · $percent%" else record.detail.ifBlank { "已暂停" }
         DownloadCenter.Status.Failed -> downloadFailureMessage(context, record.detail)
         DownloadCenter.Status.Done -> {
@@ -2581,7 +2581,7 @@ private fun DownloadRecordRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (downloading) {
+                if (downloading && percent > 0) {
                     Text(
                         "$percent%",
                         modifier = Modifier.padding(start = 6.dp),
@@ -2594,12 +2594,15 @@ private fun DownloadRecordRow(
                 }
             }
             if (downloading) {
-                LinearProgressIndicator(
-                    progress = { percent / 100f },
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp),
-                    color = BrandBlue,
-                    trackColor = MeloraAppearance.divider,
-                )
+                val bar = Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp)
+                when {
+                    percent > 0 -> LinearProgressIndicator(
+                        progress = { percent / 100f }, modifier = bar,
+                        color = BrandBlue, trackColor = MeloraAppearance.divider,
+                    )
+                    MeloraAppearance.isEInk -> Spacer(bar)
+                    else -> LinearProgressIndicator(modifier = bar, color = BrandBlue, trackColor = MeloraAppearance.divider)
+                }
             }
         }
         Spacer(Modifier.width(6.dp))
@@ -2683,7 +2686,7 @@ internal fun DownloadRecordSheet(
             }
         }
         if (failed) {
-            val diagnostic = remember(record.detail) { downloadFailureDiagnostic(record.detail) }
+            val diagnostic = downloadFailureDiagnostic(record.detail, LocalContext.current)
             if (diagnostic != null) {
                 var expanded by remember(record.id, diagnostic) { mutableStateOf(false) }
                 val label = if (expanded) R.string.download_hide_failure_details else R.string.download_show_failure_details
