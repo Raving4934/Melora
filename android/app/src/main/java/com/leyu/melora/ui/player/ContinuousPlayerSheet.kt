@@ -23,7 +23,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.snapTo
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.rememberPagerState
@@ -98,6 +97,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.sign
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -156,8 +156,6 @@ internal fun ContinuousPlayerSheet(
     val displayLyricLines = remember(track, lyricLines) { fullPlayerLyricsOrFallback(track, lyricLines) }
     val timeline = remember(displayLyricLines) { LyricTimeline(displayLyricLines) }
     val swipeOffset = remember(track.audioUid) { mutableFloatStateOf(0f) }
-    val currentPrevious by rememberUpdatedState(onPrevious)
-    val currentNext by rememberUpdatedState(onNext)
     val verticalPagerState = rememberPagerState(pageCount = { 2 })
     var queueReturnTarget by rememberSaveable(stateSaver = enumNameSaver(PlayerSheetAnchor.entries)) {
         mutableStateOf(PlayerSheetAnchor.Expanded)
@@ -192,9 +190,12 @@ internal fun ContinuousPlayerSheet(
         val screenHeightPx = with(density) { maxHeight.toPx() }
         val screenWidthPx = with(density) { maxWidth.toPx() }
         val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val travel = with(density) { (maxHeight - miniBarHeight - navigationHeight - bottomInset).toPx() }.coerceAtLeast(1f)
+        // 直接拖动的节点会复用松手处理器。底栏、系统边距或窗口变化后，拖动和分页必须读同一套实时边界。
+        val travel by rememberUpdatedState(
+            with(density) { (maxHeight - miniBarHeight - navigationHeight - bottomInset).toPx() }.coerceAtLeast(1f)
+        )
         val topInset = WindowInsets.statusBars.getTop(density).toFloat()
-        val velocityThreshold = with(density) { 125.dp.toPx() }
+        val velocityThreshold by rememberUpdatedState(with(density) { 125.dp.toPx() })
         val anchors = remember(travel) {
             DraggableAnchors {
                 PlayerSheetAnchor.Expanded at 0f
@@ -212,10 +213,10 @@ internal fun ContinuousPlayerSheet(
         LaunchedEffect(backState.expandRequest) {
             if (backState.expandRequest != 0) expandPlayer()
         }
-        val offset = remember(sheetState, travel) {
+        val offset = remember(sheetState) {
             { sheetState.offset.takeIf(Float::isFinite)?.coerceIn(0f, travel) ?: travel }
         }
-        val progress = remember(offset, travel) { { playerSheetProgress(offset(), travel) } }
+        val progress = remember(offset) { { playerSheetProgress(offset(), travel) } }
         val miniShadowAlpha: (() -> Float)? = if (bottomMode && !desktopMiniBar) {
             { playerMiniShadowAlpha(progress()) }
         } else null
@@ -317,7 +318,7 @@ internal fun ContinuousPlayerSheet(
         )
 
         // 直接拖动与内层分页传来的拖动共用判定和收尾。直接拖动已持有滚动锁，不能再次申请。
-        val fling = remember(sheetState, travel, velocityThreshold) {
+        val fling = remember(sheetState) {
             object : FlingBehavior {
                 // 抬手事件可能携带最后一段位移，分页只传递 MOVE，且松手速度可能为零。
                 // 只在已接管的拖动中计入一次，不消费事件，也不改变页面的点击和翻页判定。
@@ -429,8 +430,6 @@ internal fun ContinuousPlayerSheet(
             hideStatusBarOnly = protection?.dimmed == true,
         )
 
-        val maxSwipePx = with(density) { 88.dp.toPx() }
-        val swipeThresholdPx = with(density) { 56.dp.toPx() }
         // 临时操作提示与播放无关，只有播放器自身的状态可以替换歌词。
         val loading = state.resolving || state.buffering
         var showLoading by remember(track.audioUid, loading) { mutableStateOf(false) }
@@ -597,64 +596,7 @@ internal fun ContinuousPlayerSheet(
                         ) {
                             expandPlayer()
                         }
-                        .pointerInput(track.audioUid, showMini, maxSwipePx, swipeThresholdPx) {
-                            if (!showMini) return@pointerInput
-                            coroutineScope {
-                                var resetJob: Job? = null
-                                val velocityTracker = VelocityTracker()
-                                val flingThreshold = 300.dp.toPx()
-                                // 动画可以从上次回弹的位置接手，切歌只计算本次拖动。
-                                var dragDistance = 0f
-                                fun resetSwipe() {
-                                    resetJob?.cancel()
-                                    resetJob = launch {
-                                        animate(
-                                            initialValue = swipeOffset.floatValue,
-                                            targetValue = 0f,
-                                            animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium),
-                                        ) { value, _ -> swipeOffset.floatValue = value }
-                                    }
-                                }
-                                try {
-                                    detectDragGestures(
-                                        orientationLock = Orientation.Horizontal,
-                                        onDragStart = { down, _, _ ->
-                                            resetJob?.cancel()
-                                            dragDistance = 0f
-                                            velocityTracker.resetTracking()
-                                            velocityTracker.addPointerInputChange(down)
-                                        },
-                                        onDrag = { change, delta ->
-                                            velocityTracker.addPointerInputChange(change)
-                                            dragDistance += delta.x
-                                            swipeOffset.floatValue = (swipeOffset.floatValue + delta.x)
-                                                .coerceIn(-maxSwipePx, maxSwipePx)
-                                        },
-                                        onDragEnd = { up ->
-                                            velocityTracker.addPointerInputChange(up)
-                                            val velocity = velocityTracker.calculateVelocity().x
-                                            when {
-                                                velocity < -flingThreshold || dragDistance < -swipeThresholdPx -> {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    currentNext()
-                                                }
-                                                velocity > flingThreshold || dragDistance > swipeThresholdPx -> {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    currentPrevious()
-                                                }
-                                            }
-                                            resetSwipe()
-                                        },
-                                        // 取消不是零速度松手；只能复位，不能按位移阈值切歌。
-                                        onDragCancel = { resetSwipe() },
-                                    )
-                                } finally {
-                                    // 切歌、迷你条退场或卸载同时终止手势与回弹。
-                                    resetJob?.cancel()
-                                    swipeOffset.floatValue = 0f
-                                }
-                            }
-                        }
+                        .miniTrackSwipe(showMini, swipeOffset, onPrevious, onNext)
                     val miniTrackArtwork: @Composable (Dp, Int, Modifier) -> Unit = { artworkSize, cornerRadius, extraModifier ->
                         NowPlayingArtwork(
                             style = if (playerCoverStyle.isFluid) PlayerCoverStyle.Circle else playerCoverStyle,
@@ -996,6 +938,86 @@ internal fun ContinuousPlayerSheet(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.miniTrackSwipe(
+    enabled: Boolean,
+    swipeOffset: MutableFloatState,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+): Modifier {
+    val currentPrevious by rememberUpdatedState(onPrevious)
+    val currentNext by rememberUpdatedState(onNext)
+    val haptics = LocalHapticFeedback.current
+    // swipeOffset 按曲目创建，换歌、退场时同时取消旧手势与回弹。
+    return pointerInput(enabled, swipeOffset) {
+        if (!enabled) return@pointerInput
+        val slop = viewConfiguration.touchSlop
+        val horizontalSlop = maxOf(16.dp.toPx(), 2f * slop)
+        val maxSwipe = 88.dp.toPx()
+        val threshold = 56.dp.toPx()
+        val flingThreshold = 300.dp.toPx()
+        val tracker = VelocityTracker()
+        coroutineScope {
+            var resetJob: Job? = null
+            try {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    tracker.resetTracking()
+                    tracker.addPointerInputChange(down)
+                    var motion = Offset.Zero
+                    var dragging = false
+                    var distance = 0f
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (change.id != down.id || change.isConsumed) break
+                        tracker.addPointerInputChange(change)
+                        val delta = change.position - change.previousPosition
+                        motion += delta
+                        if (!change.pressed) {
+                            if (!dragging) {
+                                if (abs(motion.x) > slop) change.consume()
+                                break
+                            }
+                            if (abs(motion.x) <= abs(motion.y)) break
+                            val velocity = tracker.calculateVelocity().x
+                            val skip = when {
+                                velocity < -flingThreshold || distance < -threshold -> currentNext
+                                velocity > flingThreshold || distance > threshold -> currentPrevious
+                                else -> break
+                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            skip()
+                            break
+                        }
+                        val dx = if (dragging) delta.x else {
+                            // 拇指起手常先横移一小段。方向明确前不消费位移，让面板接管斜向上滑。
+                            val x = abs(motion.x)
+                            val y = abs(motion.y)
+                            if (y >= slop && y >= x) break
+                            if (x <= horizontalSlop || x <= slop + 1.5f * y) continue
+                            dragging = true
+                            resetJob?.cancel()
+                            motion.x - sign(motion.x) * slop
+                        }
+                        change.consume()
+                        // 预览可以接住回弹，但提交只计算本次手势。
+                        distance += dx
+                        swipeOffset.floatValue = (swipeOffset.floatValue + dx).coerceIn(-maxSwipe, maxSwipe)
+                    }
+                    if (dragging) resetJob = launch {
+                        animate(swipeOffset.floatValue, 0f, animationSpec = spring(
+                            dampingRatio = 1f, stiffness = Spring.StiffnessMedium,
+                        )) { value, _ -> swipeOffset.floatValue = value }
+                    }
+                }
+            } finally {
+                resetJob?.cancel()
+                swipeOffset.floatValue = 0f
             }
         }
     }

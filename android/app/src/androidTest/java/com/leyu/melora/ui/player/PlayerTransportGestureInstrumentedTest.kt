@@ -52,6 +52,7 @@ class PlayerTransportGestureInstrumentedTest {
     private lateinit var back: PlayerSheetBackState
     private lateinit var density: Density
     private var touchSlop = 0f
+    private val navigationHeight = mutableStateOf(0.dp)
 
     private fun playing(track: UiTrack, durationMs: Long = 120_000, positionMs: Long = 12_000) =
         PlayerUiState(
@@ -78,6 +79,7 @@ class PlayerTransportGestureInstrumentedTest {
                                     playback = state,
                                     modifier = Modifier.fillMaxSize(),
                                     backState = back,
+                                    navigationHeight = navigationHeight.value,
                                     onSeek = { seeks += state.value.current?.uid to it },
                                     onPrevious = { skips += "${state.value.current?.uid}:previous" },
                                     onNext = { skips += "${state.value.current?.uid}:next" },
@@ -368,6 +370,70 @@ class PlayerTransportGestureInstrumentedTest {
         slider().assertDoesNotExist()
         compose.onRoot().performTouchInput { moveBy(Offset(6f, 0f)); up() }
         compose.runOnIdle { assertTrue(seeks.isEmpty()) }
+    }
+
+    private fun assertThumbExpands(dx: Int, initialDx: Int = 0) {
+        show()
+        val bounds = mini().fetchSemanticsNode().boundsInRoot
+        val start = Offset(bounds.left + bounds.width * (if (dx < 0) 0.72f else 0.28f), bounds.center.y)
+        val unit = with(density) { 1.dp.toPx() }
+        compose.onRoot().performTouchInput {
+            down(start)
+            if (initialDx != 0) moveTo(start + Offset(initialDx * unit, -5 * unit), delayMillis = 16)
+            repeat(10) {
+                val fraction = (it + 1) / 10f
+                val x = initialDx + fraction * (dx - initialDx)
+                moveTo(start + Offset(x * unit, -140 * unit * fraction), delayMillis = 12)
+            }
+            up()
+        }
+        compose.runOnIdle { assertTrue("斜向上滑误切歌 $skips", skips.isEmpty()) }
+        awaitExpanded()
+    }
+
+    @Test fun miniFastDiagonalExpandsWithoutSkipping() = assertThumbExpands(-43)
+    @Test fun miniLeftThumbArcExpandsWithoutSkippingAboveBottomNavigation() {
+        navigationHeight.value = 56.dp
+        assertThumbExpands(74, 15)
+    }
+    @Test fun miniRightThumbArcExpandsWithoutSkipping() = assertThumbExpands(-74, -15)
+
+    @Test fun interruptedExpansionAfterHidingNavigationSettlesThroughNewTravel() {
+        navigationHeight.value = 56.dp
+        show()
+        val oldEnd = back.sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+        compose.runOnIdle { navigationHeight.value = 0.dp }
+        compose.awaitStable(mini())
+        val end = back.sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+        assertTrue(end > oldEnd)
+        val start = mini().fetchSemanticsNode().boundsInRoot.center
+        val host = compose.onRoot()
+        compose.mainClock.autoAdvance = false
+        try {
+            host.performTouchInput {
+                down(start)
+                repeat(7) { moveTo(start - Offset(0f, (it + 1) * end * 0.038f), delayMillis = 12) }
+                up()
+            }
+            // 展开尚未吸附时反向下滑，手势由面板直接接管。
+            compose.mainClock.advanceTimeBy(385)
+            host.performTouchInput {
+                val from = Offset(start.x, end * 0.65f)
+                down(from)
+                repeat(6) { moveTo(from + Offset(0f, (it + 1) * end * 0.03f), delayMillis = 11) }
+                up()
+            }
+            val path = List(45) {
+                compose.mainClock.advanceTimeByFrame()
+                back.sheet.offset
+            }
+            assertEquals(end, path.last(), 1f)
+            // 初次测量时系统栏可能尚未就绪，旧行程的截断点不一定恰好等于 oldEnd。
+            val landing = with(density) { 8.dp.toPx() }
+            assertTrue("收起跳过了最后 8dp，实际轨迹 $path", path.any { it > end - landing && it < end - 1f })
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     private fun beginMiniSwipe(direction: Int, distanceDp: Float = 80f) {
