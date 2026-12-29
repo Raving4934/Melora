@@ -96,6 +96,28 @@ import kotlinx.coroutines.launch
 
 private enum class DiscoverShortcutPage { Million, Roam }
 
+@Composable
+internal fun RoamSongsPage(
+    onBack: () -> Unit,
+    load: suspend (List<Recommender.RoamPage>) -> Recommender.RoamBatch,
+) {
+    var pages by remember { mutableStateOf(Recommender.firstRoamPages) }
+    OnlineSongsPage(
+        title = stringResource(R.string.recommendation_roam_title),
+        subtitle = stringResource(R.string.recommendation_roam_summary),
+        queueId = Recommender.ROAM_QUEUE_ID,
+        onBack = onBack,
+        emptyMessage = stringResource(R.string.recommendation_roam_empty),
+        fetchSongs = {
+            val batch = load(pages)
+            // 手动重试从尚未消费的页继续，仅在所有榜单耗尽后重新查询首页。
+            pages = batch.remaining.ifEmpty { Recommender.firstRoamPages }
+            batch.failure?.let { throw it }
+            batch.songs
+        },
+    )
+}
+
 internal data class DiscoverDateInfo(
     val day: String,
     val month: String,
@@ -369,14 +391,9 @@ fun DiscoverScreen(
                             onBack = { shortcutPage = null },
                             onOpen = { openedPlaylist = it },
                         )
-                        DiscoverShortcutPage.Roam -> OnlineSongsPage(
-                            title = stringResource(R.string.recommendation_roam_title),
-                            subtitle = stringResource(R.string.recommendation_roam_summary),
-                            queueId = Recommender.ROAM_QUEUE_ID,
-                            onBack = { shortcutPage = null },
-                            emptyMessage = stringResource(R.string.recommendation_roam_empty),
-                            fetchSongs = { Recommender.roam(context) },
-                        )
+                        DiscoverShortcutPage.Roam -> RoamSongsPage(onBack = { shortcutPage = null }) { pages ->
+                            Recommender.roam(context, pages = pages)
+                        }
                     }
                 },
             ) {

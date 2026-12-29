@@ -49,7 +49,7 @@ class OnlineCacheTest {
             Recommender.beginDiscoveryRefresh()
             for ((board, songs) in boards) {
                 val key = "recommend.base.board-songs.kw\u001f${board}\u001f1"
-                Recommender.refreshShared(key, 60_000L, refresh = true) { songs }
+                Recommender.refreshShared(key, 60_000L, refresh = true) { SongPage(songs, songs.size, 1, 1) }
             }
         }
         seedBoards()
@@ -80,7 +80,7 @@ class OnlineCacheTest {
             Recommender.beginDiscoveryRefresh()
             for (board in listOf("16", "17", "93")) {
                 val boardKey = "recommend.base.board-songs.kw\u001f${board}\u001f1"
-                Recommender.refreshShared(boardKey, 60_000L, refresh = true) { candidates }
+                Recommender.refreshShared(boardKey, 60_000L, refresh = true) { SongPage(candidates, candidates.size, 1, 1) }
             }
         }
 

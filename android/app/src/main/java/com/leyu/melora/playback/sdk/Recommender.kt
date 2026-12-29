@@ -60,29 +60,74 @@ object Recommender {
     const val ROAM_QUEUE_ID = "discover.roam"
     internal const val ROAM_BATCH = 12
 
-    /** 先用发现页已有候选。剩余不够时一次只补一页，与发现页共享基础请求。 */
-    suspend fun roam(context: Context, previous: List<OnlineSong> = emptyList(), round: Int = 0): List<OnlineSong> =
-        withContext(Dispatchers.Default) {
-            val pool = peekGuess().orEmpty() + peekDaily().orEmpty()
-            val seed = today() xor previous.size.toLong()
-            buildRoam(pool.shuffled(Random(seed)), previous, captureKnownSongs().invoke()) {
-                val board = guessFallbackBoards[round % guessFallbackBoards.size]
-                cachedBoardSongs(context, "kw", board, 1 + round / guessFallbackBoards.size, false)
-                    .shuffleCandidates(seed, board)
-            }
+    internal data class RoamPage(val board: String, val page: Int = 1, val received: Int = 0)
+    internal val firstRoamPages = guessFallbackBoards.map { RoamPage(it) }
+    internal data class RoamBatch(
+        val songs: List<OnlineSong>,
+        val remaining: List<RoamPage>,
+        /** 无可用歌曲时才报告故障，调用方仍需保留其它榜单的进度。 */
+        val failure: Exception? = null,
+    )
+
+    /** 先选发现页候选，榜单与发现页共用缓存。游标只属于当前漫游队列。 */
+    internal suspend fun roam(
+        context: Context,
+        previous: List<OnlineSong> = emptyList(),
+        blockedUids: Set<String> = emptySet(),
+        pages: List<RoamPage>,
+    ): RoamBatch = withContext(Dispatchers.Default) {
+        val pool = peekGuess().orEmpty() + peekDaily().orEmpty()
+        val seed = today() xor previous.size.toLong()
+        buildRoam(pool.shuffled(Random(seed)), previous, captureKnownSongs().invoke(), blockedUids, pages, seed) {
+            cachedBoardPage(context, "kw", it.board, it.page, false)
         }
+    }
 
     internal suspend fun buildRoam(
         pool: List<OnlineSong>,
         previous: List<OnlineSong>,
         known: RecordingIndex,
-        loadMore: suspend () -> List<OnlineSong>,
-    ): List<OnlineSong> {
+        blockedUids: Set<String> = emptySet(),
+        pages: List<RoamPage> = firstRoamPages,
+        seed: Long = 0,
+        loadMore: suspend (RoamPage) -> SongPage,
+    ): RoamBatch {
         val profile = MusicProfile(daily = false)
-        val selection = SongSelection(known, ROAM_BATCH, blocked = previous)
+        val selection = SongSelection(known, ROAM_BATCH, blocked = previous, blockedUids = blockedUids)
         selection.add(profile.rank(pool), 2)
-        if (selection.songs.size < ROAM_BATCH) selection.add(profile.rank(loadMore()), 2)
-        return selection.songs
+        if (selection.songs.size == ROAM_BATCH) return RoamBatch(selection.songs, pages)
+
+        // 每个榜单最多探两页。暂缓页和故障页都不在同一批内重试。
+        val remaining = ArrayDeque(pages)
+        val deferred = mutableListOf<RoamPage>()
+        val failed = mutableListOf<RoamPage>()
+        var failure: Exception? = null
+        val before = selection.songs.size
+        round@ for (pass in 1..2) {
+            for (index in remaining.indices) {
+                val cursor = remaining.removeFirst()
+                val response = try {
+                    loadMore(cursor)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (failure == null) failure = error
+                    failed += cursor
+                    continue
+                }
+                val moreCandidates = selection.add(profile.rank(response.list.shuffleCandidates(seed, cursor.board)), 2)
+                if (moreCandidates) {
+                    // 发现页候选也会占用歌手名额，整页暂未选中时仍有可用歌曲。
+                    deferred += cursor
+                } else {
+                    val received = cursor.received + response.rawCount
+                    val page = if (response.page == cursor.page) response else response.copy(page = cursor.page)
+                    if (page.hasMore(received)) remaining.addLast(cursor.copy(page = cursor.page + 1, received = received))
+                }
+                if (selection.songs.size > before) break@round
+            }
+        }
+        return RoamBatch(selection.songs, deferred + remaining + failed, failure.takeIf { selection.songs.isEmpty() })
     }
 
     /** 当天已展示的顺序固定。下拉时只补空缺，满额后直接复用。 */
@@ -115,7 +160,7 @@ object Recommender {
                 fallbackBoards = listOf("16", "17", "93"),
                 known = captureKnownSongs(),
                 search = { seed -> cachedSongSearch(context, "kw", seed, 1, 25, refresh) },
-                board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
+                board = { boardId -> cachedBoardPage(context, "kw", boardId, 1, refresh).list },
                 day = day,
                 retained = retained,
             ).also { songs ->
@@ -146,7 +191,7 @@ object Recommender {
                         cachedSongSearch(context, "kw", seed, 1, 25, refresh)
                     }
                 },
-                board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
+                board = { boardId -> cachedBoardPage(context, "kw", boardId, 1, refresh).list },
                 previous = peekGuess().orEmpty(),
                 day = day,
             )
@@ -274,7 +319,7 @@ object Recommender {
         context, DISCOVER_NEW_SONGS_KEY, DISCOVER_SONG_TTL_MS, songListCodec,
         force = refresh, onCached = onCached,
     ) {
-        cachedBoardSongs(context, "kw", "17", 1, refresh).take(SONG_LIMIT)
+        recoverOr(emptyList()) { cachedBoardPage(context, "kw", "17", 1, refresh).list.take(SONG_LIMIT) }
     }
 
     /** 多平台实时热搜，按平台轮询交错，避免第一个平台垄断。 */
@@ -410,14 +455,15 @@ object Recommender {
         refresh: Boolean,
         load: suspend () -> T,
     ): T {
-        if (!refresh) return OnlineCache.refresh(key, ttlMs, load = load)
+        val cacheResult: (T) -> Boolean = { it !is SongPage || it.list.isNotEmpty() }
+        if (!refresh) return OnlineCache.refresh(key, ttlMs, cacheResult = cacheResult, load = load)
         val generation = synchronized(refreshLock) { discoveryRefreshGeneration }
-        if (generation == null) return OnlineCache.refresh(key, -1L, load = load)
+        if (generation == null) return OnlineCache.refresh(key, -1L, cacheResult = cacheResult, load = load)
 
         val generationKey = "$key.refresh.$generation"
         val pending = OnlineCache.pendingRefresh<T>(key)
-        return OnlineCache.refresh(generationKey, ttlMs) {
-            pending?.await() ?: OnlineCache.refresh(key, -1L, load = load)
+        return OnlineCache.refresh(generationKey, ttlMs, cacheResult = cacheResult) {
+            pending?.await() ?: OnlineCache.refresh(key, -1L, cacheResult = cacheResult, load = load)
         }
     }
 
@@ -472,21 +518,17 @@ object Recommender {
         limit: Int,
         refresh: Boolean,
     ): List<OnlineSong> = refreshShared(baseKey("song-search", source, text, page, limit), BASE_TTL_MS, refresh) {
-        recoverOr(emptyList()) {
-            OnlineRepository.search(context, source, text, page, limit, background = true).list
-        }
+        OnlineRepository.search(context, source, text, page, limit, background = true).list
     }
 
-    private suspend fun cachedBoardSongs(
+    private suspend fun cachedBoardPage(
         context: Context,
         source: String,
         boardId: String,
         page: Int,
         refresh: Boolean,
-    ): List<OnlineSong> = refreshShared(baseKey("board-songs", source, boardId, page), BASE_TTL_MS, refresh) {
-        recoverOr(emptyList()) {
-            OnlineRepository.boardSongs(context, source, boardId, page, background = true).list
-        }
+    ): SongPage = refreshShared(baseKey("board-songs", source, boardId, page), BASE_TTL_MS, refresh) {
+        OnlineRepository.boardSongs(context, source, boardId, page, background = true)
     }
 
     private suspend fun <I, O> parallel(inputs: List<I>, block: suspend (I) -> List<O>): List<List<O>> =
@@ -561,6 +603,7 @@ object Recommender {
         private val limit: Int,
         blocked: List<OnlineSong> = emptyList(),
         retained: List<OnlineSong> = emptyList(),
+        private val blockedUids: Set<String> = emptySet(),
     ) {
         val songs = ArrayList<OnlineSong>(limit).apply { addAll(retained) }
         private val used = RecordingIndex(sequenceOf(blocked, retained).flatten())
@@ -569,21 +612,27 @@ object Recommender {
         private fun primaryArtist(song: OnlineSong) =
             SourceResolver.recordingTextKey(SourceResolver.splitArtists(song.singer).first())
 
-        fun add(candidates: List<OnlineSong>, perArtist: Int, previous: RecordingIndex? = null) {
+        /** 是否还有因本批容量或歌手上限而留给下一批的候选。 */
+        fun add(candidates: List<OnlineSong>, perArtist: Int, previous: RecordingIndex? = null): Boolean {
+            var deferred = false
             for (song in candidates) {
-                if (songs.size == limit) return
-                if (song.isBookChapter) continue
-                val artist = primaryArtist(song)
-                val count = artistCounts[artist] ?: 0
-                if (count >= perArtist) continue
+                if (songs.size == limit) return true
+                if (song.isBookChapter || (blockedUids.isNotEmpty() && song.audioUid in blockedUids)) continue
                 val title = SourceResolver.recordingTextKey(song.name)
                 if (excluded.contains(song, title) || used.contains(song, title) ||
                     previous?.contains(song, title) == true
                 ) continue
+                val artist = primaryArtist(song)
+                val count = artistCounts[artist] ?: 0
+                if (count >= perArtist) {
+                    deferred = true
+                    continue
+                }
                 used.add(song, title)
                 artistCounts[artist] = count + 1
                 songs += song
             }
+            return deferred
         }
     }
 

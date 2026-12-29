@@ -42,7 +42,27 @@ internal fun shuffleWithNextTrack(order: IntArray, next: Int, seed: Long = Syste
     return if (current < 0) delegate else NextTrackShuffleOrder(delegate, current, next, Random(seed))
 }
 
-/** 仍由 Media3 随机安排新增条目，只守住用户指定的下一首。 */
+/** 仅这一次续播补歌保留既有随机顺序，新曲打乱后放在当前轮次的末尾。 */
+@OptIn(UnstableApi::class)
+internal fun shuffleWithRoamingTail(
+    previous: ShuffleOrder,
+    batchSize: Int,
+    pinnedNext: Int?,
+    seed: Long = System.nanoTime(),
+): ShuffleOrder = object : ShuffleOrder by previous {
+    override fun cloneAndInsert(insertionIndex: Int, insertionCount: Int): ShuffleOrder {
+        if (insertionIndex != previous.length || insertionCount != batchSize) {
+            return previous.cloneAndInsert(insertionIndex, insertionCount)
+        }
+        val added = DefaultShuffleOrder(batchSize, seed).shuffledIndices()
+        for (i in added.indices) added[i] += insertionIndex
+        val order = previous.shuffledIndices() + added
+        return if (pinnedNext == null) DefaultShuffleOrder(order, seed)
+        else shuffleWithNextTrack(order, pinnedNext, seed)
+    }
+}
+
+/** 普通追加保留 Media3 的随机规则，重建队列时丢弃此前指定的下一首。 */
 @OptIn(UnstableApi::class)
 private class NextTrackShuffleOrder(
     private val delegate: ShuffleOrder,
@@ -86,10 +106,10 @@ private class NextTrackShuffleOrder(
         for (index in shuffled.indices) shuffled[index] = moved(shuffled[index])
         return NextTrackShuffleOrder(DefaultShuffleOrder(shuffled, random.nextLong()), moved(current), moved(next), random)
     }
+}
 
-    // 继承委托的 cloneAndClear / cloneAndSet，重建队列不带上旧的指定关系。
-    private fun ShuffleOrder.shuffledIndices(): IntArray {
-        var index = firstIndex
-        return IntArray(length) { index.also { index = getNextIndex(it) } }
-    }
+@OptIn(UnstableApi::class)
+private fun ShuffleOrder.shuffledIndices(): IntArray {
+    var index = firstIndex
+    return IntArray(length) { index.also { index = getNextIndex(it) } }
 }

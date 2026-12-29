@@ -434,6 +434,18 @@ internal class PlaybackSessionCallback(
             .build()
     }
 
+    override fun onAddMediaItems(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        mediaItems: List<MediaItem>,
+    ): ListenableFuture<List<MediaItem>> {
+        val player = session.player as? ExoPlayer
+        val items = if (player != null && controller.uid == android.os.Process.myUid() &&
+            controller.connectionHints.getBoolean(APP_CONTROLLER)
+        ) PlaybackController.resolveRoamingAppend(player, mediaItems) else mediaItems
+        return super.onAddMediaItems(session, controller, items)
+    }
+
     override fun onCustomCommand(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,

@@ -81,6 +81,7 @@ import org.json.JSONObject
 object PlaybackController {
     private const val TAG = "PlaybackController"
     private const val MANUAL_QUEUE_INSERTION = "com.leyu.melora.playback.manualQueueInsertion"
+    private const val ROAMING_QUEUE_APPEND = "com.leyu.melora.playback.roamingQueueAppend"
     private const val KEY_MANUAL_QUEUE_ITEM = "addedByHand"
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -226,6 +227,9 @@ object PlaybackController {
     private var lastSavedQueue: SavedQueueSelection? = null
     private var pinnedNext: NextTrackPin? = null
     private val pendingNextTracks = mutableMapOf<Any, String>()
+    private data class RoamingAppend(val id: Long, val items: List<MediaItem>)
+    private var roamingAppendId = 0L
+    private var pendingRoamingAppend: RoamingAppend? = null
     internal val sleepTimer = PlaybackSleepTimer(scope, onStopRequested = ::cancelPendingPlayback)
     private var collectionSource: CollectionQueueSource? = null
     // 当前队列来源标识（卡片播放按钮据此显示播放/暂停）
@@ -233,6 +237,7 @@ object PlaybackController {
         set(value) {
             field = value
             musicRoaming?.reset()
+            pendingRoamingAppend = null
             collectionSource = null
             pinnedNext = null
             pendingContainerHistory = null
@@ -340,7 +345,8 @@ object PlaybackController {
     private fun attach(player: MediaController) {
         val roaming = MusicRoaming(
             player, scope,
-            load = { previous, round -> Recommender.roam(checkNotNull(appContext), previous, round) },
+            knownUids = { collectionSource?.knownUids.orEmpty() },
+            load = { previous, blocked, pages -> Recommender.roam(checkNotNull(appContext), previous, blocked, pages) },
             append = { appendRoamingSongs(player, it) },
             reportError = { reportPlaybackFailure("补充私人漫游", it) },
         )
@@ -526,6 +532,36 @@ object PlaybackController {
 
     internal fun clearPresentationMetadata(player: Player) {
         if (presentationTimeline?.owner?.get() === player) presentationTimeline = null
+    }
+
+    internal fun appendRoamingMediaItems(player: Player, items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        val append = RoamingAppend(++roamingAppendId, items)
+        pendingRoamingAppend = append
+        val markedItems = items.map { item ->
+            val extras = Bundle(item.requestMetadata.extras ?: Bundle.EMPTY).apply {
+                putLong(ROAMING_QUEUE_APPEND, append.id)
+            }
+            val metadata = item.requestMetadata.buildUpon().setExtras(extras).build()
+            item.buildUpon().setRequestMetadata(metadata).build()
+        }
+        player.addMediaItems(markedItems)
+    }
+
+    /** 同进程会话从实际播放器读取顺序，随后由同一条添加命令一次公布新队列。 */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    internal fun resolveRoamingAppend(player: ExoPlayer, items: List<MediaItem>): List<MediaItem> {
+        val id = items.firstOrNull()?.requestMetadata?.extras?.getLong(ROAMING_QUEUE_APPEND)
+            ?.takeIf { it != 0L } ?: return items
+        val append = pendingRoamingAppend?.takeIf { it.id == id } ?: return emptyList()
+        pendingRoamingAppend = null
+        if (currentQueueId != Recommender.ROAM_QUEUE_ID) return emptyList()
+        if (player.shuffleModeEnabled) {
+            player.setShuffleOrder(shuffleWithRoamingTail(
+                player.shuffleOrder, append.items.size, pinnedNext?.indexIn(player),
+            ))
+        }
+        return append.items
     }
 
     /** 标记真实播放窗口中的展示更新，收到队列更换或部分应用时重新投影。 */
@@ -1201,7 +1237,7 @@ object PlaybackController {
         val uids = additions.map(UiTrack::audioUid)
         collectionSource = source.copy(visibleUids = source.visibleUids + uids, knownUids = source.knownUids + uids)
         TrackRegistry.registerAll(additions)
-        player.addMediaItems(additions.map(::buildItem))
+        appendRoamingMediaItems(player, additions.map(::buildItem))
     }
 
     /** 单曲/整队列共享预热入口，保留本地优先与解析 single-flight。 */
@@ -1901,6 +1937,14 @@ object PlaybackController {
     fun removeFromQueue(index: Int) {
         val player = controller ?: return
         if (index !in 0 until player.mediaItemCount) return
+        if (currentQueueId == Recommender.ROAM_QUEUE_ID) {
+            // 手动加入的歌曲也要记入已见曲目，移除后随漫游队列一起保存。
+            val uid = player.getMediaItemAt(index).mediaId
+            val source = collectionSource
+            if (source != null && uid !in source.knownCounts) {
+                collectionSource = source.copy(knownUids = source.knownUids + uid)
+            }
+        }
         player.removeQueueItems(index..index)
         saveQueue(force = true)
         publish()
@@ -2093,6 +2137,7 @@ object PlaybackController {
 
     private fun releaseController() {
         pendingNextTracks.clear()
+        pendingRoamingAppend = null
         cancelSleepTimer()
         val previousController = controller
         val previousFuture = controllerFuture

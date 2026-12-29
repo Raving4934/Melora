@@ -2,7 +2,9 @@ package com.leyu.melora.playback.sdk
 
 import com.leyu.melora.playback.MusicSignal
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -139,10 +141,108 @@ class RecommenderPolicyTest {
         val pool = (0..30).map { song("s$it", "Artist $it") }
         val excluded = Recommender.RecordingIndex(sequenceOf(pool[0]))
         val first = Recommender.buildRoam(pool, pool.take(3), excluded) { error("unexpected load") }
-        assertEquals(pool.drop(3).take(12), first)
-        val second = Recommender.buildRoam(pool.take(8), first, excluded) { pool + song("book", "artist", true) }
-        assertEquals(12, second.size)
-        assertTrue(second.none { it in first || it == pool.first() || it.isBookChapter })
+        assertEquals(pool.drop(3).take(12), first.songs)
+        assertEquals(Recommender.firstRoamPages, first.remaining)
+        val second = Recommender.buildRoam(pool.take(8), first.songs, excluded) {
+            SongPage(pool + song("book", "artist", true), 32, 1, 1)
+        }
+        assertEquals(12, second.songs.size)
+        assertTrue(second.songs.none { it in first.songs || it == pool.first() || it.isBookChapter })
+    }
+
+    @Test fun roamFallsBackWhenTheFirstChartIsFilteredAndPreservesFailedCursors() = runBlocking {
+        val known = song("known", "A")
+        val calls = mutableListOf<String>()
+        val batch = Recommender.buildRoam(emptyList(), emptyList(), Recommender.RecordingIndex(sequenceOf(known))) {
+            calls += it.board
+            when (it.board) {
+                "93" -> SongPage(listOf(known, song("chapter", "B", true)), 2, 1, 1)
+                "17" -> throw IOException("offline")
+                else -> SongPage(listOf(song("fresh", "C")), 1, 1, 1)
+            }
+        }
+        assertEquals(listOf("93", "17", "16"), calls)
+        assertEquals("fresh", batch.songs.single().songmid)
+        assertEquals(listOf(Recommender.RoamPage("17")), batch.remaining)
+        assertEquals(null, batch.failure)
+    }
+
+    @Test fun roamPagesCountRawRowsThroughBlockedAndDuplicateEntriesAndStopAtTheEnd() = runBlocking {
+        val blocked = song("blocked", "A")
+        val fresh = song("fresh", "B")
+        val last = song("last", "C")
+        val calls = mutableListOf<Pair<Int, Int>>()
+        var pages = listOf(Recommender.RoamPage("93"))
+        val selected = mutableListOf<OnlineSong>()
+        repeat(3) {
+            val batch = Recommender.buildRoam(emptyList(), selected, Recommender.RecordingIndex(), setOf(blocked.uid), pages) {
+                calls += it.page to it.received
+                when (it.page) {
+                    1 -> SongPage(listOf(blocked, blocked), 7, 1, 0, rawCount = 3)
+                    2 -> SongPage(listOf(fresh, fresh), 7, 1, 0, rawCount = 3)
+                    3 -> SongPage(listOf(last), 7, 1, 0)
+                    else -> error("past end")
+                }
+            }
+            pages = batch.remaining
+            selected.addAll(batch.songs)
+        }
+        assertEquals(listOf(1 to 0, 2 to 3, 3 to 6), calls)
+        assertEquals(listOf(fresh, last), selected)
+        assertTrue(pages.isEmpty())
+    }
+
+    @Test fun artistLimitReachedInPoolDefersTheWholePageButStillTriesOtherBoards() = runBlocking {
+        val pool = listOf(song("one", "A"), song("two", "A"))
+        val deferred = listOf(song("three", "A"), song("four", "A"))
+        val other = song("five", "B")
+        val calls = mutableListOf<String>()
+        val first = Recommender.buildRoam(pool, emptyList(), Recommender.RecordingIndex()) {
+            calls += it.board
+            when (it.board) {
+                "93" -> SongPage(deferred, 2, 1, 1)
+                "17" -> SongPage(listOf(other), 1, 1, 1)
+                else -> error("unexpected board")
+            }
+        }
+        assertEquals(listOf("93", "17"), calls)
+        assertEquals(pool + other, first.songs)
+        assertEquals(listOf(Recommender.RoamPage("93"), Recommender.RoamPage("16")), first.remaining)
+        val next = Recommender.buildRoam(pool, first.songs, Recommender.RecordingIndex(), pages = first.remaining) {
+            assertEquals(Recommender.RoamPage("93"), it)
+            SongPage(deferred, 2, 1, 1)
+        }
+        assertEquals(deferred.toSet(), next.songs.toSet())
+        assertEquals(listOf(Recommender.RoamPage("16")), next.remaining)
+    }
+
+    @Test fun roamRevisitsABoardWhenOnlyArtistLimitsPreventedConsumption() = runBlocking {
+        val tracks = (1..5).map { song("piece$it", "Artist") }
+        val selected = mutableListOf<OnlineSong>()
+        var pages = listOf(Recommender.RoamPage("93"))
+        for (size in listOf(2, 2, 1)) {
+            val batch = Recommender.buildRoam(emptyList(), selected, Recommender.RecordingIndex(), pages = pages) {
+                SongPage(tracks, 5, 1, 1)
+            }
+            assertEquals(size, batch.songs.size)
+            selected.addAll(batch.songs)
+            pages = batch.remaining
+        }
+        assertEquals(tracks.toSet(), selected.toSet())
+        assertTrue(pages.isEmpty())
+    }
+
+    @Test fun roamCancellationNeverTriggersAnotherBoard() = runBlocking {
+        val cancel = CancellationException("left")
+        var calls = 0
+        val roam = runCatching {
+            Recommender.buildRoam(emptyList(), emptyList(), Recommender.RecordingIndex()) {
+                calls++
+                throw cancel
+            }
+        }
+        assertEquals(1, calls)
+        assertTrue(roam.exceptionOrNull() is CancellationException)
     }
 
     private fun song(

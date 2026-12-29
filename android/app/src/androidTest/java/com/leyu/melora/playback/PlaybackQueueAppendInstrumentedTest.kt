@@ -23,6 +23,7 @@ import com.leyu.melora.playback.local.LocalSongsContent
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
 import java.io.RandomAccessFile
@@ -855,6 +856,147 @@ class PlaybackQueueAppendInstrumentedTest {
             await { player.currentMediaItem?.mediaId != "a" && player.isPlaying }
             main { assertEquals("指定B后，真实下一次播放应为B", "b", player.currentMediaItem?.mediaId) }
         } finally { main { MeloraSettings.updateMusicPlayMode(previousMode) } }
+    }
+
+    @Test fun roamingAppendPlacesNewItemsAtTheRealShuffleTailAndKeepsPinnedNext() = withPlayer { player, controller ->
+        val uri = main { player.currentMediaItem!!.localConfiguration!!.uri }
+        val ids = List(84) { "roam-shuffle-$it" }
+        val items = ids.map { MediaItem.Builder().setMediaId(it).setUri(uri).build() }
+        fun order(target: Player) = target.playbackQueueOrder().map { target.getMediaItemAt(it).mediaId }
+
+        fun appendAndCheck(from: Int, until: Int, pinned: String?) {
+            val before = main { order(player) }
+            var firstPublished: List<String>? = null
+            val observer = object : Player.Listener {
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (timeline.windowCount == until && firstPublished == null) firstPublished = order(player)
+                }
+            }
+            main {
+                player.addListener(observer)
+                PlaybackController.appendRoamingMediaItems(controller, items.subList(from, until))
+            }
+            try {
+                await { player.mediaItemCount == until && controller.mediaItemCount == until && order(controller) == order(player) }
+                main {
+                    val applied = order(player)
+                    assertEquals(applied, firstPublished)
+                    assertEquals(before, applied.take(from))
+                    assertEquals(ids.subList(from, until).toSet(), applied.drop(from).toSet())
+                    assertEquals(ids[56], player.currentMediaItem?.mediaId)
+                    assertTrue(player.currentPosition in 11_800L..12_200L)
+                    assertFalse(player.playWhenReady)
+                    assertTrue(player.shuffleModeEnabled)
+                    if (pinned != null) assertEquals(pinned, player.getMediaItemAt(player.nextMediaItemIndex).mediaId)
+                }
+            } finally {
+                main { player.removeListener(observer) }
+            }
+        }
+
+        try {
+            main {
+                TrackRegistry.registerAll(ids.map(::track))
+                field("currentQueueId").set(PlaybackController, Recommender.ROAM_QUEUE_ID)
+                controller.setMediaItems(items.take(60), 56, 12_000L)
+                controller.shuffleModeEnabled = true
+            }
+            await { player.mediaItemCount == 60 && controller.shuffleModeEnabled }
+            main { player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(IntArray(60) { it }, 0L)) }
+            await { order(controller) == ids.take(60) }
+
+            appendAndCheck(from = 60, until = 72, pinned = null)
+            main { PlaybackController.addToQueueNext(testContext, track(ids[59])) }
+            await { controller.getMediaItemAt(controller.nextMediaItemIndex).mediaId == ids[59] }
+            appendAndCheck(from = 72, until = 84, pinned = ids[59])
+        } finally {
+            main { TrackRegistry.forget(ids) }
+        }
+    }
+
+    @Test fun removedManualRoamingTracksStayExcludedAfterColdRestore() = withPlayer(empty = true) { player, controller ->
+        val base = listOf(track("roam-a"), track("roam-b"))
+        val baseUids = base.map(UiTrack::audioUid)
+        val candidates = listOf("manual-tail", "manual-next", "fresh", "after-restore").map { id ->
+            OnlineSong(JSONObject().put("source", "kw").put("songmid", "queue-fixture-$id").put("name", id))
+        }
+        val (tail, next, fresh, afterRestore) = candidates
+        val applyBatch = PlaybackController.javaClass.getDeclaredMethod(
+            "appendRoamingSongs", Player::class.java, List::class.java,
+        ).apply { isAccessible = true }
+        fun awaitQueue(expected: List<String>) {
+            await { uids(player) == expected && uids(controller) == expected }
+        }
+        fun appendBatch(candidate: OnlineSong) {
+            main { applyBatch.invoke(PlaybackController, controller, listOf(tail, next, candidate)) }
+        }
+
+        try {
+            writeQueueSnapshot(base, index = 0, positionMs = null)
+            prefs.edit().putString("queueId", Recommender.ROAM_QUEUE_ID).commit()
+            assertEquals(QueueRestoreResult.Restored, restoreQueue(controller, autoPlay = false))
+            awaitQueue(baseUids)
+            main { PlaybackController.addToQueue(testContext, listOf(UiTrack.fromOnline(tail))) }
+            awaitQueue(baseUids + tail.audioUid)
+            main { PlaybackController.addToQueueNext(testContext, UiTrack.fromOnline(next)) }
+            awaitQueue(listOf(baseUids[0], next.audioUid, baseUids[1], tail.audioUid))
+
+            main { PlaybackController.removeFromQueue(3) }
+            awaitQueue(listOf(baseUids[0], next.audioUid, baseUids[1]))
+            main { PlaybackController.removeFromQueue(1) }
+            awaitQueue(baseUids)
+            val removed = JSONArray(prefs.getString("removedSourceUids", "[]"))
+            assertEquals(listOf(tail.audioUid, next.audioUid), List(removed.length()) { removed.getString(it) })
+
+            appendBatch(fresh)
+            val extended = baseUids + fresh.audioUid
+            awaitQueue(extended)
+            main {
+                PlaybackController.saveQueue(force = true)
+                controller.clearMediaItems()
+                field("currentQueueId").set(PlaybackController, null)
+                field("collectionSource").set(PlaybackController, null)
+                field("lastSavedQueue").set(PlaybackController, null)
+            }
+            awaitQueue(emptyList())
+            assertEquals(QueueRestoreResult.Restored, restoreQueue(controller, autoPlay = false))
+            awaitQueue(extended)
+            appendBatch(afterRestore)
+            val restored = extended + afterRestore.audioUid
+            awaitQueue(restored)
+
+            main { PlaybackController.addToQueue(testContext, listOf(UiTrack.fromOnline(tail))) }
+            awaitQueue(restored + tail.audioUid)
+            main {
+                assertFalse(player.playWhenReady)
+                PlaybackController.clearQueue()
+                assertNull(field("collectionSource").get(PlaybackController))
+            }
+            awaitQueue(emptyList())
+            assertFalse(prefs.contains("removedSourceUids"))
+        } finally {
+            main { TrackRegistry.forget(baseUids + candidates.map(OnlineSong::audioUid)) }
+        }
+    }
+
+    @Test fun removingAManualTrackDoesNotChangeTheOrdinaryCollectionSource() = withPlayer(empty = true) { player, controller ->
+        val base = listOf(track("ordinary-a"), track("ordinary-b"))
+        val baseUids = base.map(UiTrack::audioUid)
+        val manual = track("ordinary-manual")
+        try {
+            writeQueueSnapshot(base, index = 0, positionMs = null)
+            prefs.edit().putString("queueId", "user_playlist.ordinary").commit()
+            assertEquals(QueueRestoreResult.Restored, restoreQueue(controller, autoPlay = false))
+            await { uids(player) == baseUids && uids(controller) == baseUids }
+            main { PlaybackController.addToQueue(testContext, listOf(manual)) }
+            val added = baseUids + manual.audioUid
+            await { uids(player) == added && uids(controller) == added }
+            main { PlaybackController.removeFromQueue(base.size) }
+            await { uids(player) == baseUids && uids(controller) == baseUids }
+            assertFalse(prefs.contains("removedSourceUids"))
+        } finally {
+            main { TrackRegistry.forget(baseUids + manual.audioUid) }
+        }
     }
 
     @Test fun coldShuffleRestoresOnlyTheRequestedNextSlotAndConsumesItOnce() = withPlayer(empty = true, listen = true) { player, controller ->

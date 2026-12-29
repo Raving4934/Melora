@@ -18,9 +18,10 @@ import kotlinx.coroutines.launch
 internal class MusicRoaming(
     private val player: Player,
     private val scope: CoroutineScope,
-    private val load: suspend (List<OnlineSong>, Int) -> List<OnlineSong>,
+    private val load: suspend (List<OnlineSong>, Set<String>, List<Recommender.RoamPage>) -> Recommender.RoamBatch,
     private val append: (List<OnlineSong>) -> Unit,
     private val reportError: (Exception) -> Unit,
+    private val knownUids: () -> List<String>,
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private data class Watermark(val current: PlaybackSlotKey, val tail: PlaybackSlotKey, val count: Int)
@@ -28,14 +29,14 @@ internal class MusicRoaming(
     private var request: Job? = null
     private var attempted: Watermark? = null
     private var nextRequestMs = 0L
-    private var nextRound = 0
+    private var pages = Recommender.firstRoamPages
 
     fun reset() {
         val previous = request
         request = null
         attempted = null
         nextRequestMs = 0L
-        nextRound = 0
+        pages = Recommender.firstRoamPages
         previous?.cancel()
     }
 
@@ -56,32 +57,34 @@ internal class MusicRoaming(
             queued.add(uid)
             OnlineSong.from(TrackRegistry.get(uid)?.raw)?.takeUnless(OnlineSong::isBookChapter)
         }
+        queued.addAll(knownUids())
         attempted = watermark
         nextRequestMs = now + RETRY_INTERVAL_MS
         request = scope.launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext[Job]
             try {
-                val candidates = load(previous, nextRound)
+                val batch = load(previous, queued, pages)
                 if (request !== owner) return@launch
                 if (watermark() == null) {
                     attempted = null
                     return@launch
                 }
 
-                // 用户可能在等推荐时手动增删队列，两份快照里的歌曲都不能插回。
+                // 请求期间手动加入又移除的歌不在前后两份队列里，需同时核对最新移除记录。
                 repeat(player.mediaItemCount) { queued.add(player.getMediaItemAt(it).mediaId) }
-                val additions = candidates.asSequence()
+                queued.addAll(knownUids())
+                val additions = batch.songs.asSequence()
                     .filterNot(OnlineSong::isBookChapter)
                     .filter { queued.add(it.audioUid) }
                     .take(Recommender.ROAM_BATCH)
                     .toList()
-                // 首页也可能只用了发现页候选。足够凑满一批时先复用当前页，避免跳过余下曲目。
-                if (additions.size < Recommender.ROAM_BATCH) nextRound++
                 if (additions.isNotEmpty()) {
                     append(additions)
                     // 队尾变化引发的时间线刷新不算一次新的播放进展。
                     attempted = watermark()
                 }
+                pages = batch.remaining
+                batch.failure?.let { throw it }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

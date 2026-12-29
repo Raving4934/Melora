@@ -47,11 +47,11 @@ class RecommenderLoadingTest {
         val replacement = listOf(song("next-new-song", "next"))
 
         try {
-            OnlineCache.put(boardKey, first)
+            OnlineCache.put(boardKey, SongPage(first, first.size, 1, 1))
             assertEquals(first.map { it.uid }, Recommender.newSongs(context).map { it.uid })
             OnlineCache.clear(Recommender.DISCOVER_NEW_SONGS_KEY)
             Recommender.beginDiscoveryRefresh()
-            Recommender.refreshShared(boardKey, 60_000L, refresh = true) { replacement }
+            Recommender.refreshShared(boardKey, 60_000L, refresh = true) { SongPage(replacement, replacement.size, 1, 1) }
 
             val displayed = mutableListOf<String>()
             val restored = Recommender.newSongs(context, onCached = { displayed += it.map(OnlineSong::uid) })

@@ -21,6 +21,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -31,6 +32,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.ui.discover.RoamSongsPage
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
@@ -43,6 +47,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RecommendationSongsPageTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val visible = mutableStateOf(true)
     private val rows = (1..30).map { index ->
         OnlineSong(JSONObject().put("source", "test").put("songmid", index.toString())
@@ -77,8 +82,8 @@ class RecommendationSongsPageTest {
             if (calls.incrementAndGet() == 1) error("暂时无法加载推荐")
             rows
         }
-        compose.awaitStable(compose.onNodeWithText("点击重试"))
-        compose.onNodeWithText("点击重试").assertIsDisplayed().performClick()
+        compose.awaitStable(compose.onNodeWithText(context.getString(R.string.catalog_retry)))
+        compose.onNodeWithText(context.getString(R.string.catalog_retry)).assertIsDisplayed().performClick()
         assertLastSongWithoutPagination()
         assertEquals(2, calls.get())
     }
@@ -136,13 +141,86 @@ class RecommendationSongsPageTest {
     }
 
     @Test fun idleRoamShowsStartWithoutFetchingOverExistingSongs() {
-        val label = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.recommendation_roam_start)
+        val label = context.getString(R.string.recommendation_roam_start)
         val calls = AtomicInteger()
         show(rows, Recommender.ROAM_QUEUE_ID) { calls.incrementAndGet(); emptyList() }
         compose.awaitStable(compose.onNodeWithText(label))
         compose.onNodeWithText(label).assertIsDisplayed()
         assertLastSongWithoutPagination()
         assertEquals(0, calls.get())
+    }
+
+    @Test fun emptyRoamRetriesFromTheNextPageAndReopeningStartsOver() {
+        val requestedPages = CopyOnWriteArrayList<Int>()
+        val empty = compose.onNodeWithText(context.getString(R.string.recommendation_roam_empty))
+        showRoam(requestedPages)
+
+        compose.awaitStable(empty)
+        assertEquals(listOf(1, 2), requestedPages.toList())
+        retryRoamAndAwaitThirdPageSong()
+        empty.assertDoesNotExist()
+        assertEquals(listOf(1, 2, 3), requestedPages.toList())
+
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(rows[1].name).assertDoesNotExist()
+        compose.runOnIdle { visible.value = true }
+        compose.awaitStable(empty)
+        assertEquals(listOf(1, 2, 3, 1, 2), requestedPages.toList())
+    }
+
+    @Test fun roamRetryKeepsHealthyBoardProgressWhenAnotherBoardFails() {
+        val requestedPages = CopyOnWriteArrayList<Int>()
+        val failed = compose.onNodeWithText(context.getString(R.string.recommendation_load_failed))
+        showRoam(requestedPages, secondaryBoardOffline = true)
+
+        compose.awaitStable(failed)
+        compose.onNodeWithText(context.getString(R.string.recommendation_roam_empty)).assertDoesNotExist()
+        assertEquals(listOf(1, 2), requestedPages.toList())
+        retryRoamAndAwaitThirdPageSong()
+        failed.assertDoesNotExist()
+        assertEquals(listOf(1, 2, 3), requestedPages.toList())
+    }
+
+    private fun showRoam(requestedPages: MutableList<Int>, secondaryBoardOffline: Boolean = false) {
+        val (healthyBoard, secondaryBoard) = Recommender.firstRoamPages.map { it.board }
+        val known = Recommender.RecordingIndex(sequenceOf(rows.first()))
+        val load: suspend (List<Recommender.RoamPage>) -> Recommender.RoamBatch = { pages ->
+            Recommender.buildRoam(emptyList(), emptyList(), known, pages = pages) { cursor ->
+                when {
+                    cursor.board == healthyBoard -> {
+                        requestedPages.add(cursor.page)
+                        val song = when (cursor.page) {
+                            3 -> rows[1]
+                            4 -> rows[2]
+                            else -> rows.first()
+                        }
+                        // 读到第三页后仍留有游标，重进必须丢弃它。
+                        SongPage(listOf(song), total = 4, page = cursor.page, allPage = 4)
+                    }
+                    cursor.board == secondaryBoard && secondaryBoardOffline -> throw IOException("offline")
+                    else -> SongPage(emptyList(), total = 0, page = cursor.page, allPage = 1)
+                }
+            }
+        }
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalSongListState provides shared) {
+                    DetailPageHost(
+                        target = Unit.takeIf { visible.value },
+                        modifier = Modifier.fillMaxSize(),
+                        detail = { RoamSongsPage(onBack = { visible.value = false }, load = load) },
+                    ) { Box(Modifier.fillMaxSize()) }
+                }
+            }
+        }
+    }
+
+    private fun retryRoamAndAwaitThirdPageSong() {
+        val retry = compose.onNodeWithText(context.getString(R.string.catalog_retry))
+        compose.awaitStable(retry)
+        retry.performClick()
+        compose.awaitStable(compose.onNodeWithText(rows[1].name))
     }
 
     private fun show(

@@ -13,6 +13,32 @@ class NextTrackShuffleOrderTest {
     private val initial = intArrayOf(2, 0, 1, 4, 3)
 
     @Test
+    fun roamingBatchKeepsTheExistingOrderAndRandomizesOnlyItsTail() {
+        val newTrackOrders = mutableSetOf<List<Int>>()
+        repeat(25) { seed ->
+            val before = shuffleWithNextTrack(initial, next = 1, seed = seed.toLong())
+            val staged = shuffleWithRoamingTail(before, batchSize = 12, pinnedNext = 1, seed = seed.toLong())
+            val after = staged.cloneAndInsert(initial.size, 12)
+
+            assertEquals(initial.toList(), staged.indices())
+            assertEquals(initial.toList(), after.indices().take(initial.size))
+            assertEquals(1, after.getNextIndex(0))
+            val nextInsertion = after.cloneAndInsert(0, 6)
+            assertEquals(7, nextInsertion.getNextIndex(6))
+            newTrackOrders.add(after.indices().drop(initial.size))
+        }
+        assertTrue(newTrackOrders.size > 1)
+    }
+
+    @Test
+    fun unrelatedQueueEditUsesTheOriginalShuffleRules() {
+        fun original() = DefaultShuffleOrder(initial, 7L)
+        val staged = shuffleWithRoamingTail(original(), batchSize = 12, pinnedNext = null, seed = 7L)
+        assertEquals(original().cloneAndInsert(initial.size, 4).indices(), staged.cloneAndInsert(initial.size, 4).indices())
+        assertEquals(original().cloneAndRemove(0, 1).indices(), staged.cloneAndRemove(0, 1).indices())
+    }
+
+    @Test
     fun pagedInsertionsPreserveExplicitNextAndRandomizeAddedTracks() {
         val newTrackOrders = mutableSetOf<List<Int>>()
         repeat(25) { seed ->

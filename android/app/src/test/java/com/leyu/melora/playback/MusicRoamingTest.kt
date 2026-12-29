@@ -7,6 +7,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.playback.sdk.SongPage
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +34,7 @@ class MusicRoamingTest {
         val queue = Queue(songs)
         val response = CompletableDeferred<List<OnlineSong>>()
         val loads = mutableListOf<List<OnlineSong>>()
-        val roaming = roaming(queue) { previous, _ ->
+        val roaming = roaming(queue) { previous ->
             loads.add(previous)
             response.await()
         }
@@ -68,7 +69,7 @@ class MusicRoamingTest {
         val replacement = song(11)
         val stale = CompletableDeferred<List<OnlineSong>>()
         val queue = Queue(listOf(original))
-        val roaming = roaming(queue) { previous, _ ->
+        val roaming = roaming(queue) { previous ->
             if (previous.single().audioUid == original.audioUid) withContext(NonCancellable) { stale.await() }
             else listOf(song(12))
         }
@@ -88,7 +89,7 @@ class MusicRoamingTest {
         val queue = Queue((14..17).map(::song))
         var calls = 0
         val errors = mutableListOf<Exception>()
-        val roaming = roaming(queue, reportError = { errors.add(it) }) { _, _ ->
+        val roaming = roaming(queue, reportError = { errors.add(it) }) {
             when (++calls) {
                 1 -> emptyList()
                 2 -> error("临时目录异常")
@@ -119,56 +120,133 @@ class MusicRoamingTest {
         assertEquals(song(18).audioUid, queue.uids.last())
     }
 
-    @Test fun oneSongQueueCanRetryNextRoundAfterNaturalRepeatAndResetRestartsPaging() = runBlocking {
+    @Test fun oneSongQueueRetriesAfterCooldownAndResetRestartsPaging() = runBlocking {
         val only = song(20)
         val queue = Queue(listOf(only))
-        val rounds = mutableListOf<Int>()
-        val roaming = roaming(queue) { _, round ->
-            rounds.add(round)
-            if (round == 1) listOf(song(21)) else emptyList()
+        val requests = mutableListOf<String>()
+        val roaming = pagedRoaming(queue) { cursor ->
+            requests += cursor.board
+            if (cursor.board == "17") SongPage(listOf(song(21)), 1, 1, 1)
+            else SongPage(emptyList(), 0, 1, 1)
         }
 
         roaming.check()
         yield()
-        assertEquals(listOf(0), rounds)
+        assertEquals(listOf("93", "17"), requests)
+        assertEquals(listOf(only.audioUid, song(21).audioUid), queue.uids)
         now = 9_000
         roaming.onRepeatedItem()
         roaming.check()
         yield()
-        assertEquals(listOf(0), rounds)
+        assertEquals(listOf("93", "17"), requests)
 
         now = 10_000
         roaming.onRepeatedItem()
         roaming.check()
         yield()
-        assertEquals(listOf(0, 1), rounds)
-        assertEquals(listOf(only.audioUid, song(21).audioUid), queue.uids)
-
+        assertEquals(listOf("93", "17", "16"), requests)
         roaming.reset()
         queue.replace(listOf(song(22)))
         roaming.check()
         yield()
-        assertEquals(listOf(0, 1, 0), rounds)
+        assertEquals(listOf("93", "17", "16", "93", "17"), requests)
     }
 
     @Test fun fullBatchesConsumeTheSamePageBeforeAdvancing() = runBlocking {
         val queue = Queue(listOf(song(0)))
-        val rounds = mutableListOf<Int>()
-        val roaming = roaming(queue) { previous, round ->
-            rounds.add(round)
-            val used = previous.mapTo(hashSetOf(), OnlineSong::audioUid)
-            val first = round * 29 + 1
-            (first until first + 29).map(::song).filterNot { it.audioUid in used }
+        val requests = mutableListOf<String>()
+        val roaming = pagedRoaming(queue) { cursor ->
+            requests += cursor.board
+            val first = if (cursor.board == "93") 1 else 30
+            SongPage((first until first + 29).map(::song), 29, 1, 1)
         }
-
         repeat(4) {
             queue.index = queue.uids.lastIndex
             now += 10_000
             roaming.check()
             yield()
         }
-        assertEquals(listOf(0, 0, 0, 1), rounds)
-        assertEquals((0..41).map { song(it).audioUid }, queue.uids)
+        assertEquals(listOf("93", "93", "93", "17"), requests)
+        assertEquals(42, queue.uids.size)
+        assertTrue(queue.uids.containsAll((0..29).map { song(it).audioUid }))
+        assertEquals(queue.uids.size, queue.uids.distinct().size)
+    }
+
+    @Test fun removedTracksDoNotOccupyTheBatchBeforeFiltering() = runBlocking {
+        val queue = Queue(listOf(song(0)))
+        val removed = (1..12).map(::song)
+        val fresh = (13..24).map(::song)
+        val roaming = pagedRoaming(queue, removed, removed.map(OnlineSong::audioUid)) {
+            SongPage(removed + fresh, 24, 1, 1)
+        }
+        roaming.check()
+        yield()
+        assertEquals((fresh + song(0)).map(OnlineSong::audioUid).toSet(), queue.uids.toSet())
+    }
+
+    @Test fun manualAdditionRemovedWhileLoadingIsNotReinserted() = runBlocking {
+        val playing = song(0)
+        val manual = song(1)
+        val fresh = song(2)
+        val queue = Queue(listOf(playing))
+        val removed = mutableListOf<String>()
+        val response = CompletableDeferred<SongPage>()
+        val roaming = pagedRoaming(queue, known = removed) { response.await() }
+        roaming.check()
+        yield()
+        queue.append(listOf(manual))
+        queue.replace(listOf(playing))
+        removed += manual.audioUid
+        response.complete(SongPage(listOf(manual, fresh), 2, 1, 1))
+        yield()
+        assertEquals(listOf(playing.audioUid, fresh.audioUid), queue.uids)
+    }
+
+    @Test fun failedBoardDoesNotRollBackAnotherBoardsProgress() = runBlocking {
+        val playing = song(0)
+        val fresh = song(1)
+        val queue = Queue(listOf(playing))
+        val calls = mutableListOf<String>()
+        val failures = mutableListOf<Exception>()
+        val roaming = pagedRoaming(queue, onError = { failures += it }) { cursor ->
+            calls += "${cursor.board}/${cursor.page}"
+            when (cursor.board) {
+                "93" -> SongPage(listOf(if (cursor.page == 3) fresh else playing), 3, cursor.page, 3)
+                "17" -> error("offline")
+                else -> SongPage(emptyList(), 0, 1, 1)
+            }
+        }
+        roaming.check()
+        yield()
+        assertEquals(listOf("offline"), failures.map { it.message })
+        assertEquals(listOf(playing.audioUid), queue.uids)
+        now = 10_000
+        roaming.onRepeatedItem()
+        roaming.check()
+        yield()
+        assertEquals(listOf("93/1", "17/1", "16/1", "93/2", "93/3"), calls)
+        assertEquals(listOf(playing.audioUid, fresh.audioUid), queue.uids)
+        assertEquals(1, failures.size)
+    }
+
+    @Test fun networkFailuresDoNotAdvancePageNumbers() = runBlocking {
+        val queue = Queue(listOf(song(0)))
+        val requests = mutableListOf<Recommender.RoamPage>()
+        val failures = mutableListOf<Exception>()
+        val roaming = pagedRoaming(queue, onError = { failures += it }) { cursor ->
+            requests += cursor
+            if (failures.size < 3) error("offline")
+            SongPage(listOf(song(1)), 1, 1, 1)
+        }
+        repeat(4) {
+            now += 10_000
+            roaming.onRepeatedItem()
+            roaming.check()
+            yield()
+        }
+        assertEquals(3, failures.size)
+        assertTrue(requests.all { it.page == 1 && it.received == 0 })
+        assertEquals(listOf(song(0).audioUid, song(1).audioUid), queue.uids)
     }
 
     @Test fun ignoresPausedAndSingleRepeatAndRespectsShuffleOrder() = runBlocking {
@@ -178,7 +256,7 @@ class MusicRoamingTest {
             playWhenReady = false
         }
         var calls = 0
-        val roaming = roaming(queue) { _, _ ->
+        val roaming = roaming(queue) {
             calls++
             (40..100).map(::song)
         }
@@ -208,7 +286,7 @@ class MusicRoamingTest {
         val songs = (100..106).map(::song)
         val queue = Queue(songs)
         val response = CompletableDeferred<List<OnlineSong>>()
-        val roaming = roaming(queue) { _, _ -> response.await() }
+        val roaming = roaming(queue) { response.await() }
         queue.index = 5
         roaming.check()
         yield()
@@ -221,12 +299,24 @@ class MusicRoamingTest {
     private fun CoroutineScope.roaming(
         queue: Queue,
         reportError: (Exception) -> Unit = { throw it },
-        load: suspend (List<OnlineSong>, Int) -> List<OnlineSong>,
-    ) = MusicRoaming(queue.player, this, load, queue::append, reportError, { now })
+        load: suspend (List<OnlineSong>) -> List<OnlineSong>,
+    ) = MusicRoaming(queue.player, this, { previous, _, pages ->
+        Recommender.RoamBatch(load(previous), pages)
+    }, queue::append, reportError, { emptyList() }, { now })
+
+    private fun CoroutineScope.pagedRoaming(
+        queue: Queue,
+        pool: List<OnlineSong> = emptyList(),
+        known: List<String> = emptyList(),
+        onError: (Exception) -> Unit = { throw it },
+        load: suspend (Recommender.RoamPage) -> SongPage,
+    ) = MusicRoaming(queue.player, this, { previous, blocked, pages ->
+        Recommender.buildRoam(pool, previous, Recommender.RecordingIndex(), blocked, pages, loadMore = load)
+    }, queue::append, onError, { known }, { now })
 
     private fun song(id: Int, book: Boolean = false) = OnlineSong(
         JSONObject().put("source", "kw").put("songmid", "roaming-fixture-$id")
-            .put("name", "合成曲目 $id").put("isBookChapter", book),
+            .put("name", "合成曲目 $id").put("singer", "歌手 $id").put("isBookChapter", book),
     )
 
     private inner class Queue(songs: List<OnlineSong>) {
