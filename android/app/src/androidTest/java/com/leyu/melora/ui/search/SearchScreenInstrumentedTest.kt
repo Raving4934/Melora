@@ -6,10 +6,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -28,10 +31,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
@@ -432,7 +438,7 @@ class SearchScreenInstrumentedTest {
         cachePage(2, allPages = 3)
         cachePage(3, "第三页匹配歌曲", allPages = 3)
         openSearch()
-        val more = compose.onNode(hasText("当前页暂无匹配内容，上滑继续查找") and hasClickAction())
+        val more = compose.onNode(hasText("当前页暂无匹配内容，点击继续查找") and hasClickAction())
         compose.awaitStable(more)
         more.performClick()
         compose.awaitStable(compose.onNodeWithText("第三页匹配歌曲"))
@@ -444,7 +450,7 @@ class SearchScreenInstrumentedTest {
         cachePage(2, allPages = 3)
         cachePage(3, "第三页匹配歌曲", allPages = 3)
         openSearch()
-        compose.awaitStable(compose.onNodeWithText("当前页暂无匹配内容，上滑继续查找"))
+        compose.awaitStable(compose.onNodeWithText("当前页暂无匹配内容，点击继续查找"))
         compose.onNodeWithText("第三页匹配歌曲").assertDoesNotExist()
         resultsList().performTouchInput { swipeUp() }
         compose.awaitStable(compose.onNodeWithText("第三页匹配歌曲"))
@@ -555,6 +561,44 @@ class SearchScreenInstrumentedTest {
         compose.awaitStable(compose.onNodeWithText("测试歌单 41"))
         continueSearch.assertDoesNotExist()
         loading.assertDoesNotExist()
+    }
+
+    @Test fun shortPlaylistGridAllowsKeyboardContinuationAfterAFilteredPage() {
+        val pages = showPlaylists(1..1)
+        val loading = compose.onNodeWithText("正在加载…")
+        compose.awaitStable(loading)
+        compose.runOnIdle {
+            assertEquals(listOf(2), pages.requests)
+            pages.complete(SearchResults(page = 2, hasMore = true))
+        }
+        val more = compose.onNode(hasText("继续查找") and hasClickAction())
+        compose.awaitStable(more)
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.runOnIdle {
+            assertEquals(listOf(2), pages.requests)
+            assertFalse(pages.list.canScrollBackward)
+            assertFalse(pages.list.canScrollForward)
+        }
+
+        val host = (more.fetchSemanticsNode().root as ViewRootForTest).view
+        val wasInTouchMode = compose.runOnUiThread { host.isInTouchMode }
+        try {
+            compose.runOnUiThread { host.requestFocusFromTouch() }
+            compose.waitUntil(5_000) { compose.runOnUiThread { !host.isInTouchMode } }
+            more.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+            more.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+            compose.awaitStable(loading)
+            compose.onNodeWithText("测试歌单 1").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(listOf(2, 3), pages.requests)
+                pages.complete(SearchResults(page = 3, playlists = listOf(playlist(2)), hasMore = false))
+            }
+            compose.awaitStable(compose.onNodeWithText("测试歌单 2"))
+            more.assertDoesNotExist()
+            loading.assertDoesNotExist()
+        } finally {
+            if (wasInTouchMode) InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+        }
     }
 
     private fun showPlaylists(firstPage: IntRange): PlaylistPages {

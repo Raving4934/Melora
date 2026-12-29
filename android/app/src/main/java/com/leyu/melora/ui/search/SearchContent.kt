@@ -29,6 +29,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,7 +115,14 @@ internal fun SearchResultsContent(
     val source = if (category == SearchCategory.Audiobook) sourceAliasDisplay("kw", "酷我")
         else sourceAliasDisplay(selectedPlatform.id, selectedPlatform.label)
     val footerKey = if (songResults) results.songs.size else results.playlists.size
-    val canContinue = results.isEmpty && results.hasMore && !loading && error == null
+    val shortList by remember(listState, footerKey) {
+        derivedStateOf {
+            // 必须等当前批次的页脚完成布局，避免把首次测量前误判成短列表。
+            !listState.canScrollForward && !listState.canScrollBackward &&
+                listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == footerKey
+        }
+    }
+    val canContinue = results.hasMore && !loading && error == null && (results.isEmpty || shortList)
     LoadMoreOnScroll(
         listState, enabled = results.hasMore && error == null, loading = loading,
         contentCount = footerKey,
@@ -178,11 +188,12 @@ internal fun SearchResultsContent(
                         val status = when {
                             error != null -> "加载失败，点击重试"
                             loading -> "正在加载…"
+                            canContinue && !results.isEmpty -> "继续查找"
                             canContinue && category == SearchCategory.Playlist -> "当前页暂无可显示的歌单，点击继续查找"
-                            results.isEmpty -> "当前页暂无匹配内容，上滑继续查找"
+                            canContinue -> "当前页暂无匹配内容，点击继续查找"
                             else -> null
                         }
-                        if (status != null) Text(status, fontSize = 13.sp, color = TextSub)
+                        if (status != null) Text(status, fontSize = 13.sp, color = if (canContinue) BrandBlue else TextSub)
                     }
                 }
             }
