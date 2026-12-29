@@ -72,6 +72,20 @@ class DownloadRecordSheetTest {
         compose.runOnIdle { assertTrue(actions.isEmpty()) }
     }
 
+    @Test fun completedDownloadShowsPlaybackWithoutRepeatingTheFilename() {
+        val fileName = "示例 - 歌手.flac"
+        val detail = "已下载（实际音质 flac24bit）"
+        show(DownloadCenter.Status.Done, fileName, detail)
+        acrossThemes {
+            compose.onNodeWithText("示例").assertIsDisplayed()
+            compose.onNodeWithText(detail).assertIsDisplayed()
+            compose.onNodeWithText(fileName, substring = true).assertDoesNotExist()
+            compose.onNodeWithText("立即播放").assertIsDisplayed().assertHasClickAction()
+        }
+        compose.onNodeWithText("立即播放").performClick()
+        compose.runOnIdle { assertEquals(listOf("play"), actions) }
+    }
+
     @Test fun completedFileRequiresExplicitConfirmationAndCanBeCancelled() {
         show(DownloadCenter.Status.Done, "audio.flac")
         requestFileDeletion()
@@ -85,6 +99,7 @@ class DownloadRecordSheetTest {
 
     @Test fun failedTaskWithAFileRequiresConfirmationInShortWindow() {
         show(DownloadCenter.Status.Failed, "old.flac", fontScale = 1.8f)
+        compose.onNodeWithText("old.flac").assertIsDisplayed()
         requestFileDeletion()
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
             compose.onNodeWithText(context.getString(R.string.audio_delete_cancel)).performScrollTo().assertIsDisplayed()
@@ -111,7 +126,7 @@ class DownloadRecordSheetTest {
     @Test fun removingACompletedRecordKeepsItsFile() {
         show(DownloadCenter.Status.Done, "audio.flac")
         compose.onNodeWithText("下载音频").assertDoesNotExist()
-        compose.onNodeWithText("删除本地文件").assertHasClickAction()
+        compose.onNodeWithText(context.getString(R.string.audio_delete_action)).assertHasClickAction()
         compose.onNodeWithText("仅移除下载记录").performScrollTo()
             .assertTextContains("保留本地音频文件", substring = true).performClick()
         compose.runOnIdle { assertEquals(listOf("remove"), actions) }
@@ -119,7 +134,7 @@ class DownloadRecordSheetTest {
 
     @Test fun failedDownloadWithoutAFileOnlyOffersRecordRemoval() {
         show(DownloadCenter.Status.Failed)
-        compose.onNodeWithText("删除本地文件").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.audio_delete_action)).assertDoesNotExist()
         compose.onNodeWithText("移除失败记录").assertHasClickAction()
         compose.onNodeWithText("重试下载").assertTextEquals("重试下载").performClick()
         compose.runOnIdle { assertEquals(listOf("retry"), actions) }
@@ -176,7 +191,7 @@ class DownloadRecordSheetTest {
             val layout = layouts.single()
             assertTrue(layout.lineCount > 1)
             assertFalse(layout.hasVisualOverflow)
-            compose.onNodeWithText("删除本地文件").performScrollTo().assertIsDisplayed().assertHasClickAction()
+            compose.onNodeWithText(context.getString(R.string.audio_delete_action)).performScrollTo().assertIsDisplayed().assertHasClickAction()
             hideDetails.performScrollTo().performClick()
             diagnostic.assertDoesNotExist()
             compose.onNodeWithText("重试下载").performScrollTo().performClick()

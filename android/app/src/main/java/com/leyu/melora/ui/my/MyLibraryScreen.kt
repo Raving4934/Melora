@@ -2660,7 +2660,7 @@ internal fun DownloadRecordSheet(
         title = record.name, subtitle = subtitle, cover = song?.img,
         fallback = DuotoneIcons.Download, failed = failed, onDismiss = onDismiss,
     ) { closeSheet ->
-        record.fileName?.takeIf { it.isNotBlank() && it !in subtitle }?.let { filename ->
+        record.fileName?.takeIf { (failed || transferring) && it.isNotBlank() && it !in subtitle }?.let { filename ->
             Text(filename, color = currentMeloraSheetPalette().textSub, fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         }
