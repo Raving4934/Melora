@@ -27,16 +27,20 @@ import org.junit.runner.RunWith
 class LyricCacheInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = FixtureContext(instrumentation.targetContext)
+    private var localMediaBinding: AutoCloseable? = null
 
     @Before fun setup() = runBlocking {
         LyricRepository.clear(context)
-        LocalMediaStore.init(context)
+        localMediaBinding = bindLocalMediaIndex(context)
         LocalMediaStore.clear()
     }
 
     @After fun cleanup() = runBlocking {
-        LyricRepository.clear(context)
-        LocalMediaStore.clear()
+        try {
+            LyricRepository.clear(context)
+        } finally {
+            localMediaBinding?.close()
+        }
         context.root.deleteRecursively()
         Unit
     }

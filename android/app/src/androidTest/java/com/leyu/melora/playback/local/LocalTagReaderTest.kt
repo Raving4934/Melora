@@ -18,6 +18,7 @@ import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DownloadMetadataWriter
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.bindLocalMediaIndex
 import com.leyu.melora.playback.detectAudioExtension
 import com.leyu.melora.playback.inspectDownloadAudio
 import com.leyu.melora.playback.libraryBackup
@@ -69,6 +70,7 @@ class LocalTagReaderTest {
     private lateinit var context: Context
     private lateinit var cacheRoot: File
     private lateinit var filesRoot: File
+    private var localMediaBinding: AutoCloseable? = null
 
     @Before
     fun setUp() {
@@ -79,14 +81,14 @@ class LocalTagReaderTest {
         cacheRoot.mkdirs()
         filesRoot.mkdirs()
         context = IsolatedContext(target, cacheRoot, filesRoot)
-        resetIndex()
+        localMediaBinding = bindLocalMediaIndex(context)
         LocalTagReader.clearCoverCache(context)
     }
 
     @After
     fun tearDown() {
         val _ = runCatching { LocalTagReader.clearCoverCache(context) }
-        resetIndex()
+        localMediaBinding?.close()
         cacheRoot.deleteRecursively()
         filesRoot.deleteRecursively()
     }

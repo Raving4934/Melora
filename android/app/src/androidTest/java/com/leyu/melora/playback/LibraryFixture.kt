@@ -1,8 +1,11 @@
 package com.leyu.melora.playback
 
+import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.local.LocalMediaStore
+import com.leyu.melora.playback.local.LocalSong
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -21,6 +24,34 @@ internal fun physicalLibraryFile(file: File): File {
 
 internal fun readLibraryFixture(file: File): JSONObject =
     LibraryDatabase.read(physicalLibraryFile(file)).apply { remove(UserLibrary.RECOVERY_ID) }
+
+/** 绑定独立本地索引。调用方在删除夹具目录前退出绑定。 */
+internal fun bindLocalMediaIndex(context: Context): AutoCloseable = LocalMediaStore.withIndexLock {
+    val store = LocalMediaStore
+    val savedFields = listOf("appContext", "index", "indexNeedsRead", "diskBlocks", "durableBeforeEnrichment")
+        .map { store.javaClass.getDeclaredField(it).apply { isAccessible = true } }
+        .associateWith { it.get(store) }
+    @Suppress("UNCHECKED_CAST")
+    val songs = store.javaClass.getDeclaredField("_songs").apply { isAccessible = true }
+        .get(store) as MutableStateFlow<List<LocalSong>>
+    val previousSongs = songs.value
+    val previousScanning = store.isScanning.value
+    val restore = AutoCloseable {
+        store.withIndexLock {
+            savedFields.forEach { (field, value) -> field.set(store, value) }
+            songs.value = previousSongs
+            store.setScanning(previousScanning)
+        }
+    }
+    try {
+        store.init(context)
+        store.setScanning(false)
+        restore
+    } catch (failure: Throwable) {
+        restore.close()
+        throw failure
+    }
+}
 
 /** 临时绑定用户库。调用方在绑定和关闭前排空已提交的后台写入。 */
 internal fun bindLibraryDatabase(file: File?): AutoCloseable =

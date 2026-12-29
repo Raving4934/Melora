@@ -1,6 +1,7 @@
 package com.leyu.melora.ui.my
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.MusicTaste
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.bindLocalMediaIndex
 import com.leyu.melora.playback.readLibraryFixture
 import com.leyu.melora.playback.toJson
 import com.leyu.melora.playback.withLibraryDatabase
@@ -54,6 +56,7 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import com.leyu.melora.ui.withDialogViewport
 import java.io.File
+import java.nio.file.Files
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
@@ -530,23 +533,29 @@ class LibraryPresentationTest {
     @Test fun recentStackSkipsBrokenImagesAndShowsLateAndEmbeddedCovers(): Unit = runBlocking {
         val previous = UserLibrary.recents.value
         val previousClock = compose.mainClock.autoAdvance
-        val index = LocalMediaStore.songs.value
         val theme = MeloraSettings.themeMode.value
         val ink = MeloraSettings.eInkMode.value
         val visible = mutableStateOf(true)
-        val audio = File(context.cacheDir, "$id.mp3")
-        val green = File(context.cacheDir, "$id.png")
         val delayed = OnlineSong(JSONObject().put("source", "fixture").put("songmid", id))
         val release = CompletableDeferred<Unit>()
         ImageServer().use { server ->
+            val directory = Files.createTempDirectory(context.cacheDir.toPath(), "recent-covers-").toFile()
+            val indexContext = object : ContextWrapper(context) {
+                override fun getApplicationContext() = this
+                override fun getFilesDir() = directory
+            }
+            val audio = File(directory, "$id.mp3")
+            val green = File(directory, "$id.png")
+            var localMediaBinding: AutoCloseable? = null
             try {
+                localMediaBinding = bindLocalMediaIndex(indexContext)
                 InstrumentationRegistry.getInstrumentation().context.assets.open("audio/fixture-128.mp3").use { input ->
                     audio.outputStream().use(input::copyTo)
                 }
                 Id3Writer.write(audio, null, null, null, server.replacementPng, null)
                 val local = LocalSong(id, android.net.Uri.fromFile(audio).toString(), "内嵌封面", "", "",
-                    1000, audio.length(), "audio/mpeg", 44100, 128000, 1, 1, folder = context.cacheDir.path)
-                LocalMediaStore.replaceAll(index + local)
+                    1000, audio.length(), "audio/mpeg", 44100, 128000, 1, 1, folder = directory.path)
+                LocalMediaStore.replaceAll(listOf(local))
                 green.writeBytes(server.renderPng(0xff00ff00.toInt()))
                 server.response = ImageServer.Response(server.renderPng(0xffff00ff.toInt()))
                 fun fileSong(file: File) = OnlineSong(JSONObject().put("source", "fixture")
@@ -560,7 +569,7 @@ class LibraryPresentationTest {
                     }
                 }
                 withTimeout(5_000) { started.await() }
-                UserLibrary.recents.value = listOf(fileSong(File(context.cacheDir, "$id-missing")), delayed,
+                UserLibrary.recents.value = listOf(fileSong(File(directory, "$id-missing")), delayed,
                     local.toOnlineSong(), fileSong(green))
                 compose.setContent { RecentCoverTestHome(visible) }
                 val card = compose.onNodeWithTag("library-recent-songs")
@@ -621,13 +630,15 @@ class LibraryPresentationTest {
             } finally {
                 release.complete(Unit)
                 compose.mainClock.autoAdvance = previousClock
-                compose.runOnIdle { visible.value = false }
-                MeloraSettings.themeMode.value = theme
-                MeloraSettings.eInkMode.value = ink
-                LocalMediaStore.replaceAll(index)
-                UserLibrary.recents.value = previous
-                audio.delete()
-                green.delete()
+                try {
+                    compose.runOnIdle { visible.value = false }
+                } finally {
+                    MeloraSettings.themeMode.value = theme
+                    MeloraSettings.eInkMode.value = ink
+                    UserLibrary.recents.value = previous
+                    localMediaBinding?.close()
+                    directory.deleteRecursively()
+                }
             }
         }
     }

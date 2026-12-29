@@ -32,6 +32,7 @@ import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.bindLibraryDatabase
+import com.leyu.melora.playback.bindLocalMediaIndex
 import com.leyu.melora.releaseAudioCacheFixture
 import com.leyu.melora.ui.local.LocalDeletionAttempt
 import com.leyu.melora.ui.local.LocalDeletionOperations
@@ -69,6 +70,7 @@ class LocalMediaScannerInstrumentedTest {
     private val provider get() = context.provider
     private var previousController: Any? = null
     private var libraryBinding: AutoCloseable? = null
+    private var localMediaBinding: AutoCloseable? = null
 
     @Before
     fun isolateFixture() {
@@ -83,21 +85,16 @@ class LocalMediaScannerInstrumentedTest {
         }
         LocalMediaStore.withIndexLock { _ ->
             synchronized(BackupStateLock.monitor) {
-                for (owner in listOf(LocalMediaStore, MeloraSettings)) {
-                    owner.javaClass.declaredFields.filter {
-                        MutableStateFlow::class.java.isAssignableFrom(it.type)
-                    }.forEach { declared ->
-                        declared.isAccessible = true
-                        @Suppress("UNCHECKED_CAST")
-                        val flow = declared.get(owner) as MutableStateFlow<Any?>
-                        savedFlows += flow to flow.value
-                    }
+                MeloraSettings.javaClass.declaredFields.filter {
+                    MutableStateFlow::class.java.isAssignableFrom(it.type)
+                }.forEach { declared ->
+                    declared.isAccessible = true
+                    @Suppress("UNCHECKED_CAST")
+                    val flow = declared.get(MeloraSettings) as MutableStateFlow<Any?>
+                    savedFlows += flow to flow.value
                 }
                 libraryBinding = bindLibraryDatabase(context.filesDir.resolve(LibraryDatabase.NAME))
-                for (name in listOf("appContext", "index", "durableBeforeEnrichment")) {
-                    saveField(LocalMediaStore, name)
-                }
-                LocalMediaStore.init(context)
+                localMediaBinding = bindLocalMediaIndex(context)
                 MeloraSettings.localUseMediaStore.value = false
                 MeloraSettings.localExcludeShort.value = false
                 MeloraSettings.localExcludeSmall.value = false
@@ -116,6 +113,7 @@ class LocalMediaScannerInstrumentedTest {
             synchronized(BackupStateLock.monitor) {
                 savedFields.forEach { (owner, field, value) -> field.set(owner, value) }
                 savedFlows.forEach { (flow, value) -> flow.value = value }
+                localMediaBinding?.close()
                 libraryBinding?.close()
             }
         }

@@ -45,6 +45,7 @@ class DownloadQualityInstrumentedTest {
     private val tree get() = DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.download-fixture", "root")
     private val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "download-quality-test")
         .put("name", "Fixture").put("singer", "Test Artist").put("albumName", "Fixture Album").put("interval", "00:01"))
+    private var localMediaBinding: AutoCloseable? = null
 
     @Before fun setup() {
         resetDownloadCenterStorage()
@@ -59,20 +60,23 @@ class DownloadQualityInstrumentedTest {
         MeloraSettings.downloadFileNameFormat.value = "song-artist"
         DownloadCenter.init(context.filesDir)
         DownloadCenter.remove(song.uid)
-        LocalMediaStore.init(context)
+        localMediaBinding = bindLocalMediaIndex(context)
         LocalMediaStore.clear()
         SourceResolver.clearCache()
     }
 
     @After fun cleanup() {
-        DownloadCenter.remove(song.uid)
-        LocalMediaStore.clear()
-        SourceResolver.clearCache()
-        runBlocking { releaseAudioCacheFixture() }
-        context.getSystemService(android.app.NotificationManager::class.java)?.cancel(song.uid.hashCode())
-        context.contentResolver.call(tree, "reset", null, null)
-        context.getSharedPreferences(MeloraSettings.PREFS, 0).edit().clear().commit()
-        resetDownloadCenterStorage()
+        try {
+            DownloadCenter.remove(song.uid)
+            SourceResolver.clearCache()
+            runBlocking { releaseAudioCacheFixture() }
+            context.getSystemService(android.app.NotificationManager::class.java)?.cancel(song.uid.hashCode())
+            context.contentResolver.call(tree, "reset", null, null)
+            context.getSharedPreferences(MeloraSettings.PREFS, 0).edit().clear().commit()
+            resetDownloadCenterStorage()
+        } finally {
+            localMediaBinding?.close()
+        }
         context.root.deleteRecursively()
     }
 

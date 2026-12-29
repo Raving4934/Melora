@@ -64,6 +64,7 @@ class DownloadTransferInstrumentedTest {
     private val scriptStore by lazy { LxScriptStore(context) }
     private val tree get() = DocumentsContract.buildTreeDocumentUri("${instrumentation.context.packageName}.download-fixture", "root")
     private val songs = mutableSetOf<String>()
+    private var localMediaBinding: AutoCloseable? = null
 
     @Before fun setup() = runBlocking<Unit> {
         // 前面的 Service 用例可能创建全局缓存；先退役，避免本组首例复用其它目录的完整音频。
@@ -82,24 +83,26 @@ class DownloadTransferInstrumentedTest {
         MeloraSettings.downloadEmbedLyric.value = false
         MeloraSettings.downloadFileNameFormat.value = "song-artist"
         DownloadCenter.init(context.filesDir)
-        LocalMediaStore.init(context)
-        LocalMediaStore.clear()
+        localMediaBinding = bindLocalMediaIndex(context)
         SourceResolver.clearCache()
         LxScriptPool.reload(context)
     }
 
     @After fun cleanup() = runBlocking<Unit> {
-        songs.forEach(DownloadCenter::remove)
-        songs.clear()
-        LocalMediaStore.clear()
-        SourceResolver.clearCache()
-        scriptStore.list().forEach { scriptStore.remove(it.id) }
-        LxScriptPool.reload(context)
-        releaseAudioCacheFixture()
-        context.contentResolver.call(tree, "reset", null, null)
-        context.getSharedPreferences(MeloraSettings.PREFS, 0).edit().clear().commit()
-        // DownloadCenter.init 是进程级单次初始化，不能让下一组测试继续写已删除的夹具目录。
-        resetDownloadCenterStorage()
+        try {
+            songs.forEach(DownloadCenter::remove)
+            songs.clear()
+            SourceResolver.clearCache()
+            scriptStore.list().forEach { scriptStore.remove(it.id) }
+            LxScriptPool.reload(context)
+            releaseAudioCacheFixture()
+            context.contentResolver.call(tree, "reset", null, null)
+            context.getSharedPreferences(MeloraSettings.PREFS, 0).edit().clear().commit()
+            // DownloadCenter.init 是进程级单次初始化，不能让下一组测试继续写已删除的夹具目录。
+            resetDownloadCenterStorage()
+        } finally {
+            localMediaBinding?.close()
+        }
         context.root.deleteRecursively()
     }
 
