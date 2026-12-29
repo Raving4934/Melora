@@ -182,8 +182,9 @@ private class GaplessMp3Extractor(
     private var index: IndexSeekMap? = null
     private var anchorUs = C.TIME_UNSET
     private var correctionUs = 0L
-    private var discardUntilUs = 0L
-    private var discard = false
+    private var discardUntilUs = C.TIME_UNSET
+    private val discard get() = discardUntilUs != C.TIME_UNSET
+    private var scanInput: ExtractorInput? = null
 
     override fun init(output: ExtractorOutput) {
         if (!local) return super.init(output)
@@ -236,26 +237,43 @@ private class GaplessMp3Extractor(
             }
             if (!discard) super.sampleMetadata(time, flags, size, offset, cryptoData)
             if (discard && time >= discardUntilUs) {
-                discard = false
-                stream?.setMp3ScanReadAhead?.invoke(false)
+                stopScan()
                 persistent?.save()
             }
         }
     }
 
+    private fun stopScan() {
+        discardUntilUs = C.TIME_UNSET
+        if (scanInput == null) return
+        scanInput = null
+        stream?.setMp3ScanReadAhead?.invoke(false)
+    }
+
     override fun seek(position: Long, timeUs: Long) {
         anchorUs = index?.getTimeUs(position) ?: C.TIME_UNSET
-        discardUntilUs = timeUs - 100_000L
-        discard = anchorUs != C.TIME_UNSET && anchorUs < discardUntilUs
-        stream?.setMp3ScanReadAhead?.invoke(discard)
+        val targetUs = timeUs - 100_000L
+        if (anchorUs != C.TIME_UNSET && anchorUs < targetUs) {
+            discardUntilUs = targetUs
+        } else {
+            stopScan()
+        }
         super.seek(position, timeUs)
     }
 
-    // Media3 1.11.2 对部分编码器重复补偿 529 帧（androidx/media#3425），仅修改首帧探测副本。
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
-        if (!readingHeader) return super.read(input, seekPosition).also {
-            if (it == RESULT_END_OF_INPUT) persistent?.save()
+        // 读失败续传时 Media3 会重开数据源并替换输入，但不一定再次调用 seek。
+        if (discard && stream != null && scanInput !== input) {
+            scanInput = input
+            stream.setMp3ScanReadAhead(true)
         }
+        if (!readingHeader) return super.read(input, seekPosition).also {
+            if (it == RESULT_END_OF_INPUT) {
+                stopScan()
+                persistent?.save()
+            }
+        }
+        // Media3 1.11.2 对部分编码器重复补偿 529 帧（androidx/media#3425），仅修改首帧探测副本。
         inputSize = input.length
         val headerInput = object : ExtractorInput by input {
             override fun peekFully(target: ByteArray, offset: Int, length: Int) {
@@ -267,6 +285,7 @@ private class GaplessMp3Extractor(
     }
 
     override fun release() {
+        stopScan()
         persistent?.save()
         super.release()
     }

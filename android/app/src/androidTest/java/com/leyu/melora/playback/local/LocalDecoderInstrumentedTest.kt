@@ -14,6 +14,7 @@ import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.RenderersFactory
@@ -256,6 +257,44 @@ class LocalDecoderInstrumentedTest {
         } finally {
             source.close()
         }
+    }
+
+    @Test fun mp3ScanResumesBlockReadsAfterAnInterruptedSeek() {
+        // 48 kHz 单声道，每个静音帧 24 ms。长度超过初次加载区间，定位到末秒时仍需补扫。
+        val frameCount = 2_048
+        val frame = ByteBuffer.allocate(768).putInt(0xfffbd4c0.toInt()).array()
+        val file = root.resolve("retry.mp3")
+        file.outputStream().buffered().use { out -> repeat(frameCount) { out.write(frame) } }
+        var blocks = 0
+        var interrupted = false
+        var resumedAt = 0L
+        val sources = DataSource.Factory {
+            val source = factory.createDataSource()
+            source.addTransferListener(object : TransferListener {
+                override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                    if (interrupted) resumedAt = dataSpec.position
+                }
+                override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+                override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+                    if (bytesTransferred == 64 * 1024) blocks++
+                }
+            })
+            object : DataSource by source {
+                override fun getResponseHeaders() = source.responseHeaders
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (!interrupted && blocks == 3) {
+                        interrupted = true
+                        throw IOException("中断补扫")
+                    }
+                    return source.read(buffer, offset, length)
+                }
+            }
+        }
+        val bytes = play(listOf(file), listOf(null), startMs = frameCount * 24L - 1_000, sources = sources)
+        assertTrue("补扫中断后应从文件中途续读", resumedAt > 0L)
+        assertEquals(48_000L * 2, bytes)
+        assertTrue("续读时未恢复块预读", blocks > 3)
     }
 
     @Test fun opusSeekAfterReadingToEndKeepsTheLastPageAligned() {
@@ -807,6 +846,7 @@ class LocalDecoderInstrumentedTest {
         clips: List<CueTrack> = emptyList(),
         seekWhenReady: Boolean = false,
         expectedDurationMs: Long? = null,
+        sources: DataSource.Factory = factory,
         checkSelected: ((Format) -> Unit)? = null,
     ): Long {
         val items = files.mapIndexed { index, file ->
@@ -850,7 +890,7 @@ class LocalDecoderInstrumentedTest {
                     }.toTypedArray()
                 }
                 player = ExoPlayer.Builder(context, measuring)
-                    .setMediaSourceFactory(playbackSources(factory)).build()
+                    .setMediaSourceFactory(playbackSources(sources)).build()
                 player.volume = 0f
                 player.addAnalyticsListener(object : AnalyticsListener {
                     override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
