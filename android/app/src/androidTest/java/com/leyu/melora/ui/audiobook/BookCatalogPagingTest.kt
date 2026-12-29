@@ -145,10 +145,10 @@ class BookCatalogPagingTest {
         val original = compose.onNodeWithText("测试作品 1", useUnmergedTree = true)
         try {
             compose.awaitStable(original)
-            compose.mainClock.autoAdvance = false
             compose.runOnIdle { selectedKey.value = pendingKey }
-            repeat(3) { compose.mainClock.advanceTimeByFrame() }
-            compose.waitUntil(5_000) { calls.isNotEmpty() }
+            // 先让 Compose 接续磁盘缓存读取，等首页请求确实发出后再手动推进动画。
+            compose.waitUntil("未缓存榜单请求首页", 5_000) { calls.isNotEmpty() }
+            compose.mainClock.autoAdvance = false
             original.assertIsDisplayed()
 
             compose.mainClock.advanceTimeBy(1_000)

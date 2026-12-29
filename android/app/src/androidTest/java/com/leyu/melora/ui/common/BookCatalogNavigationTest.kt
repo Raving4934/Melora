@@ -88,7 +88,7 @@ class BookCatalogNavigationTest {
             Box(Modifier.widthIn(max = 440.dp).fillMaxSize()) { content() }
         },
         standalone: Boolean = false,
-        waitForPicker: Boolean = true,
+        waitForLoadedCatalog: Boolean = true,
         restoration: StateRestorationTester? = null,
         load: suspend (Int) -> KwBookApi.BookChapters = ::page,
     ) {
@@ -111,7 +111,7 @@ class BookCatalogNavigationTest {
         }
         if (restoration == null) compose.setContent(content) else restoration.setContent(content)
         compose.waitUntil(5_000) { requests.contains(1) }
-        if (waitForPicker) compose.awaitStable(compose.onNodeWithTag("book-chapter-picker-trigger"))
+        if (waitForLoadedCatalog) awaitReadyPicker()
     }
 
     @Composable
@@ -126,11 +126,15 @@ class BookCatalogNavigationTest {
         }
     }
 
-    private fun queryField(): SemanticsNodeInteraction {
-        // 骨架入口沿用真实按钮的标签和尺寸，目录加载完毕后才可点击。
+    private fun awaitReadyPicker(): SemanticsNodeInteraction {
+        // 骨架入口沿用真实按钮的标签和尺寸，只有启用状态才表示操作栏已加载。
         val picker = compose.onNode(hasTestTag("book-chapter-picker-trigger") and isEnabled())
         compose.awaitStable(picker)
-        picker.performClick()
+        return picker
+    }
+
+    private fun queryField(): SemanticsNodeInteraction {
+        awaitReadyPicker().performClick()
         val drawer = compose.onNodeWithTag("book-chapter-picker")
         compose.awaitStable(drawer)
         val field = compose.onNodeWithTag("book-chapter-query")
@@ -181,7 +185,7 @@ class BookCatalogNavigationTest {
         OnlineCache.clear(directoryCacheKey)
         OnlineCache.put(searchCacheKey, KwBookApi.BookPage(listOf(original, alternative), hasMore = false))
         try {
-            show(waitForPicker = false) { throw failure }
+            show(waitForLoadedCatalog = false) { throw failure }
             val search = compose.onNodeWithText("搜索其他版本")
             compose.awaitStable(search)
             compose.onNodeWithText(checkNotNull(failure.message)).assertIsDisplayed()
@@ -206,7 +210,7 @@ class BookCatalogNavigationTest {
 
     @Test fun restrictedBookKeepsSearchActionReachableInTabletDetail() {
         val failure = KwBookUnavailableException(restricted = true)
-        show(viewport = { TabletViewport(it) }, standalone = true, waitForPicker = false) { throw failure }
+        show(viewport = { TabletViewport(it) }, standalone = true, waitForLoadedCatalog = false) { throw failure }
         compose.awaitStable(compose.onNodeWithTag("playlist-wide-detail"))
         val list = compose.onNodeWithTag("collection-song-list")
         list.performScrollToNode(hasText("搜索其他版本"))
@@ -217,7 +221,7 @@ class BookCatalogNavigationTest {
 
     @Test fun transientBookFailureCanBeRetriedWithoutSuggestingOtherVersions() {
         var attempts = 0
-        show(waitForPicker = false) { number ->
+        show(waitForLoadedCatalog = false) { number ->
             if (attempts++ == 0) error("目录暂时连不上")
             page(number)
         }
@@ -365,13 +369,7 @@ class BookCatalogNavigationTest {
             jump(1000)
             compose.waitUntil(5_000) { requests.contains(10) }
             // 加载时入口保持原字宽，仍允许选择新目标取消旧请求。
-            val pendingPicker = compose.onNodeWithTag("book-chapter-picker-trigger")
-            compose.awaitStable(pendingPicker)
-            pendingPicker.performClick()
-            val drawer = compose.onNodeWithTag("book-chapter-picker")
-            compose.awaitStable(drawer)
-            val field = compose.onNodeWithTag("book-chapter-query")
-            compose.awaitStable(field)
+            val field = queryField()
             field.performTextReplacement("400")
             field.performImeAction()
             awaitChapter(400)
@@ -385,7 +383,7 @@ class BookCatalogNavigationTest {
     @Test fun initialSkeletonUsesTheSameRowGeometryAndChapterPressAreaHugsItsLabel() {
         val delayed = CompletableDeferred<KwBookApi.BookChapters>()
         try {
-            show { delayed.await() }
+            show(waitForLoadedCatalog = false) { delayed.await() }
             val toolbar = compose.onNodeWithTag("book-chapter-toolbar")
             val picker = compose.onNodeWithTag("book-chapter-picker-trigger")
             compose.waitUntil(5_000) {
@@ -600,7 +598,7 @@ class BookCatalogNavigationTest {
     @Test fun wideCatalogKeepsItsBannerHeightWhenMetadataArrives() {
         val delayed = CompletableDeferred<KwBookApi.BookChapters>()
         try {
-            show(viewport = { TabletViewport(it, fontScale = 1f) }) { delayed.await() }
+            show(viewport = { TabletViewport(it, fontScale = 1f) }, waitForLoadedCatalog = false) { delayed.await() }
             val banner = compose.onNodeWithTag("playlist-detail-banner")
             val before = compose.awaitStable(banner)
             val first = page(1)
@@ -696,7 +694,7 @@ class BookCatalogNavigationTest {
         val original = state.value
         try {
             state.value = original.copy(queueId = collectionQueueId("kw", "book_album_$id", isBook = true), playing = true)
-            show(viewport = { TabletViewport(it) }, standalone = true, waitForPicker = false) {
+            show(viewport = { TabletViewport(it) }, standalone = true, waitForLoadedCatalog = false) {
                 KwBookApi.BookChapters(emptyList(), false, page = it)
             }
             compose.onNodeWithText("目录读取不完整，请重试").assertIsDisplayed()
@@ -936,8 +934,7 @@ class BookCatalogNavigationTest {
             compose.onAllNodes(hasContentDescription("切换为倒序") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("切换为倒序").assertIsEnabled()
-        val picker = compose.onNodeWithTag("book-chapter-picker-trigger")
-        picker.performClick()
+        awaitReadyPicker().performClick()
         compose.onNodeWithText("共 1500 集").assertExists()
     }
 
