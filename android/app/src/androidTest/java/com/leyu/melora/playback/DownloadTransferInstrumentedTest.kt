@@ -504,6 +504,53 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun retryAfterPreviewFetchesRepairedAudioWithoutClearingCaches() = runBlocking<Unit> {
+        val responses = ConcurrentHashMap<String, HttpResponse>()
+        responses["/same"] = HttpResponse(200, asset("audio/fixture-128.mp3"), supportsProbe = false)
+        LoopbackAudioServer(responses).use { server ->
+            installSources(server, Source("only", "/same"))
+            MeloraSettings.downloadQuality.value = "128k"
+            MeloraSettings.updateDownloadAutoSwitchSource(false)
+            val track = song("repaired-preview", "00:12")
+            assertTrue(download(track).isFailure)
+            assertTrue(listFiles().isEmpty())
+            responses["/same"] = HttpResponse(200, asset("audio/scheduling-12s.mp3"))
+
+            val record = DownloadCenter.records.value.first { it.id == track.uid }
+            val _ = withTimeout(15_000) { Downloader.retry(context, record).await() }.getOrThrow()
+            assertEquals(2, server.count("/same"))
+            val saved = requireNotNull(DownloadCenter.saved(track.uid)?.savedUri)
+            assertTrue(requireNotNull(inspectDownloadAudio(context, Uri.parse(saved))).durationMs >= 11_000L)
+            assertTemporaryFilesClean()
+        }
+    }
+
+    @Test fun protectedPreviewIsBypassedWithoutEvictingThePlayingTrack() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        val responses = ConcurrentHashMap<String, HttpResponse>()
+        val short = asset("audio/fixture-128.mp3")
+        responses["/playing"] = HttpResponse(200, short, supportsProbe = false)
+        LoopbackAudioServer(responses).use { server ->
+            installSources(server, Source("only", "/playing"))
+            MeloraSettings.downloadQuality.value = "128k"
+            MeloraSettings.updateDownloadAutoSwitchSource(false)
+            val track = song("protected-preview", "00:12")
+            val cached = AudioCacheStore.openForDownload(context, track, "128k", false)
+            cached.stream.use { assertEquals(short.size, it.readBytes().size) }
+            AudioCacheStore.protectPlayingResource(cached.resourceKey)
+            try {
+                responses["/playing"] = HttpResponse(200, asset("audio/scheduling-12s.mp3"))
+                val _ = withTimeout(15_000) { download(track) }.getOrThrow()
+                assertEquals(2, server.count("/playing"))
+                assertEquals(cached.resourceKey, AudioCacheStore.cachedPlaybackResource(context, track, "128k")?.key)
+                assertEquals(1, listFiles().size)
+                assertTemporaryFilesClean()
+            } finally {
+                AudioCacheStore.protectPlayingResource(null)
+            }
+        }
+    }
+
     @Test fun retryWithAutoSwitchDownloadsTheFullTrackInsteadOfThePreview() = runBlocking<Unit> {
         requireValidatedNetworkForRetry()
         LoopbackAudioServer(mapOf(
@@ -524,9 +571,7 @@ class DownloadTransferInstrumentedTest {
             assertTemporaryFilesClean()
 
             val record = requireNotNull(DownloadCenter.records.value.firstOrNull { it.id == song.uid })
-            // 清掉短片缓存并重新门控，确认打开开关的尝试实际收到试听全文件，随后才下载备用资源。
-            AudioCacheStore.clearAll(context)
-            SourceResolver.clearCache()
+            // 保留所有缓存，重试必须能重新读取同一资源，再切到完整备源。
             server.resetGate("/preview")
             MeloraSettings.updateDownloadAutoSwitchSource(true)
 

@@ -28,6 +28,7 @@ import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.OnlineLyric
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.LxScriptPool
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
 import java.io.IOException
@@ -303,7 +304,7 @@ object Downloader {
             if (localSpec == null) updateCurrent(taskId, token) {
                 check(DownloadCenter.start(original, "准备下载…", id = taskId)) { "无法保存下载记录" }
             }
-            if (original.source == LocalSong.SOURCE) check(com.leyu.melora.playback.sdk.LxScriptPool.hasEnabledScripts(context)) {
+            if (original.source == LocalSong.SOURCE) check(LxScriptPool.hasEnabledScripts(context)) {
                 SourceResolver.NO_SOURCE_MESSAGE
             }
             val song = SourceResolver.localAsOnline(context, original) ?: error("没有找到可下载的同版本在线歌曲")
@@ -616,6 +617,7 @@ object Downloader {
         var retryDeadlineNanos: Long? = null
         var lastTransferFailure: Throwable? = null
         var fallbackCause: Throwable? = null
+        var rejectedCacheKey: String? = null
         while (true) {
             ensureCurrent(recordId, token)
             val temp = File.createTempFile("melora-", ".part", tempDir)
@@ -629,7 +631,7 @@ object Downloader {
                     cached to null
                 } else openDownloadInput(
                     context, song, request, baseline, recordId, token,
-                    excludedResources, excludedUrls, retryDeadlineNanos,
+                    excludedResources, excludedUrls, retryDeadlineNanos, rejectedCacheKey,
                     probeExistingMaster = reuseMaster != null,
                 ) ?: return null
                 val (downloadInput, probe) = opened
@@ -682,16 +684,25 @@ object Downloader {
                 keepTemporaryFile = true
                 return DownloadTransfer.Copied(temp, downloadInput, audio)
             } catch (failure: Throwable) {
-                if (failure is CancellationException || fallbackCause != null) throw failure
+                if (failure is CancellationException) throw failure
                 currentCoroutineContext().ensureActive()
                 ensureCurrent(recordId, token)
+                val invalid = input?.takeIf { failure is InvalidDownloadedAudio }
+                if (invalid != null) AudioCacheStore.discardInvalidDownload(song, invalid)
+                if (fallbackCause != null) throw failure
+                // 旧缓存的内容不能代表现在的网络资源。同一任务只允许一次跳过本地缓存。
+                if (invalid?.completeCacheHit == true && rejectedCacheKey == null && NetworkState.isConnected(context) &&
+                    LxScriptPool.hasEnabledScripts(context)) {
+                    rejectedCacheKey = invalid.resourceKey
+                    lastTransferFailure = failure
+                    continue
+                }
                 val http = findDownloadHttpTransferFailure(failure)
-                val failedResource = if (failure is InvalidDownloadedAudio) input?.resourceKey?.let(::audioResourceId)
-                    else http?.resourceId
+                val failedResource = invalid?.resourceKey?.let(::audioResourceId) ?: http?.resourceId
                 // 目标目录、缓存写入等本地错误不换源。重解析无果时保留上一次真实传输的失败原因。
                 if (failedResource == null && failure !is SourceResolver.DownloadUnavailable) throw failure
-                if (!request.autoSwitch) throw failure
-                val failedUrl = if (failure is InvalidDownloadedAudio) input?.requestUrl else http?.requestUrl
+                if (!request.autoSwitch) throw if (failedResource == null) lastTransferFailure ?: failure else failure
+                val failedUrl = invalid?.requestUrl ?: http?.requestUrl
                 failedUrl?.let(excludedUrls::add)
                 val now = System.nanoTime()
                 val deadline = retryDeadlineNanos ?: (now + TimeUnit.MILLISECONDS.toNanos(DOWNLOAD_RETRY_WINDOW_MS))
@@ -781,7 +792,7 @@ object Downloader {
     private suspend fun openDownloadInput(
         context: Context, song: OnlineSong, request: DownloadRequest, baseline: AudioSpecification?,
         recordId: String, token: Long, excludedResources: Set<String>, excludedUrls: Set<String>, resolveDeadlineNanos: Long?,
-        probeExistingMaster: Boolean,
+        rejectedCacheKey: String?, probeExistingMaster: Boolean,
     ): Pair<CachedAudioInput, DownloadUpgradeProbe?>? {
         repeat(minOf(if (baseline == null) 1 else 3, MAX_DOWNLOAD_TRANSFER_RESOURCES - excludedResources.size)) {
             val resolveTimeoutMs = resolveDeadlineNanos?.let { deadline ->
@@ -794,6 +805,7 @@ object Downloader {
                 excludedResources = excludedResources,
                 excludedUrls = excludedUrls,
                 resolveTimeoutMs = resolveTimeoutMs,
+                rejectedCacheKey = rejectedCacheKey,
             )
             try {
                 ensureCurrent(recordId, token)
