@@ -65,24 +65,57 @@ import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.RecommendationSongs
 import com.leyu.melora.ui.common.SongArtwork
 import com.leyu.melora.ui.common.chromeHeaderColor
+import com.leyu.melora.ui.common.duotoneIcon
 import com.leyu.melora.ui.common.rememberOnlineSongCover
 import com.leyu.melora.ui.common.playCardQueue
 import com.leyu.melora.ui.common.rememberQueuePlayback
+import com.leyu.melora.ui.common.roundedLine
 import com.leyu.melora.ui.common.titleScrollToTop
 import com.leyu.melora.ui.theme.MeloraAppearance
 import kotlin.math.roundToInt
 
 private val RecommendationShape = RoundedCornerShape(20.dp)
 
-internal fun usesTabletDiscoverHeader(width: Dp, windowHeight: Dp, fontScale: Float): Boolean =
-    windowHeight.value.roundToInt() >= 640 &&
-        width.value.roundToInt() >= (624 * fontScale.coerceAtLeast(1f)).roundToInt()
+internal enum class DiscoverHeaderLayout { Compact, Landscape, Tablet }
 
-internal enum class DiscoverShortcut(val label: String, val icon: ImageVector, val tint: Color) {
-    Million("百万热播", DuotoneIcons.Flame, Color(0xFFEA6257)),
-    New("新歌推荐", DuotoneIcons.Song, Color(0xFFDE902D)),
-    Playlists("歌单广场", DuotoneIcons.Playlist, Color(0xFF179B90)),
-    Charts("官方榜单", DuotoneIcons.Chart, Color(0xFF5976E3)),
+internal fun discoverHeaderLayout(width: Dp, windowHeight: Dp, fontScale: Float): DiscoverHeaderLayout {
+    val scale = fontScale.coerceAtLeast(1f)
+    val shortWindow = windowHeight.value.roundToInt() < 640
+    // 短窗只需容纳导航、标题和五个入口。图标及间距固定，只有文字随字号放大。
+    val required = if (shortWindow) {
+        54 + 40 * scale + DiscoverShortcut.entries.size * (42 + 54 * scale)
+    } else {
+        624 * scale
+    }
+    return when {
+        width.value.roundToInt() < required.roundToInt() -> DiscoverHeaderLayout.Compact
+        shortWindow -> DiscoverHeaderLayout.Landscape
+        else -> DiscoverHeaderLayout.Tablet
+    }
+}
+
+private val RoamIcon by duotoneIcon("Roam") {
+    roundedLine("M2.71 13.98C1.46 8.11 6.81 6.36 12 12S22.54 15.89 21.29 10.02", 3.35f, 0.48f)
+    roundedLine("M2.71 13.98C3.96 19.84 9.56 19.27 12 12S20.04 4.16 21.29 10.02", 3.35f)
+}
+
+internal enum class DiscoverShortcut(val icon: ImageVector, val tint: Color) {
+    Million(DuotoneIcons.Flame, Color(0xFFEA6257)),
+    New(DuotoneIcons.Song, Color(0xFFDE902D)),
+    Roam(RoamIcon, Color(0xFF8865CE)),
+    Playlists(DuotoneIcons.Playlist, Color(0xFF179B90)),
+    Charts(DuotoneIcons.Chart, Color(0xFF5976E3));
+
+    val label: String
+        @Composable get() = when (this) {
+            Million -> "百万热播"
+            New -> RecommendationSongs.New.title
+            Roam -> stringResource(R.string.recommendation_roam_title)
+            Playlists -> "歌单广场"
+            Charts -> "官方榜单"
+        }
+
+    val tag: String get() = if (this == Roam) "discover-private-mix" else "discover-shortcut-$name"
 }
 
 internal data class DiscoverRecommendation(
@@ -105,7 +138,7 @@ internal data class DiscoverRecommendation(
 }
 
 @Composable
-internal fun DiscoverTabletBar(
+internal fun DiscoverShortcutBar(
     navigationIcon: @Composable () -> Unit,
     onSearch: (() -> Unit)?,
     onShortcut: (DiscoverShortcut) -> Unit,
@@ -113,7 +146,7 @@ internal fun DiscoverTabletBar(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().height(chromeTitleHeight())
-            .background(chromeHeaderColor()).testTag("discover-tablet-bar")
+            .background(chromeHeaderColor()).testTag("discover-shortcut-bar")
             .padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -127,7 +160,7 @@ internal fun DiscoverTabletBar(
         }
         DiscoverShortcut.entries.forEach { shortcut ->
             Row(
-                modifier = Modifier.height(48.dp).clip(RoundedCornerShape(12.dp))
+                modifier = Modifier.testTag(shortcut.tag).height(48.dp).clip(RoundedCornerShape(12.dp))
                     .pageLink { onShortcut(shortcut) }
                     .padding(horizontal = 9.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -156,94 +189,66 @@ internal fun DiscoverHeader(
     guess: DiscoverRecommendation,
     onOpen: (RecommendationSongs) -> Unit,
     onPlay: (DiscoverRecommendation) -> Unit,
-    onShortcut: (DiscoverShortcut) -> Unit,
+    onShortcut: ((DiscoverShortcut) -> Unit)?,
 ) {
     val density = LocalDensity.current
     val readableWidth = availableWidth / density.fontScale.coerceAtLeast(1f)
-    val split = readableWidth >= 720.dp
     val stack = readableWidth < 240.dp
     // 大字号下系统非线性缩放，按日期与两行文字实际行高留空。
     val height = with(density) {
         val stamp = 19.sp.toDp() + 11.sp.toDp() + 8.dp
         val caption = 22.sp.toDp() + 18.sp.toDp() + 3.dp
-        maxOf(if (split) 152.dp else 135.dp, stamp + caption + 36.dp)
+        maxOf(135.dp, stamp + caption + 36.dp)
     }
-    val recommendations = @Composable { modifier: Modifier ->
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("discover-top-cards").padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         val cards = @Composable { cell: Modifier ->
             RecommendationCard(daily, onOpen, onPlay, cell)
             RecommendationCard(guess, onOpen, onPlay, cell)
         }
         if (stack) {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 cards(Modifier.fillMaxWidth().height(height))
             }
         } else {
-            Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 cards(Modifier.weight(1f).height(height))
             }
         }
-    }
-    val shortcuts = @Composable { modifier: Modifier ->
-        val row = @Composable { entries: List<DiscoverShortcut> ->
-            Row(Modifier.fillMaxWidth()) {
-                entries.forEach {
-                    CatalogShortcut(it.label, it.icon, it.tint, split, Modifier.weight(1f)) { onShortcut(it) }
-                }
+        if (onShortcut != null) {
+            // 四字标题至少留 52dp。窄窗按 3 + 2 居中，特大字改用图文并排。
+            val columns = when {
+                readableWidth >= 52.dp * DiscoverShortcut.entries.size -> DiscoverShortcut.entries.size
+                readableWidth >= 52.dp * 3 -> 3
+                else -> 1
             }
-        }
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
-            if (split || stack) DiscoverShortcut.entries.chunked(2).forEach { row(it) }
-            else row(DiscoverShortcut.entries)
-        }
-    }
-    val top = Modifier.fillMaxWidth().testTag("discover-top-cards").padding(top = 4.dp)
-    if (split) {
-        Row(top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            recommendations(Modifier.weight(1.35f))
-            Surface(
-                modifier = Modifier.weight(1f).height(height),
-                shape = RoundedCornerShape(18.dp), color = CardBg, border = MeloraAppearance.cardBorder,
-            ) { shortcuts(Modifier.padding(horizontal = 8.dp)) }
-        }
-    } else {
-        Column(top, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            recommendations(Modifier.fillMaxWidth())
-            shortcuts(Modifier.fillMaxWidth())
+            DiscoverShortcuts(columns, onShortcut)
         }
     }
 }
 
 @Composable
-internal fun RoamDiscoveryEntry(modifier: Modifier = Modifier, onOpen: () -> Unit) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RecommendationShape,
-        color = CardBg,
-        border = MeloraAppearance.cardBorder,
+private fun DiscoverShortcuts(
+    columns: Int,
+    onShortcut: (DiscoverShortcut) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                .testTag("discover-private-mix")
-                .pageLink(onClick = onOpen)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(DuotoneIcons.Playback, null, Modifier.size(24.dp), tint = MeloraAppearance.brand)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = stringResource(R.string.recommendation_roam_title),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextMain,
-                )
-                Text(
-                    text = stringResource(R.string.recommendation_roam_summary),
-                    fontSize = 12.sp,
-                    color = TextSub,
-                )
+        DiscoverShortcut.entries.chunked(columns).forEach { row ->
+            Row(Modifier.fillMaxWidth(row.size.toFloat() / columns)) {
+                row.forEach { shortcut ->
+                    CatalogShortcut(
+                        title = shortcut.label, icon = shortcut.icon, color = shortcut.tint,
+                        split = columns == 1,
+                        modifier = Modifier.weight(1f).testTag(shortcut.tag),
+                    ) { onShortcut(shortcut) }
+                }
             }
-            Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = TextSub)
         }
     }
 }

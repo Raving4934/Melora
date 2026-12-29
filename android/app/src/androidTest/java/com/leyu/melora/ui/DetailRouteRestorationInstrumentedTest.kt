@@ -6,6 +6,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.BoardItem
@@ -193,6 +196,30 @@ class DetailRouteRestorationInstrumentedTest {
         restoreAndAssertSong()
         goBack()
         compose.awaitStable(compose.onNodeWithText("新歌推荐"))
+    }
+
+    @Test fun discoverRoamOpensItsListAndReturnsToTheSameShortcut() {
+        seedDiscover()
+        put("discover.home.guess", List(Recommender.ROAM_BATCH) { i ->
+            OnlineSong(JSONObject().put("source", "kw").put("songmid", "$id-$i")
+                .put("name", "漫游歌曲 $i").put("singer", "歌手 $i"))
+        })
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val summary = compose.onNodeWithText(context.getString(R.string.recommendation_roam_summary))
+        val start = compose.onNodeWithText(context.getString(R.string.recommendation_roam_start))
+        show { DiscoverScreen() }
+        val entry = compose.onNodeWithTag("discover-private-mix")
+        val initial = compose.awaitStable(entry)
+        summary.assertDoesNotExist()
+        entry.performClick()
+        compose.awaitStable(summary)
+        start.assertIsEnabled()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitStable(summary)
+        start.assertIsEnabled()
+        goBack()
+        assertEquals(initial, compose.awaitStable(entry))
+        summary.assertDoesNotExist()
     }
 
     @Test fun discoverFeaturedPlaylistRestoresItsDetail() {

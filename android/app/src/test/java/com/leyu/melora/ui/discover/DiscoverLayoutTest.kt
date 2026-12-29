@@ -39,13 +39,16 @@ class DiscoverLayoutTest {
     }
 
     @Test
-    fun tabletHeaderRequiresEnoughRoomForRoutesAndRecommendations() {
-        assertTrue(usesTabletDiscoverHeader(1040.dp, 800.dp, 1f))
-        assertTrue(usesTabletDiscoverHeader(720.dp, 1120.dp, 1f))
-        assertFalse(usesTabletDiscoverHeader(623.dp, 800.dp, 1f))
-        assertFalse(usesTabletDiscoverHeader(850.dp, 639.dp, 1f))
-        assertFalse(usesTabletDiscoverHeader(720.dp, 1120.dp, 1.5f))
-        assertTrue(usesTabletDiscoverHeader(950.dp, 800.dp, 1.5f))
+    fun shortcutsMoveToTheBarBeforeThereIsRoomForTabletRecommendations() {
+        assertEquals(DiscoverHeaderLayout.Compact, discoverHeaderLayout(623.dp, 800.dp, 1f))
+        assertEquals(DiscoverHeaderLayout.Compact, discoverHeaderLayout(573.dp, 350.dp, 1f))
+        assertEquals(DiscoverHeaderLayout.Landscape, discoverHeaderLayout(574.dp, 350.dp, 1f))
+        assertEquals(DiscoverHeaderLayout.Landscape, discoverHeaderLayout(695.dp, 390.dp, 1.3f))
+        assertEquals(DiscoverHeaderLayout.Landscape, discoverHeaderLayout(850.dp, 639.dp, 1f))
+        assertEquals(DiscoverHeaderLayout.Tablet, discoverHeaderLayout(850.dp, 640.dp, 1f))
+        assertEquals(DiscoverHeaderLayout.Tablet, discoverHeaderLayout(720.dp, 1120.dp, 1f))
+        assertEquals(DiscoverHeaderLayout.Compact, discoverHeaderLayout(720.dp, 390.dp, 1.5f))
+        assertEquals(DiscoverHeaderLayout.Tablet, discoverHeaderLayout(950.dp, 800.dp, 1.5f))
     }
 
     @Test

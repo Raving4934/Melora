@@ -275,7 +275,7 @@ class BottomNavigationInstrumentedTest {
         compose.awaitStable(search)
         // 切到横屏后仅侧栏提供搜索，即使底栏偏好仍为开启状态。
         compose.runOnIdle { viewport.value = DpSize(1280.dp, 800.dp) }
-        compose.awaitStable("discover-tablet-bar")
+        compose.awaitStable("discover-shortcut-bar")
         search.assertDoesNotExist()
         compose.runOnIdle { viewport.value = DpSize(800.dp, 1120.dp) }
         compose.awaitStable("main-bottom-navigation")
@@ -324,7 +324,12 @@ class BottomNavigationInstrumentedTest {
         compose.awaitStable(back)
         compose.onNodeWithTag("main-bottom-navigation").assertDoesNotExist()
         back.performClick()
-        compose.awaitStable("discover-top-cards")
+        val cards = compose.awaitStable("discover-top-cards")
+        val shortcut = compose.onNodeWithTag("discover-private-mix")
+        assertTrue(compose.awaitStable(shortcut).bottom <= cards.top)
+        shortcut.assertIsDisplayed().assertHasClickAction()
+        compose.onNode(hasTestTag("discover-private-mix") and hasAnyAncestor(hasTestTag("discover-shortcut-bar")))
+            .assertIsDisplayed()
         back.assertDoesNotExist()
     }
 

@@ -349,6 +349,7 @@ fun DiscoverScreen(
         when (shortcut) {
             DiscoverShortcut.Million -> shortcutPage = DiscoverShortcutPage.Million
             DiscoverShortcut.New -> openSongs(RecommendationSongs.New)
+            DiscoverShortcut.Roam -> shortcutPage = DiscoverShortcutPage.Roam
             DiscoverShortcut.Playlists -> onNavigateToTab(3)
             DiscoverShortcut.Charts -> onNavigateToTab(1)
         }
@@ -402,16 +403,17 @@ fun DiscoverScreen(
                     val direction = LocalLayoutDirection.current
                     val safeDrawing = WindowInsets.safeDrawing
                     val window = LocalWindowInfo.current.containerSize
-                    val tabletHeader = with(density) {
+                    val header = with(density) {
                         val horizontalInset = (safeDrawing.getLeft(this, direction) + safeDrawing.getRight(this, direction)).toDp()
-                        usesTabletDiscoverHeader(maxWidth - horizontalInset - 32.dp, window.height.toDp(), fontScale)
+                        discoverHeaderLayout(maxWidth - horizontalInset - 32.dp, window.height.toDp(), fontScale)
                     }
+                    val shortcutsInBar = header != DiscoverHeaderLayout.Compact
                     ChromeScaffold(
                         modifier = Modifier.fillMaxSize(),
-                        expectedTopBarHeight = if (wideRoot && !tabletHeader) 0.dp else chromeTitleHeight(),
+                        expectedTopBarHeight = if (wideRoot && !shortcutsInBar) 0.dp else chromeTitleHeight(),
                         topBar = {
-                            if (tabletHeader) {
-                                DiscoverTabletBar(
+                            if (shortcutsInBar) {
+                                DiscoverShortcutBar(
                                     navigationIcon = navigationIcon,
                                     onSearch = onSearch,
                                     onShortcut = ::openShortcut,
@@ -451,7 +453,7 @@ fun DiscoverScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     verticalArrangement = Arrangement.spacedBy(20.dp),
                                     contentPadding = chromeContentPadding(
-                                        PaddingValues(top = if (wideRoot && !tabletHeader) 6.dp else 0.dp, bottom = 36.dp),
+                                        PaddingValues(top = if (wideRoot && !shortcutsInBar) 6.dp else 0.dp, bottom = 36.dp),
                                     ),
                                 ) {
                                     item {
@@ -462,7 +464,7 @@ fun DiscoverScreen(
                                             val guess = DiscoverRecommendation(
                                                 RecommendationSongs.Guess, guessSongs, guessArtwork, guessLoading, guessFailed,
                                             )
-                                            if (tabletHeader) {
+                                            if (header == DiscoverHeaderLayout.Tablet) {
                                                 DiscoverTabletRecommendations(
                                                     daily = daily,
                                                     guess = guess,
@@ -480,17 +482,10 @@ fun DiscoverScreen(
                                                     guess = guess,
                                                     onOpen = ::openSongs,
                                                     onPlay = ::playSongs,
-                                                    onShortcut = ::openShortcut,
+                                                    onShortcut = if (shortcutsInBar) null else ::openShortcut,
                                                 )
                                             }
                                         }
-                                    }
-
-                                    item(key = "private-mix") {
-                                        RoamDiscoveryEntry(
-                                            modifier = Modifier.padding(horizontal = ShelfGutter),
-                                            onOpen = { shortcutPage = DiscoverShortcutPage.Roam },
-                                        )
                                     }
 
                                     // 推荐精选歌单
