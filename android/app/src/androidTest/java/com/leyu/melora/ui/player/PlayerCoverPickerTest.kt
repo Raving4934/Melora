@@ -68,9 +68,11 @@ import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.WithMeloraSheetTheme
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -89,6 +91,19 @@ internal fun testPlayerArtwork(url: String? = null): PlayerArtwork {
 @RunWith(AndroidJUnit4::class)
 class PlayerCoverPickerTest {
     @get:Rule val compose = createComposeRule()
+
+    private val originalAppearance = MeloraAppearance.mode
+
+    @Before
+    fun useColorDisplay() {
+        // 播放器配色和抽屉底板分别读取局部颜色与应用外观，不能继承上一用例的墨水屏底板。
+        compose.runOnUiThread { MeloraAppearance.isEInk = false }
+    }
+
+    @After
+    fun restoreAppearance() {
+        compose.runOnUiThread { MeloraAppearance.mode = originalAppearance }
+    }
 
     @Test
     fun missingArtworkKeepsSquareAndCirclePreviewsDistinctInBothThemes() {
@@ -184,38 +199,28 @@ class PlayerCoverPickerTest {
 
     @Test
     fun lighterPlayerPickerHasOnlyItsScrimInBothAppThemes() {
-        val originalDark = MeloraAppearance.isDark
-        val originalInk = MeloraAppearance.isEInk
-        try {
-            compose.runOnUiThread { MeloraAppearance.isEInk = false }
-            compose.setContent {
-                PlayerAppearanceProvider(dark = false) {
-                    PlayerCoverPicker(
-                        selected = PlayerCoverStyle.Default,
-                        artwork = testPlayerArtwork(),
-                        immersive = false,
-                        motionEnabled = false,
-                        themeMode = ThemeMode.Light,
-                        onThemeModeChange = {},
-                        onSelect = {},
-                        onToggleImmersive = {},
-                        onDismiss = {},
-                    )
-                }
+        compose.setContent {
+            PlayerAppearanceProvider(dark = false) {
+                PlayerCoverPicker(
+                    selected = PlayerCoverStyle.Default,
+                    artwork = testPlayerArtwork(),
+                    immersive = false,
+                    motionEnabled = false,
+                    themeMode = ThemeMode.Light,
+                    onThemeModeChange = {},
+                    onSelect = {},
+                    onToggleImmersive = {},
+                    onDismiss = {},
+                )
             }
-            val picker = compose.onNodeWithTag("player-cover-picker")
-            for (appDark in listOf(false, true)) {
-                compose.runOnIdle { MeloraAppearance.isDark = appDark }
-                compose.awaitStable(picker)
-                // 在居中的标题旁取样，此处只有窗口遮罩透出。
-                val pixel = picker.captureToImage().toPixelMap()[2, 2]
-                assertEquals("Picker background alpha when appDark=$appDark", 0.94f, pixel.alpha, 0.02f)
-            }
-        } finally {
-            compose.runOnIdle {
-                MeloraAppearance.isDark = originalDark
-                MeloraAppearance.isEInk = originalInk
-            }
+        }
+        val picker = compose.onNodeWithTag("player-cover-picker")
+        for (appDark in listOf(false, true)) {
+            compose.runOnIdle { MeloraAppearance.isDark = appDark }
+            compose.awaitStable(picker)
+            // 在居中的标题旁取样，此处只有窗口遮罩透出。
+            val pixel = picker.captureToImage().toPixelMap()[2, 2]
+            assertEquals("Picker background alpha when appDark=$appDark", 0.94f, pixel.alpha, 0.02f)
         }
     }
 
@@ -667,50 +672,45 @@ class PlayerCoverPickerTest {
         val changedTheme = mutableStateOf(ThemeMode.Auto)
         val selected = mutableStateOf(PlayerCoverStyle.FluidGlow)
         val open = mutableStateOf(true)
-        val originalInk = MeloraAppearance.isEInk
-        try {
-            compose.runOnUiThread { MeloraAppearance.isEInk = true }
-            compose.setContent {
-                val density = LocalDensity.current
-                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
-                    WithMeloraSheetTheme(darkTheme = false) {
-                        if (open.value) PlayerAppearanceProvider(dark = false, eInk = true) {
-                            PlayerCoverPicker(
-                                selected = selected.value,
-                                artwork = testPlayerArtwork(),
-                                immersive = false,
-                                motionEnabled = false,
-                                themeMode = changedTheme.value,
-                                onThemeModeChange = { changedTheme.value = it },
-                                onSelect = { selected.value = it; open.value = false },
-                                onToggleImmersive = {},
-                                onDismiss = { open.value = false },
-                            )
-                        }
+        compose.runOnUiThread { MeloraAppearance.isEInk = true }
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 1.8f)) {
+                WithMeloraSheetTheme(darkTheme = false) {
+                    if (open.value) PlayerAppearanceProvider(dark = false, eInk = true) {
+                        PlayerCoverPicker(
+                            selected = selected.value,
+                            artwork = testPlayerArtwork(),
+                            immersive = false,
+                            motionEnabled = false,
+                            themeMode = changedTheme.value,
+                            onThemeModeChange = { changedTheme.value = it },
+                            onSelect = { selected.value = it; open.value = false },
+                            onToggleImmersive = {},
+                            onDismiss = { open.value = false },
+                        )
                     }
                 }
             }
-            compose.awaitStable("player-cover-cards")
-            compose.withDialogViewport(widthDp = 300, heightDp = 220) {
-                cover(PlayerCoverStyle.FluidGlow).assertIsSelected()
-                compose.revealCover(PlayerCoverStyle.FluidGlow).assertIsDisplayed()
-                assertTitleFits("流体光晕")
-                compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertIsNotSelected()
-                assertTitleFits("液态星球")
-                compose.onNodeWithTag("player-cover-theme-light").performScrollTo().assertIsDisplayed().performClick()
-                compose.onNodeWithTag("player-cover-immersive").performScrollTo().assertIsDisplayed()
-                compose.onNodeWithTag("player-cover-cancel").performScrollTo().assertIsDisplayed()
-                compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertHasClickAction().performClick()
-                compose.waitUntil(5_000) { !open.value }
-                compose.runOnIdle {
-                    assertEquals(PlayerCoverStyle.LiquidPlanet, selected.value)
-                    assertEquals(ThemeMode.Light, changedTheme.value)
-                }
-            }
-            compose.onNodeWithTag("player-cover-picker").assertDoesNotExist()
-        } finally {
-            compose.runOnUiThread { MeloraAppearance.isEInk = originalInk }
         }
+        compose.awaitStable("player-cover-cards")
+        compose.withDialogViewport(widthDp = 300, heightDp = 220) {
+            cover(PlayerCoverStyle.FluidGlow).assertIsSelected()
+            compose.revealCover(PlayerCoverStyle.FluidGlow).assertIsDisplayed()
+            assertTitleFits("流体光晕")
+            compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertIsNotSelected()
+            assertTitleFits("液态星球")
+            compose.onNodeWithTag("player-cover-theme-light").performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithTag("player-cover-immersive").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("player-cover-cancel").performScrollTo().assertIsDisplayed()
+            compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertHasClickAction().performClick()
+            compose.waitUntil(5_000) { !open.value }
+            compose.runOnIdle {
+                assertEquals(PlayerCoverStyle.LiquidPlanet, selected.value)
+                assertEquals(ThemeMode.Light, changedTheme.value)
+            }
+        }
+        compose.onNodeWithTag("player-cover-picker").assertDoesNotExist()
     }
 
     private fun coverCarousel() = compose.onNodeWithTag("player-cover-cards")
