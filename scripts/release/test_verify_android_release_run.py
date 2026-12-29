@@ -88,7 +88,7 @@ class FakeApi:
             ("release-build", 103),
             ("android-ci-result", 104),
         )]
-        self.set_device_shards(4)
+        self.set_device_shards(6)
         self.artifacts = [{
             "id": 11703074332,
             "name": f"android-release-assets-{RUN_ID}-{ATTEMPT}",
@@ -188,7 +188,7 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
         self.assertEqual(len(paginated), 2)
 
     def test_historical_shard_layouts_remain_eligible(self) -> None:
-        for count in (2, 3):
+        for count in (2, 3, 4):
             with self.subTest(count=count):
                 self.setUp()
                 self.api.set_device_shards(count)
@@ -203,9 +203,9 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
                     self.verify()
                 self.assertFalse(any(call[0] == "get_bytes" for call in self.api.calls))
 
-    def test_checked_in_workflow_has_the_supported_four_shard_layout(self) -> None:
+    def test_checked_in_workflow_has_the_supported_six_shard_layout(self) -> None:
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/android-ci.yml"
-        self.assertEqual(_declared_device_shards(workflow.read_bytes()), (0, 1, 2, 3))
+        self.assertEqual(_declared_device_shards(workflow.read_bytes()), (0, 1, 2, 3, 4, 5))
 
     def test_source_workflow_rejects_inconsistent_or_dynamic_shard_declarations(self) -> None:
         original = device_workflow(4)
@@ -284,7 +284,7 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
                     self.verify()
 
     def test_full_api_matrix_requires_all_shards_declared_by_its_source_workflow(self) -> None:
-        for count in (2, 3, 4):
+        for count in (2, 3, 4, 6):
             with self.subTest(count=count):
                 self.setUp()
                 self.api.set_device_shards(count, (26, 35, 37))
@@ -294,11 +294,11 @@ class VerifyAndroidReleaseRunTest(unittest.TestCase):
                     self.verify()
 
     def test_duplicate_or_undeclared_device_shards_are_rejected(self) -> None:
-        self.api.jobs.append(FakeApi.job("device-regression (35, 0)", 109, "success"))
+        self.api.jobs.append(FakeApi.job("device-regression (35, 0)", 111, "success"))
         with self.assertRaisesRegex(VerificationError, "duplicate device-regression"):
             self.verify()
         self.setUp()
-        self.api.jobs.append(FakeApi.job("device-regression (35, 4)", 109, "success"))
+        self.api.jobs.append(FakeApi.job("device-regression (35, 6)", 111, "success"))
         with self.assertRaisesRegex(VerificationError, "unrecognized device-regression"):
             self.verify()
         self.setUp()

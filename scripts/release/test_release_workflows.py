@@ -622,9 +622,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIsNotNone(choices)
         self.assertEqual(json.loads(choices.group(1)), [26, 35, 37])
         self.assertEqual(json.loads(choices.group(2)), [35])
-        self.assertIn("        shard: [0, 1, 2, 3]\n", self.job)
+        self.assertIn("        shard: [0, 1, 2, 3, 4, 5]\n", self.job)
         self.assertIn("      TEST_SHARD_INDEX: ${{ matrix.shard }}\n", self.job)
-        self.assertIn("      TEST_SHARD_COUNT: 4\n", self.job)
+        self.assertIn("      TEST_SHARD_COUNT: 6\n", self.job)
         self.assertIn("    needs: prepare\n", self.job)
         self.assertIn("    timeout-minutes: 60\n", self.job)
         self.assertIn("      fail-fast: false\n", self.job)
@@ -690,7 +690,7 @@ class DeviceWorkflowTest(unittest.TestCase):
         script = dedent(initialize.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory(prefix="melora workflow ") as directory:
             shard_paths = []
-            for shard_index in range(4):
+            for shard_index in range(6):
                 env_file = Path(directory) / f"github-env-{shard_index}"
                 subprocess.run(["bash", "-euc", script], check=True, env={
                     "RUNNER_TEMP": directory, "GITHUB_ENV": str(env_file),
@@ -703,7 +703,7 @@ class DeviceWorkflowTest(unittest.TestCase):
                     f"DEVICE_LOG_DIR={directory}/melora-device-35-{shard_index}",
                 ])
                 shard_paths.append(tuple(values))
-            self.assertEqual(len(set(shard_paths)), 4)
+            self.assertEqual(len(set(shard_paths)), 6)
         self.assertLess(self.job.index("- name: 初始化设备诊断目录"), self.job.index("- uses:"))
 
     def test_native_avd_uses_official_images_and_fresh_writable_storage(self) -> None:
@@ -1134,14 +1134,14 @@ class DeviceWorkflowTest(unittest.TestCase):
                     ["bash", "-euc", script], cwd=root, capture_output=True, text=True, timeout=10,
                     env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
                          "DEVICE_LOG_DIR": directory, "CI_GRADLE_JVM_ARGS": "-Xmx4G",
-                         "TEST_SHARD_COUNT": "4", "TEST_SHARD_INDEX": "3",
+                         "TEST_SHARD_COUNT": "6", "TEST_SHARD_INDEX": "5",
                          "ANDROID_SERIAL": "emulator-5554", "GRADLE_RESULTS": json.dumps(attempts)},
                 )
                 self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
                 calls = [json.loads(line) for line in (root / "gradle-calls.jsonl").read_text().splitlines()]
                 self.assertEqual(len(calls), len(attempts))
-                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=4", calls[0])
-                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=3", calls[0])
+                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.numShards=6", calls[0])
+                self.assertIn("-Pandroid.testInstrumentationRunnerArguments.shardIndex=5", calls[0])
                 self.assertNotIn("--init-script", calls[0])
                 if expected_waits:
                     retry = [*calls[0][:-1], "--init-script", "../scripts/release/android-ci-mirror.init.gradle", calls[0][-1]]
@@ -1245,9 +1245,9 @@ class DeviceWorkflowTest(unittest.TestCase):
         self.assertIn("-shard${{ matrix.shard }}", template)
         artifact_names = {
             template.replace("${{ matrix.api }}", "35").replace("${{ matrix.shard }}", str(shard))
-            for shard in range(4)
+            for shard in range(6)
         }
-        self.assertEqual(len(artifact_names), 4)
+        self.assertEqual(len(artifact_names), 6)
         for required in ("${{ env.DEVICE_LOG_DIR }}/", "android/app/build/outputs/androidTest-results/connected/",
                          "android/app/build/reports/androidTests/connected/", "retention-days: 3",
                          "if-no-files-found: error", "api${{ matrix.api }}", "-shard${{ matrix.shard }}"):
