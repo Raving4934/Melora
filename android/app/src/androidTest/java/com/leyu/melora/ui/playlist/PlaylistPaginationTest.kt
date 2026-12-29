@@ -369,6 +369,32 @@ class PlaylistPaginationTest {
         compose.runOnIdle { assertEquals(listOf(2, 3), calls.toList()) }
     }
 
+    @Test fun everyPlatformCanSwipeThroughFilteredRowsToTheLastPageWithoutTapping() {
+        val platforms = listOf("kw", "wy", "kg", "tx", "mg")
+        val keys = platforms.associateWith { resetPage(it, playlistSorting(it, tag, 0).selected.id, tag) }
+        showCatalog(showFilter = false) { source, _, _, number ->
+            val result = page(number, source, "$source 歌单")
+            if (number == 2) result.copy(list = result.list.drop(1) + result.list.last()) else result
+        }
+        for (source in platforms) {
+            compose.runOnIdle { MeloraSettings.updatePlaylistPlatform(source) }
+            compose.awaitStable(compose.onNodeWithText("$source 歌单 1"))
+            val cacheKey = keys.getValue(source)
+            fun currentPage() = OnlineCache.peek<CachedPlaylistPage>(cacheKey)?.page ?: 0
+            repeat(12) {
+                if (currentPage() < 3) list().performTouchInput { swipeUp(durationMillis = 180) }
+            }
+            compose.waitUntil(5_000) { currentPage() == 3 }
+            list().performTouchInput { swipeUp() }
+            compose.runOnIdle {
+                val last = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(cacheKey))
+                assertEquals(35, last.list.size)
+                assertTrue(!last.hasMore)
+                assertEquals(listOf(1, 2, 3), catalogCalls.filter { it.source == source }.map { it.page })
+            }
+        }
+    }
+
     @Test fun kugouSortClickStartsPageOneAndRejectsThePreviousSortsLateNextPage() {
         MeloraSettings.updatePlaylistPlatform("kg")
         val hotKey = resetPage("kg", "hot", tag)

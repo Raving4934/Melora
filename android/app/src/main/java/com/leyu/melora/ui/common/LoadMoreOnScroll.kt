@@ -22,6 +22,7 @@ internal data class PaginationSnapshot(
     val totalItems: Int,
     val firstVisibleItem: Int,
     val firstVisibleOffset: Int,
+    val lastRowVisible: Boolean,
     val footerVisible: Boolean,
     val shortPageKey: Any?,
 )
@@ -29,7 +30,7 @@ internal data class PaginationSnapshot(
 internal class PaginationTrigger(private val retryShortPageOnDrag: Boolean = true) {
     private var previous: PaginationSnapshot? = null
     private var requestedContentCount: Int? = null
-    private var pendingContentCount: Int? = null
+    private var pending = false
     private var lastFilledKey: Any? = null
     private var scrollHasDrag = false
     private var unboundScrollRequest = false
@@ -41,13 +42,14 @@ internal class PaginationTrigger(private val retryShortPageOnDrag: Boolean = tru
         val newScroll = snapshot.scrolling && before?.scrolling != true
         val sameLayoutBatch = before != null && before.totalItems == snapshot.totalItems &&
             before.contentCount == snapshot.contentCount
-        val movedForward = sameLayoutBatch &&
-            (snapshot.firstVisibleItem > before.firstVisibleItem ||
-                snapshot.firstVisibleItem == before.firstVisibleItem && snapshot.firstVisibleOffset > before.firstVisibleOffset)
-        val movedBackward = sameLayoutBatch &&
-            (snapshot.firstVisibleItem < before.firstVisibleItem ||
-                snapshot.firstVisibleItem == before.firstVisibleItem && snapshot.firstVisibleOffset < before.firstVisibleOffset)
+        val direction = when {
+            !sameLayoutBatch -> 0
+            snapshot.firstVisibleItem != before.firstVisibleItem -> snapshot.firstVisibleItem.compareTo(before.firstVisibleItem)
+            else -> snapshot.firstVisibleOffset.compareTo(before.firstVisibleOffset)
+        }
 
+        // 请求已经进入加载，后续手势由 loading 防重。不能让一次无拖动事件的滚动吞掉失败后的重试。
+        if (snapshot.loading) unboundScrollRequest = false
         if (newDrag) {
             // Scroll 状态可能先于 SharedFlow 中的 Start 被观察；迟到的 Start 认领同一次请求。
             val claimsScrollRequest = unboundScrollRequest && requestedContentCount == snapshot.contentCount
@@ -58,25 +60,23 @@ internal class PaginationTrigger(private val retryShortPageOnDrag: Boolean = tru
             // 保留键盘、鼠标和无障碍滚动；它们没有 Drag.Start，也不能靠停滚自动重试。
             scrollHasDrag = false
         }
-        if (movedBackward && !snapshot.footerVisible && !snapshot.loading) {
+        if (direction < 0 && !snapshot.footerVisible && !snapshot.loading) {
             requestedContentCount = null
             unboundScrollRequest = false
         }
-        if (!snapshot.enabled || !snapshot.footerVisible || before?.contentCount != snapshot.contentCount) {
-            pendingContentCount = null
+        // 停滚和页脚测量可能分帧到达。只在同一批的末行保留前进意图，仍须看到对应页脚才发请求。
+        pending = when {
+            !snapshot.enabled || !snapshot.lastRowVisible || requestedContentCount == snapshot.contentCount -> false
+            snapshot.shortPageKey != null && !retryShortPageOnDrag -> false
+            direction < 0 -> false
+            direction > 0 || snapshot.footerVisible && (newDrag || snapshot.scrolling) -> true
+            else -> sameLayoutBatch && pending
         }
-        // 必须是这一批数据的实测页脚，不能把新 contentCount 与上一批的 layout 拼在一起。
-        if (!snapshot.enabled || !snapshot.footerVisible) return false
-        if (snapshot.shortPageKey != null && !retryShortPageOnDrag) {
-            pendingContentCount = null
-        } else if ((newDrag || snapshot.scrolling || movedForward) && requestedContentCount != snapshot.contentCount) {
-            pendingContentCount = snapshot.contentCount
-        }
-        if (snapshot.loading) return false
+        if (!snapshot.enabled || snapshot.loading || !snapshot.footerVisible) return false
         val fillViewport = snapshot.shortPageKey != null && snapshot.shortPageKey != lastFilledKey
-        if (!fillViewport && pendingContentCount != snapshot.contentCount) return false
+        if (!fillViewport && !pending) return false
         requestedContentCount = snapshot.contentCount
-        pendingContentCount = null
+        pending = false
         unboundScrollRequest = !fillViewport && !scrollHasDrag
         if (fillViewport) lastFilledKey = snapshot.shortPageKey
         return true
@@ -141,6 +141,7 @@ internal fun LoadMoreOnScroll(
                     totalItems = layout.totalItemsCount,
                     firstVisibleItem = listState.firstVisibleItemIndex,
                     firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                    lastRowVisible = footerVisible || lastVisible?.index == layout.totalItemsCount - 2,
                     footerVisible = footerVisible,
                     shortPageKey = latestFooterKey.takeIf {
                         latestFillViewport && footerVisible && latestEnabled && !latestLoading &&

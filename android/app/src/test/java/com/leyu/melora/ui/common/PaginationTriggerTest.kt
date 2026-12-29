@@ -28,6 +28,7 @@ class PaginationTriggerTest {
         totalItems = total,
         firstVisibleItem = first,
         firstVisibleOffset = offset,
+        lastRowVisible = footerVisible || last == total - 2,
         footerVisible = footerVisible,
         shortPageKey = shortKey,
     )
@@ -123,6 +124,42 @@ class PaginationTriggerTest {
         assertFalse(trigger.shouldRequest(viewport(scrolling = true, first = 0, last = 4)))
         assertTrue(trigger.shouldRequest(viewport(scrolling = false)))
         assertFalse(trigger.shouldRequest(viewport(scrolling = false)))
+    }
+
+    @Test fun theFooterMayBeMeasuredAfterTheLastForwardOffsetAndStop() {
+        val trigger = PaginationTrigger()
+        assertFalse(trigger.shouldRequest(viewport(scrolling = true, first = 13, last = 17)))
+        assertFalse(trigger.shouldRequest(viewport(first = 14, last = 17)))
+        assertTrue(trigger.shouldRequest(viewport()))
+        assertFalse(trigger.shouldRequest(viewport()))
+    }
+
+    @Test fun aFinishedRequestCannotClaimTheNextSwipeAtTheBoundary() {
+        val trigger = PaginationTrigger()
+        assertTrue(trigger.shouldRequest(viewport(scrolling = true)))
+        assertFalse(trigger.shouldRequest(viewport(loading = true)))
+        assertFalse(trigger.shouldRequest(viewport()))
+        assertTrue(trigger.shouldRequest(viewport(drag = 1)))
+        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1)))
+    }
+
+    @Test fun aLayoutChangeWithoutForwardInputDoesNotRequestAnotherPage() {
+        val trigger = PaginationTrigger()
+        assertFalse(trigger.shouldRequest(viewport(last = 17)))
+        assertFalse(trigger.shouldRequest(viewport()))
+        assertFalse(trigger.shouldRequest(viewport(first = 13, last = 17)))
+        assertFalse(trigger.shouldRequest(viewport(first = 13)))
+    }
+
+    @Test fun aPendingLastRowCannotLoadAfterReversingOrChangingBatches() {
+        for (next in listOf(viewport(first = 13, last = 17), viewport(count = 72, last = 17),
+            viewport(enabled = false, last = 17), viewport(total = 20, last = 18))) {
+            val trigger = PaginationTrigger()
+            assertFalse(trigger.shouldRequest(viewport(scrolling = true, first = 13, last = 17)))
+            assertFalse(trigger.shouldRequest(viewport(last = 17)))
+            assertFalse(trigger.shouldRequest(next))
+            assertFalse(trigger.shouldRequest(next.copy(enabled = true, footerVisible = true)))
+        }
     }
 
     @Test fun stoppingAfterAPrefetchCannotRequestTheSameBatchTwice() {
