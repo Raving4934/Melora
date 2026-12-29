@@ -21,7 +21,6 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -325,27 +324,18 @@ internal fun BookCatalogContent(
         scope.launch { grid.load(context, grid.snapshot.page + 1, loadPage) }
     }
     val waiting = grid.loadState == BookLoad.Initial && grid.visibleBooks.isEmpty() && grid.error == null
-    val skeleton = rememberSkeletonVisible(Unit, waiting)
     ChromeScaffold(
         modifier = Modifier.fillMaxSize(),
         expectedTopBarHeight = chromeTitleHeight(),
         topBar = { primaryHeader(listState) },
     ) {
-        PullRefreshContainer(
-            scrollState = listState,
-            enabled = pullEnabled && cacheKey != null && !waiting && !skeleton,
+        CatalogGridTransition(
+            grid, listState, grid.visibleBooks, waiting,
+            pullEnabled = pullEnabled && cacheKey != null,
             refreshing = grid.loadState == BookLoad.Refresh,
-            onRefresh = ::refresh,
-        ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val direction = LocalLayoutDirection.current
-                val width = maxWidth - padding.calculateLeftPadding(direction) - padding.calculateRightPadding(direction)
-                val columns = responsiveGridColumns(width, horizontalSpacing = CatalogGridSpacing)
-                val contentPadding = chromeContentPadding(padding)
-                CatalogGridTransition(grid, waiting, skeleton, columns, contentPadding) { shown, active ->
-                    BookGrid(shown, active, columns, contentPadding, emptyMessage, ::refresh, ::loadMore, onOpen)
-                }
-            }
+            onRefresh = ::refresh, padding = padding,
+        ) { shown, active, columns, contentPadding ->
+            BookGrid(shown, active, columns, contentPadding, emptyMessage, ::refresh, ::loadMore, onOpen)
         }
     }
 }

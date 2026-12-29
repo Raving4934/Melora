@@ -573,6 +573,57 @@ class PlaylistPaginationTest {
         }
     }
 
+    @Test fun slowCategoryChangeNeverExposesTheLightCanvasBetweenTwoDarkCovers() {
+        val theme = MeloraSettings.themeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        val response = CompletableDeferred<PlaylistPage>()
+        val nextTag = "$tag-next"
+        resetPage("kw", "hot", nextTag)
+        // 缺图时的深色封面是确定的，不依赖网络、解码速度或图片缓存。
+        fun darkPage(prefix: String) = page(1, prefix = prefix, count = 4).copy(hasMore = false).also {
+            it.list.forEach { card -> card.raw.remove("img") }
+        }
+        try {
+            MeloraSettings.themeMode.value = ThemeMode.Light
+            MeloraSettings.eInkMode.value = false
+            OnlineCache.put(key, CachedPlaylistPage(darkPage("原分类").list, page = 1, hasMore = false))
+            showCatalog(showFilter = false) { _, _, category, number ->
+                check(category == nextTag && number == 1)
+                response.await()
+            }
+            val card = compose.onNode(hasText("原分类 1") and hasClickAction())
+            compose.awaitStable(card)
+            val root = compose.onRoot()
+            val (bounds, window) = compose.boundsInSameFrame(card, root)
+            val x = (bounds.left + bounds.width * 0.25f - window.left).toInt()
+            val y = (bounds.top + bounds.height * 0.25f - window.top).toInt()
+            fun checkFrame() {
+                val pixel = root.captureToImage().toPixelMap()[x, y]
+                assertTrue("切分类时露出了浅色底板 $pixel", maxOf(pixel.red, pixel.green, pixel.blue) < 0.32f)
+            }
+            checkFrame()
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { MeloraSettings.updatePlaylistTag(nextTag, "下一分类") }
+            compose.mainClock.advanceTimeBy(650)
+            checkFrame()
+            list().assertDoesNotExist()
+            response.complete(darkPage("新分类"))
+            repeat(10) {
+                compose.mainClock.advanceTimeBy(32)
+                checkFrame()
+            }
+            compose.mainClock.autoAdvance = true
+            compose.awaitStable(compose.onNode(hasText("新分类 1") and hasClickAction()))
+            compose.onNodeWithText("原分类 1", useUnmergedTree = true).assertDoesNotExist()
+            assertEquals(listOf(PageRequest("kw", "hot", nextTag, 1)), catalogCalls.toList())
+        } finally {
+            compose.mainClock.autoAdvance = true
+            response.cancel()
+            MeloraSettings.themeMode.value = theme
+            MeloraSettings.eInkMode.value = ink
+        }
+    }
+
     @Test fun retainedCardsIgnoreTapsAndSwipesDuringPlatformSwitch() {
         val first = CachedPlaylistPage(page(1, count = 6).list, page = 1, hasMore = true)
         OnlineCache.put(key, first)

@@ -2,7 +2,6 @@ package com.leyu.melora.ui.playlist
 
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,10 +48,7 @@ import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
-import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.CatalogGridTransition
-import com.leyu.melora.ui.common.responsiveGridColumns
-import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.FastScrollToTopEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.common.PlaylistDetailContent
@@ -249,7 +245,6 @@ fun PlaylistsScreen(
         requests.requestMore()
     }
 
-    val skeleton = rememberSkeletonVisible(Unit, loading)
     DetailPageHost(
         target = openedPlaylist,
         modifier = modifier,
@@ -267,72 +262,58 @@ fun PlaylistsScreen(
             expectedTopBarHeight = chromeTitleHeight(),
             topBar = primaryHeader,
         ) {
-            PullRefreshContainer(
-                scrollState = listState,
-                enabled = pullEnabled && !loading && !skeleton,
-                refreshing = refreshing,
-                onRefresh = {
-                    scope.launch { load(PlaylistLoad.Refresh) }
-                },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 8.dp),
-                ) {
-                    val columns = responsiveGridColumns(maxWidth, horizontalSpacing = CatalogGridSpacing)
-                    CatalogGridTransition(grid, loading, skeleton, columns) { shown, active ->
-                        val message = shown.error.value
-                        if (message != null) {
-                            ErrorState(
-                                message,
-                                onRetry = { if (active) retryKey++ },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = LocalChromeTopInset.current),
-                            )
-                        } else {
-                            val items = shown.catalog.value.list
-                            val paging = shown.refreshContinuation.value ?: shown.catalog.value
-                            val footerKey = "more:${paging.page}:${items.size}"
-                            val pagination = if (!active) Modifier else Modifier.loadMoreOnScroll(
-                                shown.listState, paging.hasMore, loadingMore, contentCount = items.size,
-                                footerKey = footerKey, fillViewport = true, retryOnly = retryMoreOnSwipe,
-                                onLoadMore = ::loadMore,
-                            )
-                            LazyColumn(
-                                overscrollEffect = if (active) rememberListEdgeEffect(hasMore = paging.hasMore || loadingMore) else null,
-                                state = shown.listState,
-                                userScrollEnabled = active,
-                                modifier = Modifier.fillMaxSize().then(pagination),
-                                verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
-                                contentPadding = chromeContentPadding(
-                                    PaddingValues(bottom = if (items.isEmpty()) 0.dp else 24.dp),
-                                ),
-                            ) {
-                                // 空态同样由滚动列表接手手势，留在当前分类即可下拉重试。
-                                if (items.isEmpty() && !paging.hasMore) {
-                                    item(key = "empty") {
-                                        EmptyState("该分类暂无歌单", Modifier.fillParentMaxSize())
-                                    }
-                                } else if (items.isNotEmpty()) {
-                                    playlistGridItems(
-                                        items, columns, spacing = CatalogGridSpacing, enabled = active,
-                                        placeholder = MeloraAppearance.skeleton,
-                                    ) { openedPlaylist = it }
-                                }
-                                if (paging.hasMore) {
-                                    item(key = footerKey) {
-                                        LoadMoreFooter(
-                                            loading = active && loadingMore,
-                                            label = if (items.isEmpty()) "暂无可显示的歌单，上滑继续查找" else "上滑加载更多",
-                                            onClickLabel = if (items.isEmpty()) "继续查找" else "加载更多",
-                                            onLoadMore = if (active) ::loadMore else null,
-                                        )
-                                    }
-                                }
+            CatalogGridTransition(
+                grid, listState, playlists, loading, pullEnabled, refreshing,
+                onRefresh = { scope.launch { load(PlaylistLoad.Refresh) } },
+                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp),
+            ) { shown, active, columns, _ ->
+                val message = shown.error.value
+                if (message != null) {
+                    ErrorState(
+                        message,
+                        onRetry = { if (active) retryKey++ },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = LocalChromeTopInset.current),
+                    )
+                } else {
+                    val items = shown.catalog.value.list
+                    val paging = shown.refreshContinuation.value ?: shown.catalog.value
+                    val footerKey = "more:${paging.page}:${items.size}"
+                    val pagination = if (!active) Modifier else Modifier.loadMoreOnScroll(
+                        shown.listState, paging.hasMore, loadingMore, contentCount = items.size,
+                        footerKey = footerKey, fillViewport = true, retryOnly = retryMoreOnSwipe,
+                        onLoadMore = ::loadMore,
+                    )
+                    LazyColumn(
+                        overscrollEffect = if (active) rememberListEdgeEffect(hasMore = paging.hasMore || loadingMore) else null,
+                        state = shown.listState,
+                        userScrollEnabled = active,
+                        modifier = Modifier.fillMaxSize().then(pagination),
+                        verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
+                        contentPadding = chromeContentPadding(
+                            PaddingValues(bottom = if (items.isEmpty()) 0.dp else 24.dp),
+                        ),
+                    ) {
+                        // 空态同样由滚动列表接手手势，留在当前分类即可下拉重试。
+                        if (items.isEmpty() && !paging.hasMore) {
+                            item(key = "empty") {
+                                EmptyState("该分类暂无歌单", Modifier.fillParentMaxSize())
+                            }
+                        } else if (items.isNotEmpty()) {
+                            playlistGridItems(
+                                items, columns, spacing = CatalogGridSpacing, enabled = active,
+                                placeholder = MeloraAppearance.skeleton,
+                            ) { openedPlaylist = it }
+                        }
+                        if (paging.hasMore) {
+                            item(key = footerKey) {
+                                LoadMoreFooter(
+                                    loading = active && loadingMore,
+                                    label = if (items.isEmpty()) "暂无可显示的歌单，上滑继续查找" else "上滑加载更多",
+                                    onClickLabel = if (items.isEmpty()) "继续查找" else "加载更多",
+                                    onLoadMore = if (active) ::loadMore else null,
+                                )
                             }
                         }
                     }

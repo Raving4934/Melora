@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -116,6 +117,10 @@ fun OnlinePlaylistCard(
     val context = LocalContext.current
     val isBook = playlist.isBookAlbum
     val ink = MeloraAppearance.isEInk
+    val image = playlist.img
+    val coverReady = LocalCatalogCoverReady.current
+    // 保持同一张图的请求不变，避免交接时再次解码和淡入。
+    val sharedFade = remember(image) { coverReady != null }
     val metadata = listOfNotNull(
         playlist.author.takeIf { it.isNotBlank() },
         playlist.total.takeIf { it > 0 }?.let { if (isBook) "$it 集" else "$it 首" },
@@ -125,12 +130,17 @@ fun OnlinePlaylistCard(
     }
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = placeholder,
+        color = if (sharedFade) Color(0xFF242730) else placeholder,
         border = MeloraAppearance.cardBorder,
         modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
         Box(Modifier.fillMaxSize().pageLink(enabled = enabled, onClick = onClick)) {
-            SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind)
+            SongArtwork(
+                image, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind,
+                crossfade = !sharedFade,
+                onSuccess = { if (image != null) coverReady?.invoke(image) },
+                onError = { if (image != null) coverReady?.invoke(image) },
+            )
             // 渐变随字号扩展，长短标题切换时封面亮度保持一致。
             val shade = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             if (ink) {

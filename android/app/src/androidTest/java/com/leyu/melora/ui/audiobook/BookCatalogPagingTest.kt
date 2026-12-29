@@ -152,12 +152,14 @@ class BookCatalogPagingTest {
             original.assertIsDisplayed()
 
             compose.mainClock.advanceTimeBy(1_000)
-            original.assertDoesNotExist()
+            original.assertIsDisplayed()
+            compose.onNodeWithText("测试作品 1").assertDoesNotExist()
             compose.runOnIdle { selectedKey.value = destinationKey }
             compose.mainClock.autoAdvance = true
 
             val destination = compose.onNodeWithText("测试作品 3")
             compose.awaitStable(destination)
+            original.assertDoesNotExist()
             response.complete(late)
             compose.waitUntil(5_000) { returned.isCompleted }
             destination.assertIsDisplayed()

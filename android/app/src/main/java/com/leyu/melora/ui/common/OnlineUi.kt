@@ -148,6 +148,7 @@ fun SongArtwork(
     cornerRadius: Int = 10,
     crossfade: Boolean = true,
     kind: CoverKind = CoverKind.Song,
+    onSuccess: (MemoryCache.Key?) -> Unit = {},
     onError: () -> Unit = {},
 ) {
     if (url.isNullOrBlank() || !isLoadableArtworkUri(url)) {
@@ -178,7 +179,8 @@ fun SongArtwork(
     } else {
         Modifier
     }
-    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade, onError = onError)
+    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade,
+        onSuccess = onSuccess, onError = onError)
 }
 
 private class CoverRevalidation(val scope: CoroutineScope) {
