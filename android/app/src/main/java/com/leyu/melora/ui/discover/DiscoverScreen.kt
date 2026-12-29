@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +50,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
@@ -91,6 +93,8 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+
+private enum class DiscoverShortcutPage { Million, Roam }
 
 internal data class DiscoverDateInfo(
     val day: String,
@@ -152,14 +156,14 @@ fun DiscoverScreen(
     var openedSongsPage by rememberSaveable(stateSaver = enumNameSaver<RecommendationSongs?>(RecommendationSongs.entries)) {
         mutableStateOf<RecommendationSongs?>(null)
     }
-    var millionDetail by rememberSaveable { mutableStateOf(false) }
+    var shortcutPage by rememberSaveable { mutableStateOf<DiscoverShortcutPage?>(null) }
     OnHomeListReselect(
         reselectRequest, listState,
-        hasChild = openedPlaylist != null || openedSongsPage != null || millionDetail,
+        hasChild = openedPlaylist != null || openedSongsPage != null || shortcutPage != null,
     ) {
         openedPlaylist = null
         openedSongsPage = null
-        millionDetail = false
+        shortcutPage = null
     }
     var refreshTick by remember { mutableIntStateOf(1) }
     var refreshing by remember { mutableStateOf(false) }
@@ -321,7 +325,7 @@ fun DiscoverScreen(
 
     fun openShortcut(shortcut: DiscoverShortcut) {
         when (shortcut) {
-            DiscoverShortcut.Million -> millionDetail = true
+            DiscoverShortcut.Million -> shortcutPage = DiscoverShortcutPage.Million
             DiscoverShortcut.New -> openSongs(RecommendationSongs.New)
             DiscoverShortcut.Playlists -> onNavigateToTab(3)
             DiscoverShortcut.Charts -> onNavigateToTab(1)
@@ -356,14 +360,24 @@ fun DiscoverScreen(
             },
         ) {
             DetailPageHost(
-                target = Unit.takeIf { millionDetail },
+                target = shortcutPage,
                 modifier = Modifier.fillMaxSize(),
-                contentKey = { "million" },
-                detail = { _ ->
-                    MillionPlaylistsPage(
-                        onBack = { millionDetail = false },
-                        onOpen = { openedPlaylist = it },
-                    )
+                contentKey = DiscoverShortcutPage::name,
+                detail = { page ->
+                    when (page) {
+                        DiscoverShortcutPage.Million -> MillionPlaylistsPage(
+                            onBack = { shortcutPage = null },
+                            onOpen = { openedPlaylist = it },
+                        )
+                        DiscoverShortcutPage.Roam -> OnlineSongsPage(
+                            title = stringResource(R.string.recommendation_roam_title),
+                            subtitle = stringResource(R.string.recommendation_roam_summary),
+                            queueId = Recommender.ROAM_QUEUE_ID,
+                            onBack = { shortcutPage = null },
+                            emptyMessage = stringResource(R.string.recommendation_roam_empty),
+                            fetchSongs = { Recommender.roam(context) },
+                        )
+                    }
                 },
             ) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -453,6 +467,13 @@ fun DiscoverScreen(
                                                 )
                                             }
                                         }
+                                    }
+
+                                    item(key = "private-mix") {
+                                        RoamDiscoveryEntry(
+                                            modifier = Modifier.padding(horizontal = ShelfGutter),
+                                            onOpen = { shortcutPage = DiscoverShortcutPage.Roam },
+                                        )
                                     }
 
                                     // 推荐精选歌单

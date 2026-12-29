@@ -90,6 +90,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
+import com.leyu.melora.ui.common.LocalOpenSimilarSongs
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraCardDark
 import com.leyu.melora.ui.theme.SystemBarsAppearance
@@ -505,6 +506,7 @@ internal fun ContinuousPlayerSheet(
                     CompositionLocalProvider(
                         LocalListEdgeEnabled provides false,
                         LocalForceHideStatusBar provides immersiveBars,
+                        LocalOpenSimilarSongs provides { song -> detailTarget = FullPlayerDetailTarget.Similar(song) },
                         // 静止展开时保留内部弹窗/歌词/详情的返回优先级；转场时只由外层消费。
                         LocalPageActive provides (LocalPageActive.current && expanded &&
                             backState.transition == null),

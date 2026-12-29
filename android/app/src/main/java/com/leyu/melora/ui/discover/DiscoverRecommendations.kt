@@ -214,6 +214,41 @@ internal fun DiscoverHeader(
 }
 
 @Composable
+internal fun RoamDiscoveryEntry(modifier: Modifier = Modifier, onOpen: () -> Unit) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RecommendationShape,
+        color = CardBg,
+        border = MeloraAppearance.cardBorder,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                .testTag("discover-private-mix")
+                .pageLink(onClick = onOpen)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(DuotoneIcons.Playback, null, Modifier.size(24.dp), tint = MeloraAppearance.brand)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.recommendation_roam_title),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMain,
+                )
+                Text(
+                    text = stringResource(R.string.recommendation_roam_summary),
+                    fontSize = 12.sp,
+                    color = TextSub,
+                )
+            }
+            Icon(MeloraIcons.ChevronRight, null, Modifier.size(18.dp), tint = TextSub)
+        }
+    }
+}
+
+@Composable
 internal fun DiscoverTabletRecommendations(
     daily: DiscoverRecommendation,
     guess: DiscoverRecommendation,

@@ -40,6 +40,7 @@ import com.leyu.melora.playback.sdk.KwBookApi
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.playback.local.LocalMediaStore
 import com.leyu.melora.playback.local.CueTrack
 import com.leyu.melora.playback.local.LocalTagFiller
@@ -164,6 +165,7 @@ object PlaybackController {
         private set
     private var queueLoadJob: Job? = null
     private var bookQueue: BookPlaybackQueue? = null
+    private var musicRoaming: MusicRoaming? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -230,6 +232,7 @@ object PlaybackController {
     private var currentQueueId: String? = null
         set(value) {
             field = value
+            musicRoaming?.reset()
             collectionSource = null
             pinnedNext = null
             pendingContainerHistory = null
@@ -293,6 +296,7 @@ object PlaybackController {
                         )
                     }
                     applyMusicPlayMode()
+                    if (currentQueueId == Recommender.ROAM_QUEUE_ID) musicRoaming?.check()
                     checkLocalQueue(application)
                 } catch (error: Exception) {
                     val connected = controller != null
@@ -334,6 +338,13 @@ object PlaybackController {
     }
 
     private fun attach(player: MediaController) {
+        val roaming = MusicRoaming(
+            player, scope,
+            load = { previous, round -> Recommender.roam(checkNotNull(appContext), previous, round) },
+            append = { appendRoamingSongs(player, it) },
+            reportError = { reportPlaybackFailure("补充私人漫游", it) },
+        )
+        musicRoaming = roaming
         bookQueue = BookPlaybackQueue(
             player, scope, TrackRegistry::get, ::buildItem,
             ::loadBookWindow,
@@ -370,6 +381,9 @@ object PlaybackController {
                     // MediaController 会把当前项的展示字段替换也报告为切歌。
                     if (!positionDiscontinuity && previous?.isSameItem(current) == true &&
                         previous.item.mediaMetadata != current?.item?.mediaMetadata) return
+                    if (currentQueueId == Recommender.ROAM_QUEUE_ID && reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                        roaming.onRepeatedItem()
+                    }
                     interruptRecovery()
                     AudioCacheStore.cancelPrefetch()
                     if (urlPrefetchUid != mediaItem?.mediaId) urlPrefetchJob?.cancel()
@@ -418,6 +432,7 @@ object PlaybackController {
                     } else if (timelineChanged) {
                         checkpointQueuePosition(player)
                     }
+                    if (currentQueueId == Recommender.ROAM_QUEUE_ID && !editingQueue) roaming.check()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -1173,6 +1188,17 @@ object PlaybackController {
         saveQueue(force = true)
         publish()
         appContext?.let(::checkLocalQueue)
+    }
+
+    private fun appendRoamingSongs(player: Player, songs: List<OnlineSong>) {
+        val source = collectionSource ?: return
+        // 到过此漫游队列的曲目即使被手动移除，也不再次加入。
+        val additions = songs.filterNot { it.audioUid in source.knownCounts }.map(UiTrack::fromOnline)
+        if (additions.isEmpty()) return
+        val uids = additions.map(UiTrack::audioUid)
+        collectionSource = source.copy(visibleUids = source.visibleUids + uids, knownUids = source.knownUids + uids)
+        TrackRegistry.registerAll(additions)
+        player.addMediaItems(additions.map(::buildItem))
     }
 
     /** 单曲/整队列共享预热入口，保留本地优先与解析 single-flight。 */
@@ -2074,6 +2100,8 @@ object PlaybackController {
         positionJob = null
         localQueueCheck?.cancel()
         localQueueCheck = null
+        musicRoaming?.reset()
+        musicRoaming = null
         bookQueue?.stop()
         bookQueue = null
         interruptRecovery()

@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.PlayerUiState
+import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
@@ -313,6 +314,8 @@ internal fun CollectionDetailListHeader(
 }
 
 /** 榜单和推荐详情使用与歌单相同的系统栏、吸顶材质及滚动坐标。 */
+internal val CollectionPinnedControlsHeight = 54.dp
+
 @Composable
 internal fun CollectionTrackList(
     overscrollEffect: OverscrollEffect?,
@@ -327,6 +330,8 @@ internal fun CollectionTrackList(
     onPlay: (() -> Unit)?,
     modifier: Modifier = Modifier,
     numbered: Boolean = false,
+    playLabel: String = "播放全部",
+    playPause: Boolean = false,
     banner: @Composable () -> Unit,
     tracks: LazyListScope.() -> Unit,
 ) {
@@ -354,13 +359,13 @@ internal fun CollectionTrackList(
             ChromeFloatingBar(
                 state = source,
                 topOffset = inset + 10.dp,
-                height = 54.dp,
+                height = CollectionPinnedControlsHeight,
                 pinned = true,
                 modifier = Modifier.fillMaxWidth().testTag("track-pinned-controls"),
             ) {
                 CollectionDetailListHeader(title, count, onScrollToTop, onBack = onBack) {
                     Spacer(Modifier.weight(1f))
-                    if (onPlay != null) PlayAllPill(onClick = onPlay, filled = true)
+                    if (onPlay != null) PlayAllPill(onClick = onPlay, filled = true, label = playLabel, pause = playPause)
                 }
             }
         }
@@ -733,17 +738,25 @@ internal fun collectionPlayButton(
     else -> CollectionPlayButton("播放全部", pause = false, CollectionPlayIntent.PlayAll)
 }
 
-internal data class QueuePlayback(val active: Boolean, val playing: Boolean, val loading: Boolean)
+internal data class QueuePlayback(
+    val active: Boolean,
+    val playing: Boolean,
+    val loading: Boolean,
+    val tracks: List<UiTrack>,
+)
 
 /** 只订阅当前卡片或详情页所用的队列状态。 */
 @Composable
-internal fun rememberQueuePlayback(queueId: String): QueuePlayback {
+internal fun rememberQueuePlayback(queueId: String, includeTracks: Boolean = false): QueuePlayback {
     fun project(state: PlayerUiState): QueuePlayback {
         val active = state.queueId == queueId
-        return QueuePlayback(active, active && state.playing, !active && state.pendingQueueId == queueId)
+        return QueuePlayback(
+            active, active && state.playing, !active && state.pendingQueueId == queueId,
+            if (active && includeTracks) state.queue else emptyList(),
+        )
     }
-    val initial = remember(queueId) { project(PlaybackController.state.value) }
-    val flow = remember(queueId) { PlaybackController.state.map(::project).distinctUntilChanged() }
+    val initial = remember(queueId, includeTracks) { project(PlaybackController.state.value) }
+    val flow = remember(queueId, includeTracks) { PlaybackController.state.map(::project).distinctUntilChanged() }
     return flow.collectAsStateWithLifecycle(initialValue = initial).value
 }
 

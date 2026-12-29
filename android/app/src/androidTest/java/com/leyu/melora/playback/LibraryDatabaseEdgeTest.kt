@@ -4,6 +4,8 @@ import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.sdk.OnlineSong
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +19,43 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LibraryDatabaseEdgeTest {
+    private fun drain() = runBlocking { UserLibrary.enqueueWrite {}.await() }
+
+    @Test fun learningStaysLocalAndClearingSongsFencesLatePlayback() = withLibraryDatabase { file ->
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "1").put("singer", "A"))
+        val book = OnlineSong(JSONObject(song.raw.toString()).put("isBookChapter", true))
+        val start = System.currentTimeMillis() + 1
+        val version = UserLibrary.revisions.value
+        val exported = UserLibrary.exportSnapshot()
+        MusicTaste.record(book, 8000, 180000, true, start)
+        MusicTaste.record(song, 8000, 180000, false, start)
+        drain()
+        assertTrue(UserLibrary.musicSignals.isEmpty())
+        MusicTaste.record(song, 174000, 180000, false, start)
+        MusicTaste.record(song, 174000, 180000, false, start)
+        drain()
+        assertEquals(3.0, UserLibrary.musicSignals.single().longTerm, 0.0)
+        MusicTaste.shown(listOf(song, book))
+        drain()
+        val stored = UserLibrary.musicSignals
+        assertTrue(stored.single().seen > 0)
+        assertEquals(version, UserLibrary.revisions.value)
+        assertEquals(exported, UserLibrary.exportSnapshot())
+        assertEquals(stored, LibraryDatabase.load(file).snapshot.signals)
+        UserLibrary.replaceFromSync(JSONObject(exported))
+        UserLibrary.clearRecents(RecentCategory.PROGRAMS)
+        assertEquals(stored, UserLibrary.musicSignals)
+        withFailedLibraryWrite(file) {
+            assertLibraryWriteFailed { UserLibrary.clearRecents(RecentCategory.SONGS) }
+            assertEquals(stored, UserLibrary.musicSignals)
+        }
+        assertTrue(UserLibrary.clearRecents(RecentCategory.SONGS))
+        MusicTaste.record(song, 4000, 180000, true, start)
+        drain()
+        assertTrue(UserLibrary.musicSignals.isEmpty())
+        assertTrue(LibraryDatabase.load(file).snapshot.signals.isEmpty())
+    }
+
     @Test fun eitherSlotCanRecoverWhenTheOtherLacksGeneration() {
         assertRecoversFromDamagedSlot(::removeGeneration)
     }

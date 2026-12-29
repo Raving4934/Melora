@@ -112,6 +112,9 @@ object UserLibrary {
     private val mutableRevisions = MutableStateFlow(0L)
     private val mutableSyncChanges = MutableStateFlow(0L)
     private var historyClearedAt = 0L
+    @Volatile internal var musicSignals = emptyList<MusicSignal>()
+        private set
+    private var musicResetAt = 0L
     // 显示窗口和入库窗口分开。设备本地播放不挤出云端最近记录。
     private var recordedRecents = emptyList<OnlineSong>()
     private var recordedContainers = emptyList<RecentContainer>()
@@ -142,6 +145,12 @@ object UserLibrary {
         var recentContainers: List<RecentContainer> = recordedContainers
         var searchHistory: List<String> = UserLibrary.searchHistory.value
         var historyClearedAt: Long = UserLibrary.historyClearedAt
+        var signals = musicSignals
+        var resetAt = musicResetAt
+        fun resetMusic() {
+            signals = emptyList()
+            resetAt = System.currentTimeMillis()
+        }
 
         fun removedTracks(next: Snapshot): Int {
             val lists = if (playlists === next.playlists) 0
@@ -157,6 +166,8 @@ object UserLibrary {
         val ids = if (favorites.value === snapshot.favorites) favoriteUids.value
             else snapshot.favorites.mapTo(linkedSetOf()) { it.audioUid }
         historyClearedAt = snapshot.historyClearedAt
+        musicSignals = snapshot.signals
+        musicResetAt = snapshot.resetAt
         favorites.value = snapshot.favorites
         recordedRecents = snapshot.recents
         recents.value = snapshot.recents.take(MAX_RECENTS)
@@ -224,9 +235,13 @@ object UserLibrary {
         block()
     }
 
-    fun replaceFromBackup(json: String) = write { commit(null, decode(JSONObject(json))) }
+    fun replaceFromBackup(json: String) = write { commit(null, decode(JSONObject(json)).apply { resetMusic() }) }
 
-    internal fun replaceFromSync(root: JSONObject) = write { commit(Snapshot(), decode(root), sync = false) }
+    internal fun replaceFromSync(root: JSONObject) = write {
+        val next = decode(root)
+        if (next.historyClearedAt > historyClearedAt) next.resetMusic() else next.signals = musicSignals
+        commit(Snapshot(), next, sync = false)
+    }
 
     /** 返回这次恢复是否写入了可参与记录同步的最近播放。 */
     internal fun restoreBackupSections(json: String, fields: Set<String>): Boolean = write {
@@ -240,17 +255,17 @@ object UserLibrary {
         }
         // 清空时间点与 recents 同属“最近播放”，备份未写时应显式归零而不是继承本机旧值。
         if ("recents" in present && !incoming.has("historyClearedAt")) merged.remove("historyClearedAt")
-        commit(Snapshot(), decode(merged))
+        commit(Snapshot(), decode(merged).apply { if ("recents" in present) resetMusic() else signals = musicSignals })
         ("recents" in present && recordedRecents.any { it.source != LocalSong.SOURCE }) ||
             ("recentContainers" in present && recordedContainers.any { it.source != LocalSong.SOURCE })
     }
 
-    private fun commit(previous: Snapshot?, next: Snapshot, sync: Boolean = true) {
+    private fun commit(previous: Snapshot?, next: Snapshot, sync: Boolean = true, musicOnly: Boolean = false) {
         val saved = LibraryDatabase.save(file, prior, previous, next, recoveryId)
         // 大批删除后只在磁盘保留回退点，下一次从较小的当前库复制基线。
         prior = previous?.takeIf { saved != file && it.removedTracks(next) < 1024 }
         file = saved
-        publish(next, sync)
+        if (musicOnly) musicSignals = next.signals else publish(next, sync)
     }
 
     internal fun reloadAfterRestore() = synchronized(lock) {
@@ -269,6 +284,8 @@ object UserLibrary {
 
     internal fun decode(root: JSONObject): Snapshot {
         val snapshot = Snapshot()
+        // 只信任本机数据库的行为聚合，备份与同步文档均不携带这一节。
+        snapshot.signals = emptyList()
         snapshot.historyClearedAt = root.optLong("historyClearedAt").coerceIn(0L, MAX_LIBRARY_TIMESTAMP)
         snapshot.favorites = parseSongs(root.optJSONArray("favorites")).distinctBy(OnlineSong::audioUid)
         val recentChapters = hashSetOf<String>()
@@ -369,6 +386,20 @@ object UserLibrary {
     private inline fun record(change: Snapshot.() -> Boolean) {
         synchronized(lock) {
             if (BackupRestoreTransaction.failure.value == null) mutate(shouldPersist = { it }, change = change)
+        }
+    }
+
+    // 使用同一个写队列和双槽事务。反馈不改变公开资料库版本，也不触发 WebDAV。
+    internal fun recordMusic(started: Long, update: (List<MusicSignal>) -> List<MusicSignal>) {
+        enqueueWrite {
+            synchronized(lock) {
+                if (!::file.isInitialized || BackupRestoreTransaction.failure.value != null) return@synchronized
+                write {
+                    if (started <= musicResetAt) return@write
+                    val next = update(musicSignals)
+                    if (next !== musicSignals) commit(Snapshot(), Snapshot().apply { signals = next }, musicOnly = true)
+                }
+            }
         }
     }
 
@@ -486,7 +517,10 @@ object UserLibrary {
                 recentContainers = emptyList()
             }
         }
-        category == RecentCategory.ALL || count != recents.size + recentContainers.size
+        val clearMusic = category == RecentCategory.ALL || category == RecentCategory.SONGS
+        val changed = clearMusic && signals.isNotEmpty()
+        if (clearMusic) resetMusic()
+        category == RecentCategory.ALL || changed || count != recents.size + recentContainers.size
     }
 
     /** 记录最近播放的容器（歌单/专辑/榜单/听书专辑/推荐），按容器去重后置顶。 */

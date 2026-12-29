@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recommendation_roam_title">My Mix</string>
+    <string name="recommendation_roam_summary">Continuous listening tuned to your taste</string>
+    <string name="recommendation_roam_empty">No recommendations available yet</string>
+    <string name="recommendation_roam_start">Start mix</string>
+    <string name="recommendation_roam_resume">Resume mix</string>
+    <string name="recommendation_roam_pause">Pause mix</string>
+    <string name="recommendation_similar_title">Similar Songs</string>
+    <string name="recommendation_similar_seed">Based on %1$s</string>
+    <string name="recommendation_similar_empty">No similar songs found</string>
+    <string name="recommendation_play_all">Play all</string>
+    <string name="recommendation_load_failed">Could not load songs. Try again shortly.</string>
+    <string name="catalog_retry">Retry</string>
+    <string name="catalog_retrying">Retrying…</string>
+    <string name="recommendation_section">Discover</string>
+</resources>

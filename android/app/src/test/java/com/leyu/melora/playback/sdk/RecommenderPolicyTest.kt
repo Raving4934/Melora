@@ -1,5 +1,8 @@
 package com.leyu.melora.playback.sdk
 
+import com.leyu.melora.playback.MusicSignal
+import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,6 +103,57 @@ class RecommenderPolicyTest {
         )
 
         assertEquals(listOf("a", "x", "m", "b", "c", "z"), result)
+    }
+
+    @Test fun historyAndRecentReactionsChangeOrderWithoutChangingThePool() {
+        val now = 90L * 86_400_000
+        val weekend = now - 7L * 86_400_000
+        val signals = listOf(
+            MusicSignal("old", "旧爱", weekend, 9.0, 6.0),
+            MusicSignal("fresh", "新欢", now, 3.0, 3.0),
+            MusicSignal("skip", "快跳", now, -4.0, -4.0),
+            MusicSignal("kw_seen", seen = now),
+        )
+        val daily = MusicProfile(true, signals, emptyList(), now)
+        val guess = MusicProfile(false, signals, emptyList(), now)
+        val pool = listOf(song("seen","其他"), song("skip","快跳"), song("new","新欢"), song("old","旧爱"), song("x","探索"))
+        assertEquals(listOf("old","new","x","skip","seen"), daily.rank(pool).map { it.songmid })
+        assertEquals(listOf("new","old","x","skip","seen"), guess.rank(pool).map { it.songmid })
+        assertEquals(listOf("新欢","旧爱"), Recommender.artistSeeds(emptyList(), emptyList(),1,4,profile=guess))
+        assertEquals("x", MusicProfile(false, emptyList(), listOf("探索"), now).rank(pool).first().songmid)
+        assertEquals(pool, MusicProfile(true, emptyList(), emptyList(), now).rank(pool))
+    }
+
+    @Test fun novelSlotsNeverDuplicateOrDropCandidates() {
+        val profile = MusicProfile(false, listOf(MusicSignal("a", "A", 1L, 4.0, 4.0)), emptyList(), 1L)
+        for (n in 0..18) {
+            val songs = (0..18).map { song("s$it", if (it < n) "A" else "B") }
+            val ranked = profile.rank(songs)
+            assertEquals(songs.size, ranked.size)
+            assertEquals(songs.toSet(), ranked.toSet())
+            if (n in 5..18) assertEquals("B", ranked[4].singer)
+        }
+    }
+
+    @Test fun relatedSongsUseAlbumAndCreditsWithoutRepeatingTheAnchor() {
+        val anchor = song("1", "A", album = "专辑")
+        val pool = listOf(anchor, song("2", "A"), song("3", "A", album = "专辑"),
+            song("4", "A & B"), song("5", "B"), song("6", "X"), song("7", "A", isBook = true),
+            song("1", "A", source = "kg", album = "专辑"))
+        val related = Recommender.relatedSongs(anchor, pool)
+        assertEquals(listOf("3", "2", "4", "5"), related.map { it.songmid })
+        assertTrue(Recommender.relatedSongs(song("book", "A", true), pool).isEmpty())
+        assertTrue(Recommender.relatedSongs(song("none", ""), pool).isEmpty())
+    }
+
+    @Test fun roamConsumesKnownPoolBeforeLoadingAnotherPageAndBlocksTheQueue() = runBlocking {
+        val pool = (0..30).map { song("s$it", "Artist $it") }
+        val excluded = Recommender.RecordingIndex(sequenceOf(pool[0]))
+        val first = Recommender.buildRoam(pool, pool.take(3), excluded) { error("unexpected load") }
+        assertEquals(pool.drop(3).take(12), first)
+        val second = Recommender.buildRoam(pool.take(8), first, excluded) { pool + song("book", "artist", true) }
+        assertEquals(12, second.size)
+        assertTrue(second.none { it in first || it == pool.first() || it.isBookChapter })
     }
 
     private fun song(

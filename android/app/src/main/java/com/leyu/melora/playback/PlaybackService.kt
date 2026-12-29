@@ -53,6 +53,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var sessionCreated = false
     private var playbackProgress: PlaybackProgress? = null
+    private var musicPlayback: MusicPlaybackTracker? = null
     private var playbackSpeeds: PlaybackSpeedSettings? = null
     private var bluetoothCodecWatch: java.io.Closeable? = null
     private var usbExclusiveWatch: java.io.Closeable? = null
@@ -107,6 +108,7 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(playbackSources(cacheDataSourceFactory))
             .setHandleAudioBecomingNoisy(true)
             .build()
+        musicPlayback = MusicPlaybackTracker(player)
         usbExclusiveWatch = UsbExclusiveAudio.attach(this, player) { interrupted ->
             PlaybackController.cancelPendingPlayback()
             if (interrupted) PlaybackController.postMessage(this, getString(R.string.usb_exclusive_interrupted))
@@ -134,6 +136,7 @@ class PlaybackService : MediaSessionService() {
         serviceScope.launch {
             while (isActive) {
                 delay(5_000)
+                musicPlayback?.checkpoint()
                 runPlaybackMaintenance("保存曲目断点") { progress.checkpoint() }
                 runPlaybackMaintenance("保存播放队列断点") { PlaybackController.checkpointQueuePosition(player) }
             }
@@ -338,6 +341,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun releaseSession() {
+        musicPlayback?.close()
+        musicPlayback = null
         playbackSpeeds?.close()
         playbackSpeeds = null
         usbExclusiveWatch?.close()
