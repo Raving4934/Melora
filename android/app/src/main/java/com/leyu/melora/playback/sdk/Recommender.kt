@@ -85,6 +85,46 @@ object Recommender {
         return selection.songs
     }
 
+    internal fun similarArtists(song: OnlineSong): List<String> {
+        if (song.isBookChapter) return emptyList()
+        return SourceResolver.splitArtists(song.singer).filter {
+            val key = SourceResolver.recordingTextKey(it)
+            key.isNotBlank() && key !in SourceResolver.unknownArtists
+        }.distinctBy(SourceResolver::recordingTextKey)
+    }
+
+    /** 相似度只依赖目录信息，不下载音频做声纹分析。最多查询两位演唱者。 */
+    suspend fun similar(context: Context, song: OnlineSong): List<OnlineSong> = withContext(Dispatchers.Default) {
+        val artists = similarArtists(song).take(2)
+        if (artists.isEmpty()) return@withContext emptyList()
+        val candidates = parallel(artists) { artist -> cachedSongSearch(context, "kw", artist, 1, 25, false) }
+        relatedSongs(song, candidates.flatten() + peekGuess().orEmpty() + peekDaily().orEmpty() +
+            UserLibrary.favorites.value.take(80) + UserLibrary.recents.value)
+    }
+
+    internal fun relatedSongs(song: OnlineSong, candidates: List<OnlineSong>): List<OnlineSong> {
+        fun keys(track: OnlineSong) = similarArtists(track).map(SourceResolver::recordingTextKey)
+        val artists = keys(song).toSet()
+        if (artists.isEmpty()) return emptyList()
+        val album = SourceResolver.recordingTextKey(song.albumName)
+        val year = song.year
+        // 由共同署名建立一跳关联，不把仅仅年份相近的无关作品当作相似歌曲。
+        val tracks = candidates.map { it to keys(it) }
+        val partners = tracks.filter { (_, keys) -> keys.any(artists::contains) }
+            .flatMap { it.second }.toSet()
+        val ranked = tracks.mapNotNull { (track, names) ->
+            val direct = names.any(artists::contains)
+            if (!direct && names.none(partners::contains)) return@mapNotNull null
+            val sameAlbum = direct && album.isNotEmpty() && SourceResolver.recordingTextKey(track.albumName) == album
+            val near = year != null && track.year?.let { kotlin.math.abs(it - year) <= 2 } == true
+            track to ((if (sameAlbum) 6 else if (direct) 3 else 1) + (if (near) 1 else 0))
+        }.sortedByDescending { it.second }.map { it.first }
+        val selection = SongSelection(RecordingIndex(sequenceOf(song)), SONG_LIMIT)
+        selection.add(ranked, 4)
+        selection.add(ranked, SONG_LIMIT)
+        return selection.songs
+    }
+
     /** 当天已展示的顺序固定。下拉时只补空缺，满额后直接复用。 */
     suspend fun daily(
         context: Context,
