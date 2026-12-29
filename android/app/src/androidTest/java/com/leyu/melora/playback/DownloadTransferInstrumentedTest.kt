@@ -308,6 +308,31 @@ class DownloadTransferInstrumentedTest {
         }
     }
 
+    @Test fun expiredSignatureCanRefreshOnceWithoutChangingTheResource() = runBlocking<Unit> {
+        requireValidatedNetworkForRetry()
+        LoopbackAudioServer(mapOf(
+            "/1" to HttpResponse(403, byteArrayOf()),
+            "/2" to HttpResponse(200, asset("audio/fixture-128.mp3")),
+        )).use { server ->
+            val source = scriptStore.import("rotating", """
+                lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['128k']}}});
+                let attempt = 0;
+                lx.on('request', () => ({
+                    url: 'http://127.0.0.1:${server.port}/' + (++attempt),
+                    type: '128k', resourceId: 'stable'
+                }));
+            """.trimIndent())
+            scriptStore.setEnabled(source.id, true)
+            LxScriptPool.reload(context)
+            MeloraSettings.downloadQuality.value = "128k"
+            val _ = withTimeout(25_000) { download(song("rotating-url")) }.getOrThrow()
+            assertEquals(1, server.count("/1"))
+            assertEquals(1, server.count("/2"))
+            assertEquals(1, listFiles().size)
+            assertTemporaryFilesClean()
+        }
+    }
+
     @Test fun repeatedHttpErrorAcrossThreeTiersLeavesRoomForWorkingAudio() =
         assertRepeatedUrlLeavesRoomForWorkingAudio(HttpResponse(403, byteArrayOf()))
 

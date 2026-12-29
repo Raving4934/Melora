@@ -11,6 +11,7 @@ import androidx.core.net.toUri
 import androidx.media3.datasource.DataSink
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
@@ -908,7 +909,9 @@ internal class DownloadHttpTransferFailure(
     val resourceId: String,
     cause: IOException,
     val requestUrl: String? = null,
-) : IOException(cause.message ?: "HTTP 音频传输失败", cause)
+) : IOException(cause.message ?: "HTTP 音频传输失败", cause) {
+    val expired = cause is HttpDataSource.InvalidResponseCodeException && cause.indicatesExpiredMediaUrl()
+}
 
 private class OpenedDataSourceInputStream(
     private val dataSource: DataSource,
