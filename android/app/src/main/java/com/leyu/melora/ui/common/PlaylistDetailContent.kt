@@ -90,6 +90,7 @@ import com.leyu.melora.playback.sdk.formatPlayCountLabel
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.PLAYLIST_DETAIL_TTL_MS
 import com.leyu.melora.playback.sdk.SongPage
+import com.leyu.melora.playback.sdk.loadUntilPlayable
 import com.leyu.melora.playback.sdk.songPageCodec
 import com.leyu.melora.playback.sdk.coverKind
 import com.leyu.melora.ui.search.SearchCategory
@@ -720,13 +721,19 @@ internal fun PlaylistDetailPage(
                             OnlineCache.rememberPlaylistWindow(entryKey, detailCacheKey, fresh)
                         }
                     } else if (previous != null) {
+                        fun publish(page: SongPage) {
+                            requestContext.ensureActive()
+                            if (songRequest !== request) return
+                            songSnapshot?.let { OnlineCache.replaceIfSame(detailCacheKey, it, page) }
+                            songSnapshot = page
+                        }
                         val next = loadPlaylistPage(context, playlist, request.page)
                         requestContext.ensureActive()
-                        if (songRequest === request) {
-                            songSnapshot = previous.append(next, request.page).also {
-                                OnlineCache.replaceIfSame(detailCacheKey, previous, it)
-                            }
-                        }
+                        publish(previous.append(next, request.page).loadUntilPlayable(
+                            shownCount = previous.list.size,
+                            maxSkips = MAX_FILTERED_PAGE_SKIPS,
+                            onFilteredPage = ::publish,
+                        ) { page -> loadPlaylistPage(context, playlist, page) })
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -1125,8 +1132,8 @@ internal fun PlaylistDetailPage(
                     }
                 }
 
-                if (!initialLoading && loadError == null && songs.isNotEmpty()) {
-                    LoadMoreOnScroll(
+                val pagination = if (!initialLoading && loadError == null && songs.isNotEmpty()) {
+                    Modifier.loadMoreOnScroll(
                         listState,
                         enabled = hasMore && pendingBookUid == null,
                         contentCount = songs.size,
@@ -1134,7 +1141,7 @@ internal fun PlaylistDetailPage(
                         loading = if (isBook) bookPageLoading else songRequest != null,
                         onLoadMore = ::loadMore,
                     )
-                }
+                } else Modifier
                 PullRefreshContainer(
                     scrollState = listState,
                     enabled = pullEnabled,
@@ -1157,7 +1164,7 @@ internal fun PlaylistDetailPage(
                         modifier = stageModifier.fillMaxHeight().align(Alignment.TopCenter)
                             .then(if (cardRows) Modifier.padding(top = chromeTopInset + 10.dp, bottom = 12.dp)
                                 .collectionPanel() else Modifier)
-                            .testTag("collection-song-list"),
+                            .then(pagination).testTag("collection-song-list"),
                         contentPadding = PaddingValues(top = if (cardRows) 0.dp else chromeTopInset, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(if (expanded) 0.dp else 2.dp),
                     ) {

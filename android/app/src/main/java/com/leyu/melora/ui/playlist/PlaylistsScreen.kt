@@ -56,8 +56,11 @@ import com.leyu.melora.ui.common.FastScrollToTopEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.LoadMoreFooter
-import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
+import com.leyu.melora.ui.common.loadMoreOnScroll
 import com.leyu.melora.ui.common.runCatchingCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal enum class PlaylistLoad { Initial, Refresh, More }
@@ -92,6 +95,10 @@ internal class PlaylistPageRequests {
 
     fun finish(request: Request) {
         if (active === request) active = null
+    }
+
+    fun discardPendingMore() {
+        pendingMoreRequest = null
     }
 
     fun close() {
@@ -137,14 +144,18 @@ fun PlaylistsScreen(
             referentialEqualityPolicy(),
         )
     }
+    // 刷新后暂时没有新卡片时继续展示旧列表，单独记住已核实的续页位置。
+    var refreshContinuation by remember(pageKey) { mutableStateOf<CachedPlaylistPage?>(null) }
+    val pagingSnapshot = refreshContinuation ?: catalog
     val playlists = catalog.list
     var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { playlists.findPlaylistDetail(it) }) {
         mutableStateOf<OnlinePlaylist?>(null)
     }
-    val hasMore = catalog.hasMore
+    val hasMore = pagingSnapshot.hasMore
     var loading by remember(pageKey) { mutableStateOf(playlists.isEmpty()) }
     var error by remember(pageKey) { mutableStateOf<String?>(null) }
     var retryKey by remember(pageKey) { mutableIntStateOf(0) }
+    var retryMoreOnSwipe by remember(pageKey) { mutableStateOf(false) }
 
     suspend fun load(kind: PlaylistLoad) {
         val request = requests.begin(kind) ?: return
@@ -164,34 +175,55 @@ fun PlaylistsScreen(
                     return
                 }
             }
-            if (kind == PlaylistLoad.More && !catalog.hasMore) return
+            val previous = (refreshContinuation ?: catalog).takeIf { kind == PlaylistLoad.More }
+            if (previous?.hasMore == false) return
             if (kind == PlaylistLoad.Initial && catalog.list.isEmpty()) loading = true
             error = null
-            val previous = catalog.takeIf { kind == PlaylistLoad.More }
-            val requestedPage = (previous?.page ?: 0) + 1
             val requestToken = requireNotNull(OnlineCache.capturePageSnapshot(pageKey))
-            runCatchingCancellable {
-                loadPage(context, selectedPlatform.id, sort.id, selectedTagId, requestedPage)
-            }.onSuccess { result ->
-                if (!requests.isCurrent(request) || !OnlineCache.isPageSnapshotCurrent(requestToken, pageKey)) return@onSuccess
-                val snapshot = result.toCatalogSnapshot(requestedPage, previous)
-                if (snapshot.list.isEmpty() && catalog.list.isNotEmpty()) return@onSuccess
-                val writtenAtMs = if (previous != null) {
-                    OnlineCache.replaceIfSame(pageKey, previous, snapshot)
-                    0L
+            var result = previous
+            var filteredPage = false
+            val failure = runCatchingCancellable {
+                for (skips in 0..MAX_FILTERED_PAGE_SKIPS) {
+                    val requestedPage = (result?.page ?: 0) + 1
+                    val response = loadPage(context, selectedPlatform.id, sort.id, selectedTagId, requestedPage)
+                    currentCoroutineContext().ensureActive()
+                    if (!requests.isCurrent(request) || !OnlineCache.isPageSnapshotCurrent(requestToken, pageKey)) return
+                    val snapshot = response.toCatalogSnapshot(requestedPage, result)
+                    // hasMore 已校验游标与原始条目数，可见数量不变时只允许有限地跨过过滤页。
+                    filteredPage = snapshot.hasMore && snapshot.list.size == (result?.list?.size ?: 0)
+                    result = snapshot
+                    if (!filteredPage) break
+                }
+            }.exceptionOrNull()
+            if (!requests.isCurrent(request) || !OnlineCache.isPageSnapshotCurrent(requestToken, pageKey)) return
+            if (failure != null || filteredPage) requests.discardPendingMore()
+            retryMoreOnSwipe = failure != null || filteredPage
+            val snapshot = result
+            if (snapshot != null && snapshot !== previous) {
+                if (snapshot.list.isEmpty() && catalog.list.isNotEmpty()) {
+                    refreshContinuation = snapshot.takeIf { it.hasMore || previous != null }
                 } else {
-                    OnlineCache.putPageIfCurrent(requestToken, pageKey, snapshot.takeIf { it.list.isNotEmpty() || it.hasMore })
-                        ?: return@onSuccess
+                    val writtenAtMs = if (previous != null && previous === catalog) {
+                        OnlineCache.replaceIfSame(pageKey, previous, snapshot)
+                        0L
+                    } else {
+                        OnlineCache.putPageIfCurrent(requestToken, pageKey, snapshot.takeIf { it.list.isNotEmpty() || it.hasMore })
+                            ?: return
+                    }
+                    catalog = snapshot
+                    refreshContinuation = null
+                    loading = false
+                    if (writtenAtMs > 0L && snapshot.page == 1 && snapshot.list.isNotEmpty()) {
+                        OnlineCache.persistPlaylistFirstPage(context, pageKey, snapshot, requestToken, writtenAtMs)
+                    }
                 }
-                catalog = snapshot
-                loading = false
-                if (writtenAtMs > 0L && snapshot.list.isNotEmpty()) {
-                    OnlineCache.persistPlaylistFirstPage(context, pageKey, snapshot, requestToken, writtenAtMs)
+            }
+            if (failure != null) {
+                if (catalog.list.isEmpty() && !catalog.hasMore && kind != PlaylistLoad.More) {
+                    error = failure.catalogMessage("歌单加载失败")
+                } else {
+                    PlaybackController.postMessage(context, failure.catalogMessage("歌单同步失败"))
                 }
-            }.onFailure {
-                if (!requests.isCurrent(request)) return@onFailure
-                if (catalog.list.isEmpty() && kind != PlaylistLoad.More) error = it.catalogMessage("歌单加载失败")
-                else PlaybackController.postMessage(context, it.catalogMessage("歌单同步失败"))
             }
         } finally {
             if (requests.isCurrent(request)) loading = false
@@ -266,17 +298,16 @@ fun PlaylistsScreen(
                                     .padding(top = LocalChromeTopInset.current),
                             )
                         } else {
-                            val footerKey = "more:${playlists.size}"
-                            if (playlists.isNotEmpty()) {
-                                LoadMoreOnScroll(
-                                    listState, hasMore, loadingMore, contentCount = playlists.size,
-                                    footerKey = footerKey, fillViewport = true, onLoadMore = ::loadMore,
-                                )
-                            }
+                            val footerKey = "more:${pagingSnapshot.page}:${playlists.size}"
+                            val pagination = Modifier.loadMoreOnScroll(
+                                listState, hasMore, loadingMore, contentCount = playlists.size,
+                                footerKey = footerKey, fillViewport = true, retryOnly = retryMoreOnSwipe,
+                                onLoadMore = ::loadMore,
+                            )
                             LazyColumn(
                                 overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loadingMore),
                                 state = listState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().then(pagination),
                                 verticalArrangement = Arrangement.spacedBy(CatalogGridSpacing),
                                 contentPadding = chromeContentPadding(
                                     PaddingValues(bottom = if (playlists.isEmpty()) 0.dp else 24.dp),
@@ -294,7 +325,8 @@ fun PlaylistsScreen(
                                     item(key = footerKey) {
                                         LoadMoreFooter(
                                             loading = loadingMore,
-                                            label = if (playlists.isEmpty()) "当前页暂无可显示的歌单，点击继续查找" else "上滑加载更多",
+                                            label = if (playlists.isEmpty()) "暂无可显示的歌单，上滑继续查找" else "上滑加载更多",
+                                            onClickLabel = if (playlists.isEmpty()) "继续查找" else "加载更多",
                                             onLoadMore = ::loadMore,
                                         )
                                     }

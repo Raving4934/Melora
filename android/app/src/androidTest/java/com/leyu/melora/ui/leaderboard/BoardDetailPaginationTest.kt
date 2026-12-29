@@ -174,6 +174,24 @@ class BoardDetailPaginationTest {
         assertEquals(listOf(1, 2, 3, 4), requests.toList())
     }
 
+    @Test fun shortBoardStopsAtTheFilteredPageBudgetUntilAnotherSwipe() {
+        show { page ->
+            when (page) {
+                1 -> songs(1..1, 6)
+                in 2..5 -> songs(IntRange.EMPTY, 6).copy(rawCount = 10, receivedCount = 10)
+                6 -> songs(1..2, 6)
+                else -> error("意外的页码 $page")
+            }
+        }
+        compose.awaitStable(compose.onNodeWithText("加载更多"))
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals((1..5).toList(), requests.toList())
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+        compose.awaitStable(compose.onNodeWithText("歌曲 2"))
+        compose.onNodeWithText("加载更多").assertDoesNotExist()
+        assertEquals((1..6).toList(), requests.toList())
+    }
+
     @Test fun shortBoardFillsViewportAndFailedPageCanBeRetriedByTap() {
         show { page ->
             if (requests.size == 2) error("加载更多失败")

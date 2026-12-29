@@ -27,7 +27,8 @@ import com.leyu.melora.ui.common.usesWideCollectionDetail
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.LoadMoreFooter
-import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
+import com.leyu.melora.ui.common.loadMoreOnScroll
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.FastScrollToTopEffect
@@ -172,8 +173,6 @@ import kotlinx.coroutines.launch
 internal const val BOARD_DIRECTORY_TTL_MS = 12 * 60 * 60 * 1000L
 internal const val BOARD_PREVIEW_TTL_MS = 30 * 60 * 1000L
 private const val BOARD_PREVIEW_LIMIT = 3
-// 首页会同时预览多个榜单。没有总数且整页都被过滤时，最多再试三页。
-private const val BOARD_UNKNOWN_SKIPS = 3
 private fun boardPageCacheKey(platform: String, boardId: String) = "boardSongsPage.$platform.$boardId"
 private fun bookBoardPreviewCacheKey(platform: String, boardId: String) = "boardBooksPreview.$platform.$boardId"
 
@@ -243,7 +242,7 @@ internal suspend fun loadBoardFirstPage(
 ) { firstPlayableBoardPage(fetch) }
 
 private suspend fun firstPlayableBoardPage(fetch: suspend (Int) -> SongPage): SongPage =
-    fetch(1).forRequestedPage(1).loadUntilPlayable(maxUnknownSkips = BOARD_UNKNOWN_SKIPS, fetch = fetch)
+    fetch(1).forRequestedPage(1).loadUntilPlayable(maxSkips = MAX_FILTERED_PAGE_SKIPS, fetch = fetch)
 
 private data class BoardPreviewEntry(
     val name: String,
@@ -789,6 +788,7 @@ internal fun BoardDetailContent(
     BackHandler { if (selection.active) selection.finish() else onBack() }
     var page by remember { mutableStateOf(OnlineCache.peek<SongPage>(boardPageCacheKey(platform.id, board.bangid))) }
     var request by remember { mutableStateOf<BoardDetailRequest?>(BoardDetailRequest(1)) }
+    var retryOnly by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var moreSong by remember { mutableStateOf<OnlineSong?>(null) }
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
@@ -808,11 +808,18 @@ internal fun BoardDetailContent(
                 } else {
                     val result = fetch(target)
                     val merged = previous?.append(result, target) ?: result.forRequestedPage(target)
-                    merged.loadUntilPlayable(previous?.list?.size ?: 0, BOARD_UNKNOWN_SKIPS, ::fetch)
+                    merged.loadUntilPlayable(
+                        shownCount = previous?.list?.size ?: 0,
+                        maxSkips = MAX_FILTERED_PAGE_SKIPS,
+                        onFilteredPage = { page = it },
+                        fetch = ::fetch,
+                    )
                 }
             }.onSuccess {
+                retryOnly = previous != null && it.hasMore() && it.list.size == previous.list.size
                 if (it.list.isNotEmpty() || page?.list.isNullOrEmpty()) page = it
             }.onFailure {
+                if (previous != null) retryOnly = true
                 if (page?.list.isNullOrEmpty()) error = it.catalogMessage("榜单歌曲加载失败")
                 else if (previous != null) PlaybackController.postMessage(context, it.catalogMessage("加载更多失败"))
                 else if (current.force) PlaybackController.postMessage(context, it.catalogMessage("榜单同步失败"))
@@ -862,9 +869,9 @@ internal fun BoardDetailContent(
             },
             bottomBar = { SongBatchActionsBar(selection, results) },
         ) {
-            LoadMoreOnScroll(
+            val pagination = Modifier.loadMoreOnScroll(
                 listState, enabled = hasMore && songs.isNotEmpty(), loading = request != null, contentCount = songs.size,
-                footerKey = footerKey, fillViewport = filter.isEmpty(), onLoadMore = ::loadMore,
+                footerKey = footerKey, fillViewport = filter.isEmpty(), retryOnly = retryOnly, onLoadMore = ::loadMore,
             )
             val snapshot = songs
             val sourceUids = remember(snapshot) { snapshot.map(OnlineSong::audioUid) }
@@ -887,7 +894,7 @@ internal fun BoardDetailContent(
                     loading = snapshot.isEmpty() && request != null,
                     numbered = tablet,
                     onBack = onBack, onScrollToTop = scrollToTop,
-                    modifier = stage.align(Alignment.TopCenter).fillMaxHeight(),
+                    modifier = stage.align(Alignment.TopCenter).fillMaxHeight().then(pagination),
                     banner = {
                         CollectionDetailBanner(
                             image = board.img ?: songs.firstOrNull()?.img,

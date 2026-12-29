@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -34,6 +35,7 @@ import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -90,6 +92,47 @@ class PlaylistEntryPageInstrumentedTest {
         assertSame(loaded, OnlineCache.peek<SongPage>(detailKey))
     }
 
+    @Test fun filteredPageIsRememberedWhenTheNextRequestFails() {
+        val requests = CopyOnWriteArrayList<Int>()
+        val first = firstPage("歌单续页").copy(total = 36, allPage = 3)
+        showWithLoader(mutableStateOf(true)) { number ->
+            requests += number
+            when (number) {
+                1 -> first
+                2 -> SongPage(emptyList(), total = 36, page = 2, allPage = 3, rawCount = 12)
+                3 -> {
+                    if (requests.count { it == 3 } == 1) throw java.net.SocketTimeoutException()
+                    SongPage(listOf(first.list.last(), song("end", "末页唯一新曲")), total = 36, page = 3, allPage = 3)
+                }
+                else -> error("不应请求第 $number 页")
+            }
+        }
+        val list = compose.onNodeWithTag("collection-song-list")
+        compose.awaitStable(compose.onNodeWithText("歌单续页 1"))
+        repeat(8) {
+            if (requests.lastOrNull() != 3) {
+                list.performTouchInput { swipeUp(durationMillis = 240) }
+                compose.waitForIdle()
+            }
+        }
+        assertEquals(listOf(1, 2, 3), requests.toList())
+        compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
+        compose.runOnIdle {
+            assertEquals(2, OnlineCache.peek<SongPage>(detailKey)?.page)
+            PlaybackController.consumeMessage()
+        }
+        list.performTouchInput { swipeUp() }
+        compose.waitUntil(5_000) { OnlineCache.peek<SongPage>(detailKey)?.page == 3 }
+        list.performTouchInput { swipeUp() }
+        compose.awaitStable(compose.onNodeWithText("末页唯一新曲"))
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2, 3, 3), requests.toList())
+            assertEquals(13, OnlineCache.peek<SongPage>(detailKey)?.list?.size)
+            assertEquals(1, OnlineCache.peek<SongPage>(entryKey)?.page)
+        }
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
+    }
+
     @Test fun coldStartRestoresPersistedFirstPageFromDisk() {
         val persisted = page(1, song("disk-song", "磁盘恢复的歌单曲目"))
         runBlocking {
@@ -115,7 +158,8 @@ class PlaylistEntryPageInstrumentedTest {
         val visible = mutableStateOf(true)
         val requested = CompletableDeferred<Unit>()
         val reply = CompletableDeferred<SongPage>()
-        showWithLoader(visible) {
+        showWithLoader(visible) { page ->
+            check(page == 1)
             withContext(NonCancellable) {
                 requested.complete(Unit)
                 reply.await()
@@ -145,7 +189,8 @@ class PlaylistEntryPageInstrumentedTest {
         MeloraSettings.pullToRefresh.value = true
         PlaybackController.consumeMessage()
         try {
-            showWithLoader(visible) {
+            showWithLoader(visible) { page ->
+                check(page == 1)
                 val reply = replies[calls.getAndIncrement()]
                 withContext(NonCancellable) { reply.await() }
             }
@@ -215,7 +260,7 @@ class PlaylistEntryPageInstrumentedTest {
 
     private fun showWithLoader(
         visible: State<Boolean>,
-        load: suspend () -> SongPage,
+        load: suspend (Int) -> SongPage,
     ) = compose.setContent {
         if (visible.value) CompositionLocalProvider(LocalContext provides testContext) {
             MeloraTheme {
@@ -224,7 +269,7 @@ class PlaylistEntryPageInstrumentedTest {
                         PlaylistDetailPage(
                             playlist, onBack = {}, modifier = Modifier, emptyHint = "暂无歌曲",
                             loadBookPage = null, standalone = false,
-                            loadPlaylistPage = { _, _, page -> check(page == 1); load() },
+                            loadPlaylistPage = { _, _, page -> load(page) },
                         )
                     }
                 }

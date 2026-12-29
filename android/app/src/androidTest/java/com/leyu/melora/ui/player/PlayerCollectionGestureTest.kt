@@ -45,11 +45,13 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
+import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.playback.sdk.bookCatalogPageCacheKey
 import com.leyu.melora.ui.common.LocalSongListState
 import com.leyu.melora.ui.common.SongListState
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.io.IOException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -76,6 +78,7 @@ class PlayerCollectionGestureTest {
         MeloraSettings.hideStatusBar.value = originalHideStatusBar
         OnlineCache.clear("book.author.$artist")
         OnlineCache.clear("catalog.artist.$artist")
+        OnlineCache.clear("catalog.album.$album|$artist")
         OnlineCache.clear("playlistDetail.book.book_album_gesture-fixture")
         OnlineCache.clear("playlistDetail.book.book_album_gesture-fixture.window.1")
         OnlineCache.clear("playlistDetail.book.book_album_gesture-1")
@@ -104,6 +107,65 @@ class PlayerCollectionGestureTest {
         compose.awaitStable(compose.onNodeWithText("主创艺术家"))
         compose.onNodeWithText("主创艺术家").assertIsDisplayed()
         assertNormalPlayerCanStillCollapse()
+    }
+
+    @Test fun albumNextPageCanRetryByTapOrSwipeAndPassAFilteredPage() {
+        cacheCatalogProfile("catalog.album.$album|$artist")
+        val collection = SongsCollection(
+            album, "", album, "kw", albumName = album, artistName = artist, albumId = "406",
+            artwork = "file:///android_asset/gesture-fixture.png",
+        )
+        val requested = mutableListOf<Int>()
+        fun page(ids: IntRange, number: Int) = SongPage(
+            ids.map { id -> OnlineSong(JSONObject()
+                .put("source", "kw").put("songmid", "fixture-$id").put("name", "分页测试曲目 $id")
+                .put("singer", artist).put("album", album).put("img", collection.artwork)) },
+            page = number, total = 0, allPage = 3, rawCount = ids.count().coerceAtLeast(1),
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalSongListState provides shared) {
+                MeloraTheme {
+                    Box(Modifier.size(350.dp, 440.dp)) {
+                        SongsCollectionPage(collection, onBack = {}, loadPage = { _, _, id, number ->
+                            assertEquals("406", id)
+                            requested += number
+                            when (number) {
+                                1 -> page(1..15, number)
+                                2 -> if (requested.size < 4) throw IOException("分页测试超时")
+                                    else page(IntRange.EMPTY, number)
+                                3 -> page(15..16, number)
+                                else -> error("未知页码 $number")
+                            }
+                        })
+                    }
+                }
+            }
+        }
+
+        val list = compose.onNode(hasScrollToIndexAction())
+        val retry = compose.onNode(hasText("加载更多失败，点击重试") and hasClickAction())
+        compose.awaitStable(compose.onNodeWithText("分页测试曲目 1"))
+        repeat(14) {
+            if (!retry.isDisplayed()) list.performTouchInput { swipeUp(durationMillis = 220) }
+        }
+        compose.awaitStable(retry)
+        retry.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        compose.runOnIdle { assertEquals(listOf(1, 2), requested) }
+        compose.onNodeWithText("分页测试曲目 15").assertIsDisplayed()
+        retry.performClick()
+        compose.awaitStable(retry)
+        compose.runOnIdle { assertEquals(listOf(1, 2, 2), requested) }
+
+        list.performTouchInput { swipeUp(durationMillis = 220) }
+        val last = compose.onNodeWithText("分页测试曲目 16")
+        compose.waitUntil(5_000) { compose.runOnUiThread { requested.size == 5 } }
+        list.performTouchInput { swipeUp(durationMillis = 220) }
+        compose.awaitStable(last)
+        compose.onAllNodesWithText("分页测试曲目 15").assertCountEquals(1)
+        list.performTouchInput { swipeUp() }
+        compose.runOnIdle { assertEquals(listOf(1, 2, 2, 2, 3), requested) }
+        retry.assertDoesNotExist()
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
     }
 
     @Test fun immersiveAlbumReturnsToTheSameNotesPageWithSystemBarsRestored() {
@@ -396,11 +458,13 @@ class PlayerCollectionGestureTest {
         assertEquals(scrolled, bottomRows())
     }
 
-    private fun cacheArtist() {
-        // page0的头像也走缓存，避免UI回归依赖在线元数据服务。
+    private fun cacheArtist() = cacheCatalogProfile("catalog.artist.$artist")
+
+    private fun cacheCatalogProfile(key: String) {
+        // 元数据走本地夹具，确保 UI 回归可以离线运行。
         val cached = Class.forName("com.leyu.melora.playback.sdk.CatalogMetadata\$Cached")
             .declaredConstructors.single().apply { isAccessible = true }.newInstance(null)
-        OnlineCache.put("catalog.artist.$artist", cached)
+        OnlineCache.put(key, cached)
     }
 
     private fun awaitSystemBars(visible: Boolean) {

@@ -66,7 +66,7 @@ import com.leyu.melora.ui.common.CatalogGridSpacing
 import com.leyu.melora.ui.common.CatalogShelfRow
 import com.leyu.melora.ui.common.ErrorState
 import com.leyu.melora.ui.common.LoadMoreFooter
-import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.loadMoreOnScroll
 import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
@@ -426,7 +426,7 @@ internal fun MillionPlaylistsPage(
                 )
                 else -> {
                     val footerKey = "more:${items.size}"
-                    LoadMoreOnScroll(
+                    val pagination = Modifier.loadMoreOnScroll(
                         listState = listState,
                         enabled = hasMore,
                         loading = loading,
@@ -444,7 +444,7 @@ internal fun MillionPlaylistsPage(
                         LazyColumn(
                             overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loading),
                             state = listState,
-                            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha.value },
+                            modifier = Modifier.fillMaxSize().then(pagination).graphicsLayer { alpha = contentAlpha.value },
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
                         ) {

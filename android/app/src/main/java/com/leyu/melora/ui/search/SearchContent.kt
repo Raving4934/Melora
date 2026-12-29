@@ -54,7 +54,7 @@ import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CardWhite
 import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.ErrorState
-import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.LoadMoreFooter
 import com.leyu.melora.ui.common.OnlinePlaylistCard
 import com.leyu.melora.ui.common.OnlineSongRow
 import com.leyu.melora.ui.common.ShimmerBox
@@ -63,6 +63,7 @@ import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.ShimmerTextLine
 import com.leyu.melora.ui.common.SkeletonGrid
 import com.leyu.melora.ui.common.SkeletonSongList
+import com.leyu.melora.ui.common.loadMoreOnScroll
 import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.responsiveGridColumns
 import com.leyu.melora.ui.common.SongArtwork
@@ -96,7 +97,7 @@ internal fun SearchResultsContent(
         }
         return
     }
-    if (results.isEmpty && (!results.hasMore || error != null)) {
+    if (results.isEmpty && !results.hasMore) {
         when {
             error != null -> ErrorState(error, modifier = viewport, onRetry = onLoadPage)
             else -> {
@@ -123,11 +124,17 @@ internal fun SearchResultsContent(
         }
     }
     val canContinue = results.hasMore && !loading && error == null && (results.isEmpty || shortList)
-    LoadMoreOnScroll(
-        listState, enabled = results.hasMore && error == null, loading = loading,
+    val pagination = Modifier.loadMoreOnScroll(
+        listState, enabled = results.hasMore || error != null, loading = loading,
         contentCount = footerKey,
-        footerKey = footerKey, fillViewport = true, onLoadMore = onLoadPage,
+        footerKey = footerKey, fillViewport = error == null, retryOnly = error != null, onLoadMore = onLoadPage,
     )
+    val retryLabel = "加载失败，点击重试"
+    val continueLabel = when {
+        !results.isEmpty -> "继续查找"
+        category == SearchCategory.Playlist -> "当前页暂无可显示的歌单，点击继续查找"
+        else -> "当前页暂无匹配内容，点击继续查找"
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (songResults) 1 else responsiveGridColumns(maxWidth, horizontalSpacing = 10.dp)
         LazyColumn(
@@ -136,7 +143,7 @@ internal fun SearchResultsContent(
                 hasMore = results.hasMore || loading || error != null,
             ),
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(pagination),
             verticalArrangement = if (songResults) Arrangement.Top else Arrangement.spacedBy(10.dp),
             contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
         ) {
@@ -176,25 +183,17 @@ internal fun SearchResultsContent(
             }
             if (results.hasMore || loading || error != null) {
                 item(footerKey) {
-                    Box(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .then(when {
-                                error != null -> Modifier.pageLink(onClick = onLoadPage)
-                                canContinue -> Modifier.pageLink(onClickLabel = "继续查找", onClick = onLoadPage)
-                                else -> Modifier
-                            }),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val status = when {
-                            error != null -> "加载失败，点击重试"
-                            loading -> "正在加载…"
-                            canContinue && !results.isEmpty -> "继续查找"
-                            canContinue && category == SearchCategory.Playlist -> "当前页暂无可显示的歌单，点击继续查找"
-                            canContinue -> "当前页暂无匹配内容，点击继续查找"
-                            else -> null
-                        }
-                        if (status != null) Text(status, fontSize = 13.sp, color = if (canContinue) BrandBlue else TextSub)
-                    }
+                    LoadMoreFooter(
+                        loading = loading,
+                        label = when {
+                            error != null -> retryLabel
+                            canContinue -> continueLabel
+                            else -> ""
+                        },
+                        reservationLabel = if (results.isEmpty) continueLabel else retryLabel,
+                        onClickLabel = if (canContinue) "继续查找" else null,
+                        onLoadMore = onLoadPage.takeIf { error != null || canContinue },
+                    )
                 }
             }
         }

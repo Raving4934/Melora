@@ -283,15 +283,23 @@ data class SongPage(
 /** 首屏或续页没有新增可播放歌曲时跨过全过滤页；未知总数的异常响应也不能无界读取。 */
 internal suspend fun SongPage.loadUntilPlayable(
     shownCount: Int = 0,
-    maxUnknownSkips: Int = 500,
+    maxSkips: Int = 500,
+    onFilteredPage: (SongPage) -> Unit = {},
     fetch: suspend (Int) -> SongPage,
 ): SongPage {
     var snapshot = this
     var skipped = 0
     while (snapshot.list.size == shownCount && snapshot.hasMore()) {
         currentCoroutineContext().ensureActive()
-        val limit = if (snapshot.total > 0 || snapshot.allPage > 0) 500 else maxUnknownSkips
-        check(skipped++ < limit) { "目录连续返回不可用条目，请重试" }
+        // 续页已有可用内容时保留确认过的游标，下一次手势从未读页继续。
+        if (shownCount > 0) {
+            if (skipped >= maxSkips) break
+            onFilteredPage(snapshot)
+        } else {
+            val limit = if (snapshot.total > 0 || snapshot.allPage > 0) 500 else maxSkips
+            check(skipped < limit) { "目录连续返回不可用条目，请重试" }
+        }
+        skipped++
         val nextPage = snapshot.page + 1
         val next = fetch(nextPage)
         currentCoroutineContext().ensureActive()

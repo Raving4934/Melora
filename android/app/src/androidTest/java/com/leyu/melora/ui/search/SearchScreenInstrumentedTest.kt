@@ -38,6 +38,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
@@ -374,7 +375,11 @@ class SearchScreenInstrumentedTest {
         recommendedHeader.assertDoesNotExist()
     }
 
-    @Test fun failedNextPageKeepsRowsAndRetryAppendsTheSamePage() {
+    @Test fun failedNextPageKeepsRowsAndRetryAppendsTheSamePage() = verifyFailedNextPageRetry(bySwipe = false)
+
+    @Test fun failedNextPageKeepsRowsAndSwipeAppendsTheSamePage() = verifyFailedNextPageRetry(bySwipe = true)
+
+    private fun verifyFailedNextPageRetry(bySwipe: Boolean) {
         val titles = (1..30).map { "已加载的歌曲 $it" }
         cachePage(1, *titles.toTypedArray())
         val release = CompletableDeferred<Unit>()
@@ -392,11 +397,43 @@ class SearchScreenInstrumentedTest {
             compose.awaitStable(retry)
             compose.onNodeWithText(titles.last()).assertIsDisplayed()
             cachePage(2, "恢复加载的歌曲")
-            retry.performClick()
+            if (bySwipe) resultsList().performTouchInput { swipeUp(durationMillis = 220) }
+            else retry.performClick()
             swipeUntilVisible("恢复加载的歌曲")
             resultsList().performScrollToIndex(0)
             compose.onNodeWithText(titles.first()).assertIsDisplayed()
             compose.onNodeWithText("加载失败，点击重试").assertDoesNotExist()
+        } finally {
+            release.complete(Unit)
+            runBlocking { withTimeout(5_000) { failedPage.await() } }
+        }
+    }
+
+    @Test fun swipingUpRetriesTheBrokenPageAfterAFilteredFirstPage() {
+        cachePage(1)
+        val release = CompletableDeferred<Unit>()
+        val failedPage = holdNextPage {
+            release.await()
+            throw IOException("测试分页网络中断")
+        }
+        try {
+            openSearch()
+            compose.awaitStable(compose.onNodeWithText("正在加载…"))
+            compose.runOnIdle { release.complete(Unit) }
+
+            val retry = compose.onNode(hasText("加载失败，点击重试") and hasClickAction())
+            compose.awaitStable(retry)
+            cachePage(2, "第二页恢复后的歌曲")
+            compose.mainClock.advanceTimeBy(1_000)
+            retry.assertIsDisplayed()
+
+            resultsList().performTouchInput { swipeDown(durationMillis = 250) }
+            retry.assertIsDisplayed()
+            resultsList().performTouchInput { swipeUp(durationMillis = 250) }
+            compose.awaitStable(compose.onNodeWithText("第二页恢复后的歌曲"))
+            retry.assertDoesNotExist()
+            resultsList().performTouchInput { swipeUp() }
+            compose.onNodeWithText("正在加载…").assertDoesNotExist()
         } finally {
             release.complete(Unit)
             runBlocking { withTimeout(5_000) { failedPage.await() } }

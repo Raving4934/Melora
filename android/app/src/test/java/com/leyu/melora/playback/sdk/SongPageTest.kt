@@ -158,6 +158,25 @@ class SongPageTest {
         assertFalse(result.hasMore())
     }
 
+    @Test fun filteringDuringPaginationPreservesTheCursorAndStopsEvenWithKnownTotals() = runBlocking {
+        val first = page(1, 1..3, total = 24, all = 8, size = 3)
+        fun filtered(n: Int) = page(n, IntRange.EMPTY, total = 24, all = 8, raw = 3, size = 3)
+        val calls = mutableListOf<Int>()
+        val confirmed = mutableListOf<Int>()
+        val next = first.append(filtered(2), 2).loadUntilPlayable(
+            shownCount = first.list.size, maxSkips = 3, onFilteredPage = { confirmed += it.page },
+        ) { number ->
+            calls += number
+            filtered(number)
+        }
+        assertEquals(listOf(3, 4, 5), calls)
+        assertEquals(listOf(2, 3, 4), confirmed)
+        assertEquals(5, next.page)
+        assertTrue(next.hasMore())
+        assertEquals(first.list, next.list)
+        assertEquals(15, next.receivedCount)
+    }
+
     @Test fun missingTotalsCannotCauseUnboundedFilteredRequests() = runBlocking {
         var calls = 0
         val failure = runCatching {

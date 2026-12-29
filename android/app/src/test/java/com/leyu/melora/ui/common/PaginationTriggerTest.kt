@@ -8,7 +8,7 @@ class PaginationTriggerTest {
     private fun viewport(
         scrolling: Boolean = false,
         drag: Int = 0,
-        endedDrag: Int = 0,
+        retryOnly: Boolean = false,
         count: Int = 36,
         total: Int = 19,
         first: Int = 14,
@@ -19,9 +19,9 @@ class PaginationTriggerTest {
         shortKey: Any? = null,
         footerVisible: Boolean = total > 0 && last == total - 1,
     ) = PaginationSnapshot(
-        scrolling = scrolling,
-        dragGeneration = drag,
-        endedDragGeneration = endedDrag,
+        scrollingForward = scrolling,
+        upwardSwipe = drag,
+        retryOnly = retryOnly,
         enabled = enabled,
         loading = loading,
         contentCount = count,
@@ -47,21 +47,24 @@ class PaginationTriggerTest {
         assertFalse(trigger.shouldRequest(viewport(scrolling = true)))
     }
 
-    @Test fun aLateDragStartClaimsTheRequestAlreadyMadeByThatScroll() {
+    @Test fun anErrorCannotReuseTheFlingOrViewportFillThatReachedIt() {
         val trigger = PaginationTrigger()
-        assertFalse(trigger.shouldRequest(viewport()))
-        assertTrue(trigger.shouldRequest(viewport(scrolling = true)))
-        assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1)))
-        assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1, endedDrag = 1)))
-        assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 2, endedDrag = 1)))
+        assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 1)))
+        assertFalse(trigger.shouldRequest(viewport(drag = 1, loading = true)))
+        val failed = viewport(drag = 1, retryOnly = true, shortKey = "failed")
+        assertFalse(trigger.shouldRequest(failed.copy(scrollingForward = true)))
+        assertFalse(trigger.shouldRequest(failed))
+        assertTrue(trigger.shouldRequest(failed.copy(upwardSwipe = 2)))
+        assertFalse(trigger.shouldRequest(failed.copy(upwardSwipe = 2, scrollingForward = true)))
     }
 
-    @Test fun aDragStartArrivingAfterTheStopStillCannotConsumeItsScrollTwice() {
+    @Test fun aSwipeCanReachAnErrorFooterAfterStartingFarFromIt() {
         val trigger = PaginationTrigger()
-        assertTrue(trigger.shouldRequest(viewport(scrolling = true)))
-        assertFalse(trigger.shouldRequest(viewport()))
-        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1)))
-        assertTrue(trigger.shouldRequest(viewport(drag = 2, endedDrag = 1)))
+        val start = viewport(first = 0, last = 5, retryOnly = true)
+        assertFalse(trigger.shouldRequest(start))
+        assertFalse(trigger.shouldRequest(start.copy(upwardSwipe = 1)))
+        assertTrue(trigger.shouldRequest(viewport(drag = 1, retryOnly = true)))
+        assertFalse(trigger.shouldRequest(viewport(drag = 1, retryOnly = true)))
     }
 
     @Test fun aDragObservedBeforeScrollingConsumesTheBatchOnlyOnce() {
@@ -69,18 +72,17 @@ class PaginationTriggerTest {
         assertFalse(trigger.shouldRequest(viewport()))
         assertTrue(trigger.shouldRequest(viewport(drag = 1)))
         assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1)))
-        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1, offset = 12)))
+        assertFalse(trigger.shouldRequest(viewport(drag = 1, offset = 12)))
     }
 
-    @Test fun aNewScrollAfterAnEndedDragCanAlsoBeClaimedByItsLateStart() {
+    @Test fun aFailedPageCannotQueueAnExtraRetryFromAnInFlightSwipe() {
         val trigger = PaginationTrigger()
-        assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 1)))
-        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1)))
-        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1, count = 72, total = 37, last = 18)))
-        assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 1, endedDrag = 1,
-            count = 72, total = 37, first = 32, last = 36)))
-        assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 2, endedDrag = 1,
-            count = 72, total = 37, first = 32, last = 36)))
+        val failed = viewport(retryOnly = true)
+        assertFalse(trigger.shouldRequest(failed))
+        assertTrue(trigger.shouldRequest(failed.copy(upwardSwipe = 1)))
+        assertFalse(trigger.shouldRequest(failed.copy(upwardSwipe = 2, loading = true)))
+        assertFalse(trigger.shouldRequest(failed.copy(upwardSwipe = 2)))
+        assertTrue(trigger.shouldRequest(failed.copy(upwardSwipe = 3)))
     }
 
     @Test fun loadingOrAnExhaustedCatalogCannotStartARequest() {
@@ -140,7 +142,7 @@ class PaginationTriggerTest {
         assertFalse(trigger.shouldRequest(viewport(loading = true)))
         assertFalse(trigger.shouldRequest(viewport()))
         assertTrue(trigger.shouldRequest(viewport(drag = 1)))
-        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1)))
+        assertFalse(trigger.shouldRequest(viewport(drag = 1)))
     }
 
     @Test fun aLayoutChangeWithoutForwardInputDoesNotRequestAnotherPage() {
@@ -184,8 +186,8 @@ class PaginationTriggerTest {
         val trigger = PaginationTrigger()
         assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 1)))
         assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1, loading = true)))
-        assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1, endedDrag = 1)))
-        assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 2, endedDrag = 1)))
+        assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1)))
+        assertTrue(trigger.shouldRequest(viewport(scrolling = true, drag = 2)))
     }
 
     @Test fun dragsWhileTheCurrentBatchIsLoadingDoNotQueueFailureRetries() {
@@ -198,12 +200,12 @@ class PaginationTriggerTest {
         assertTrue(trigger.shouldRequest(viewport(drag = 3)))
     }
 
-    @Test fun aBusyLateStartDoesNotQueueAFailedNonTouchRequestAgain() {
+    @Test fun aSwipeWhileANonTouchRequestIsBusyCannotRetryIt() {
         val trigger = PaginationTrigger()
         assertTrue(trigger.shouldRequest(viewport(scrolling = true)))
         assertFalse(trigger.shouldRequest(viewport(scrolling = true, drag = 1, loading = true)))
-        assertFalse(trigger.shouldRequest(viewport(drag = 1, endedDrag = 1)))
-        assertTrue(trigger.shouldRequest(viewport(drag = 2, endedDrag = 1)))
+        assertFalse(trigger.shouldRequest(viewport(drag = 1)))
+        assertTrue(trigger.shouldRequest(viewport(drag = 2)))
     }
 
     @Test fun anUnconsumedScrollWaitsForTheBusyCatalogAndRunsOnce() {
@@ -254,17 +256,17 @@ class PaginationTriggerTest {
         assertTrue(trigger.shouldRequest(shortPage))
         assertFalse(trigger.shouldRequest(shortPage.copy(loading = true, shortPageKey = null)))
         assertFalse(trigger.shouldRequest(shortPage))
-        assertTrue(trigger.shouldRequest(shortPage.copy(dragGeneration = 1)))
-        assertFalse(trigger.shouldRequest(shortPage.copy(dragGeneration = 1)))
+        assertTrue(trigger.shouldRequest(shortPage.copy(upwardSwipe = 1)))
+        assertFalse(trigger.shouldRequest(shortPage.copy(upwardSwipe = 1)))
     }
 
-    @Test fun aShortPageWithPullToRefreshDoesNotTreatDragAsAnotherPageRequest() {
-        val trigger = PaginationTrigger(retryShortPageOnDrag = false)
-        val shortPage = viewport(count = 2, total = 2, first = 0, last = 1, shortKey = 2)
-        assertTrue(trigger.shouldRequest(shortPage))
-        assertFalse(trigger.shouldRequest(shortPage.copy(scrolling = true, dragGeneration = 1)))
-        assertFalse(trigger.shouldRequest(shortPage.copy(dragGeneration = 1, endedDragGeneration = 1)))
-        assertTrue(trigger.shouldRequest(shortPage.copy(shortPageKey = 3)))
+    @Test fun anEmptyPageAtTheSkipLimitRequiresANewUpwardSwipe() {
+        val trigger = PaginationTrigger()
+        val empty = viewport(count = 0, total = 1, first = 0, last = 0, shortKey = "page4", retryOnly = true)
+        assertFalse(trigger.shouldRequest(empty))
+        assertTrue(trigger.shouldRequest(empty.copy(upwardSwipe = 1)))
+        assertFalse(trigger.shouldRequest(empty.copy(upwardSwipe = 1, shortPageKey = "page8")))
+        assertTrue(trigger.shouldRequest(empty.copy(upwardSwipe = 2, shortPageKey = "page8")))
     }
 
     @Test fun shortPageFillingAlsoRequiresTheMeasuredFooterForThatBatch() {

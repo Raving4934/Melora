@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -44,6 +46,7 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.LoadMoreFooter
+import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
@@ -144,28 +147,95 @@ class PlaylistPaginationTest {
         }
     }
 
-    @Test fun filteredFirstPagesAllowExplicitContinuationAndRetryOfTheSamePage() {
+    @Test fun longFooterKeepsItsHeightAndOnlyAnnouncesTheVisibleLabel() {
+        val label = "暂无可显示的歌单，上滑继续查找"
+        val loading = mutableStateOf(false)
+        compose.setContent {
+            MeloraTheme {
+                val scale = Density(LocalDensity.current.density, fontScale = 1.5f)
+                CompositionLocalProvider(LocalDensity provides scale) {
+                    Box(Modifier.size(288.dp, 230.dp)) {
+                        LoadMoreFooter(loading.value, label = label) { loading.value = true }
+                    }
+                }
+            }
+        }
+        val more = compose.onNodeWithText(label)
+        compose.awaitStable(more)
+        val before = more.getUnclippedBoundsInRoot()
+        more.performClick()
+        val busy = compose.onNodeWithText("正在加载…")
+        compose.awaitStable(busy)
+        assertEquals(before, busy.assertIsNotEnabled().getUnclippedBoundsInRoot())
+        more.assertDoesNotExist()
+    }
+
+    @Test fun filteredFirstPagesRetryTheUnconfirmedCursorAndDoNotPersistLaterPages() {
         show { number ->
             when {
                 calls.size == 2 -> throw java.net.SocketTimeoutException()
-                number < 3 -> page(number).copy(list = emptyList())
+                number < 3 -> filteredPage(number)
                 else -> page(number)
             }
         }
-        val more = compose.onNodeWithText("当前页暂无可显示的歌单，点击继续查找")
-        for (number in listOf(2, 2, 3)) {
-            compose.awaitStable(more)
-            val count = calls.size
-            more.performClick()
-            compose.waitUntil(5_000) { calls.size > count }
-            assertEquals(number, calls.last())
+        val more = compose.onNodeWithText("暂无可显示的歌单，上滑继续查找")
+        compose.awaitStable(more)
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2), calls.toList())
+            assertEquals(1, OnlineCache.peek<CachedPlaylistPage>(key)?.page)
         }
+        more.performClick()
         compose.awaitStable(compose.onNodeWithText("测试歌单 25"))
         compose.runOnIdle {
             assertEquals(listOf(1, 2, 2, 3), calls.toList())
             val cached = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(key))
             assertEquals(3, cached.page)
+            assertEquals(12, cached.list.size)
             assertTrue(!cached.hasMore)
+        }
+        assertNull(runBlocking { OnlineCache.hydratePlaylistFirstPage(context, key) })
+    }
+
+    @Test fun aFullyFilteredSecondPageAdvancesToTheLastPageWithinTheSameRequest() {
+        show { number -> if (number == 2) filteredPage(number) else page(number) }
+        compose.awaitStable(compose.onNodeWithText("测试歌单 1"))
+        repeat(6) {
+            if (calls.size == 1) list().performTouchInput { swipeUp(durationMillis = 220) }
+        }
+        compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 3 }
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2, 3), calls.toList())
+            val cached = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(key))
+            assertEquals(24, cached.list.size)
+            assertTrue(!cached.hasMore)
+        }
+        val disk = checkNotNull(runBlocking { OnlineCache.hydratePlaylistFirstPage(context, key) })
+        assertEquals(1, disk.page)
+        assertEquals(12, disk.list.size)
+    }
+
+    @Test fun anEmptyViewportWaitsAtTheSkipLimitAndCanContinueBySwipingUp() {
+        val lastFiltered = MAX_FILTERED_PAGE_SKIPS + 1
+        val firstVisible = lastFiltered + 1
+        val original = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        try {
+            show { number ->
+                if (number <= lastFiltered) filteredPage(number) else page(number)
+            }
+            compose.awaitStable(compose.onNodeWithText("暂无可显示的歌单，上滑继续查找"))
+            compose.runOnIdle {
+                assertEquals((1..lastFiltered).toList(), calls.toList())
+                assertEquals(lastFiltered, OnlineCache.peek<CachedPlaylistPage>(key)?.page)
+            }
+            list().performTouchInput { swipeUp(durationMillis = 220) }
+            compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == firstVisible }
+            compose.runOnIdle {
+                assertEquals((1..firstVisible).toList(), calls.toList())
+                assertEquals(12, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
+            }
+        } finally {
+            MeloraSettings.pullToRefresh.value = original
         }
     }
 
@@ -311,6 +381,42 @@ class PlaylistPaginationTest {
         }
     }
 
+    @Test fun aFailedFilteredRefreshKeepsTheOldRowsAndRetriesTheUnconfirmedPage() {
+        val original = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        val cached = CachedPlaylistPage(page(1, count = 1).list, page = 1, hasMore = false)
+        OnlineCache.put(key, cached)
+        try {
+            show { number -> when (number) {
+                1 -> filteredPage(1)
+                2 -> {
+                    if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException()
+                    page(2).copy(hasMore = false)
+                }
+                else -> error("unexpected page $number")
+            } }
+            val oldRow = compose.onNodeWithText("测试歌单 1")
+            compose.awaitStable(oldRow)
+            list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.9f) }
+            compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
+            oldRow.assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(listOf(1, 2), calls.toList())
+                assertEquals(cached, OnlineCache.peek<CachedPlaylistPage>(key))
+            }
+
+            list().performTouchInput { swipeUp(durationMillis = 220) }
+            compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 2 }
+            compose.runOnIdle {
+                assertEquals(listOf(1, 2, 2), calls.toList())
+                assertEquals(12, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
+            }
+            oldRow.assertDoesNotExist()
+        } finally {
+            MeloraSettings.pullToRefresh.value = original
+        }
+    }
+
     @Test fun emptyCategoryKeepsItsListAndRefreshesOnlyAfterAnIntentionalPull() {
         val previous = MeloraSettings.pullToRefresh.value
         MeloraSettings.pullToRefresh.value = true
@@ -364,28 +470,37 @@ class PlaylistPaginationTest {
         }
     }
 
-    @Test fun aFailedShortPageWaitsForManualRetryBeforeFillingTheNextBatch() {
-        show { number -> when (number) {
-            1 -> page(number, count = 1)
-            2 -> {
-                if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException("fixture page failure")
-                page(number, count = 1)
+    @Test fun aFailedShortPageRetriesOnlyAfterAnUpwardSwipe() {
+        val original = MeloraSettings.pullToRefresh.value
+        MeloraSettings.pullToRefresh.value = true
+        try {
+            show { number -> when (number) {
+                1 -> page(number, count = 1)
+                2 -> {
+                    if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException("fixture page failure")
+                    page(number, count = 1)
+                }
+                3 -> page(number).copy(total = 60, hasMore = true)
+                else -> error("unexpected page $number")
+            } }
+
+            compose.waitUntil(5_000) { PlaybackController.state.value.message == "请求超时，请稍后重试" }
+            compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
+            // 先下拉一小段，超过触摸阈值且不到刷新阈值。
+            list().performTouchInput { swipeDown(startY = height * 0.3f, endY = height * 0.39f) }
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
+
+            // 短距离上滑只验证重试，避免快速甩动真的滚到第三页末尾。
+            list().performTouchInput { swipeUp(startY = height * 0.6f, endY = height * 0.5f, durationMillis = 300) }
+            compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 3 }
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.runOnIdle {
+                assertEquals(listOf(1, 2, 2, 3), calls.toList())
+                assertEquals(14, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
             }
-            3 -> page(number).copy(total = 60, hasMore = true)
-            else -> error("unexpected page $number")
-        } }
-
-        compose.waitUntil(5_000) { PlaybackController.state.value.message == "请求超时，请稍后重试" }
-        compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
-
-        compose.onNodeWithText("上滑加载更多").performClick()
-        compose.waitUntil(5_000) { OnlineCache.peek<CachedPlaylistPage>(key)?.page == 3 }
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.runOnIdle {
-            assertEquals(listOf(1, 2, 2, 3), calls.toList())
-            assertEquals(14, OnlineCache.peek<CachedPlaylistPage>(key)?.list?.size)
+        } finally {
+            MeloraSettings.pullToRefresh.value = original
         }
     }
 
@@ -604,6 +719,10 @@ class PlaylistPaginationTest {
                 .put("name", "$prefix $index").put("img", "file:///pagination-fixture.jpg"))
         },
         total = 36, page = number, pageSize = 12, hasMore = number < 3,
+    )
+
+    private fun filteredPage(number: Int) = page(number).copy(
+        list = emptyList(), total = 144, hasMore = true,
     )
 
     private class FixtureContext(base: Context) : ContextWrapper(base) {

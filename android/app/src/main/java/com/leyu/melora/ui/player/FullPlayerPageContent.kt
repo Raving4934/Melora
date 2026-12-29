@@ -58,10 +58,12 @@ import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.AlbumProfile
 import com.leyu.melora.playback.sdk.ArtistProfile
 import com.leyu.melora.playback.sdk.CatalogMetadata
+import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.common.ChromeFloatingBar
 import com.leyu.melora.ui.common.playlistControlsPinned
-import com.leyu.melora.ui.common.LoadMoreOnScroll
+import com.leyu.melora.ui.common.LoadMoreFooter
+import com.leyu.melora.ui.common.loadMoreOnScroll
 import com.leyu.melora.ui.common.PlaylistControlsHeight
 import com.leyu.melora.ui.common.SongBatchActionsBar
 import com.leyu.melora.ui.common.SongSelectionTopBar
@@ -1491,6 +1493,10 @@ internal fun SongsCollectionPage(
     collection: SongsCollection,
     onBack: () -> Unit,
     standalone: Boolean = false,
+    loadPage: suspend (Context, SongsCollection, String?, Int) -> SongPage = { context, target, id, page ->
+        if (id == null) OnlineRepository.search(context, target.source, target.keyword, page)
+        else OnlineRepository.collectionSongs(context, target.source, id, target.albumName != null, page)
+    },
 ) {
     if (collection.isBookAuthor) {
         BookAuthorPage(collection.artistName ?: collection.title, onBack, standalone = standalone)
@@ -1565,7 +1571,7 @@ internal fun SongsCollectionPage(
     }
 
     val search = remember(collection) { CollectionSearch(collection) }
-    val hasMore = nextPage != null && (isArtist || catalogId != null || !loadingMore)
+    val hasMore = nextPage != null
     val edgeEffect = rememberListEdgeEffect(
         enabled = songs.isNotEmpty() && !loading && error == null,
         hasMore = nextPage != null || loadingMore,
@@ -1612,28 +1618,27 @@ internal fun SongsCollectionPage(
         val targetPage = request.page
         loadingMore = true
         loadMoreFailed = false
-        if (songs.isEmpty()) loading = true
+        if (targetPage == 1 && songs.isEmpty()) loading = true
         try {
             error = null
             runCatchingCancellable {
                 // 旧收藏通常只有名称。首屏解析一次身份，后续页沿用同一目录或搜索。
                 if (useNeteaseCatalog && targetPage == 1 && catalogId == null) catalogId = loadProfile()
                 val id = catalogId
+                suspend fun fetch(page: Int) = loadPage(context, collection, id, page)
                 if (id != null) {
-                    val result = collectMatchingSongPage(targetPage, { true }, songs) { page ->
-                        OnlineRepository.collectionSongs(context, collection.source, id, !isArtist, page)
-                    }
+                    val result = collectMatchingSongPage(targetPage, { true }, songs, fetch = ::fetch)
                     songs = songs + result.songs
                     nextPage = result.nextPage
                 } else {
-                    nextPage = search.load(targetPage, songs, onResult = { result ->
+                    nextPage = search.load(targetPage, songs, fetch = ::fetch, onResult = { result ->
                         songs = result.songs
                         nextPage = result.nextPage
-                        loading = songs.isEmpty()
-                    }) { page -> OnlineRepository.search(context, collection.source, collection.keyword, page) }
+                        loading = false
+                    })
                 }
             }.onFailure {
-                if (songs.isEmpty()) error = it.catalogMessage("加载失败") else loadMoreFailed = true
+                if (targetPage == 1 && songs.isEmpty()) error = it.catalogMessage("加载失败") else loadMoreFailed = true
             }
         } finally {
             loading = false
@@ -1643,13 +1648,14 @@ internal fun SongsCollectionPage(
 
     val skeleton = rememberSkeletonVisible(collection, loading)
     val initialLoading = loading || skeleton
-    val footerKey = "collection-load-more"
-    LoadMoreOnScroll(
+    val footerKey = "collection-load-more:${songs.size}"
+    val pagination = Modifier.loadMoreOnScroll(
         listState = listState,
-        enabled = !initialLoading && hasMore && songs.isNotEmpty() && !loadMoreFailed,
+        enabled = !initialLoading && error == null && hasMore,
         loading = loadingMore,
         contentCount = songs.size,
         footerKey = footerKey,
+        retryOnly = loadMoreFailed,
         onLoadMore = { nextPage?.let(::load) },
     )
 
@@ -1806,15 +1812,14 @@ internal fun SongsCollectionPage(
                 }
                 if (!initialLoading && error == null && hasMore) {
                     item(key = footerKey) {
-                        Box(Modifier.fillMaxWidth().then(bodyHazeModifier), contentAlignment = Alignment.Center) {
-                            TextButton(enabled = !loadingMore, onClick = { nextPage?.let(::load) }) {
-                                Text(when {
-                                    loadMoreFailed -> "加载更多失败，点击重试"
-                                    loadingMore -> "正在加载…"
-                                    else -> "点击加载更多"
-                                })
-                            }
-                        }
+                        val retryLabel = "加载更多失败，点击重试"
+                        LoadMoreFooter(
+                            loading = loadingMore,
+                            modifier = bodyHazeModifier,
+                            label = if (loadMoreFailed) retryLabel else "上滑加载更多",
+                            reservationLabel = retryLabel,
+                            onLoadMore = { nextPage?.let(::load) },
+                        )
                     }
                 }
             }
@@ -1879,7 +1884,7 @@ internal fun SongsCollectionPage(
                         state = listState,
                         userScrollEnabled = !initialLoading,
                         overscrollEffect = edgeEffect,
-                        modifier = Modifier.weight(1f).fillMaxHeight().testTag("collection-tracklist-pane"),
+                        modifier = Modifier.weight(1f).fillMaxHeight().then(pagination).testTag("collection-tracklist-pane"),
                         contentPadding = chromeContentPadding(PaddingValues(top = 10.dp, bottom = 28.dp)),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
@@ -1940,7 +1945,7 @@ internal fun SongsCollectionPage(
                         state = listState,
                         userScrollEnabled = !initialLoading,
                         overscrollEffect = edgeEffect,
-                        modifier = Modifier.then(stageModifier).fillMaxHeight(),
+                        modifier = stageModifier.fillMaxHeight().then(pagination),
                         contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {

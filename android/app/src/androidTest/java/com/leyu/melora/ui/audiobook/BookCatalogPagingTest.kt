@@ -10,9 +10,11 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.sdk.BookCatalogSnapshot
@@ -23,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
@@ -107,7 +110,7 @@ class BookCatalogPagingTest {
         }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("已加载完毕"))
         compose.onNodeWithText("已加载完毕").assertIsDisplayed()
-        compose.onNodeWithText("点击加载更多").assertDoesNotExist()
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
     }
 
     @Test fun pullingAnExhaustedCachedRankRefreshesItemsAndTotalTogether() {
@@ -124,6 +127,30 @@ class BookCatalogPagingTest {
         compose.onNodeWithText("测试作品 1").assertDoesNotExist()
         compose.onNodeWithText("测试作品 3").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(1), calls.toList()) }
+    }
+
+    @Test fun aFilteredRefreshKeepsOldCardsUntilTheFailedPageIsRetried() {
+        OnlineCache.put(key, BookCatalogSnapshot().withPage(page(1, hasMore = false, total = 1), 1))
+        show { number -> when (number) {
+            1 -> page(hasMore = true, total = 2)
+            2 -> if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException()
+                else page(2, hasMore = false, total = 2)
+            else -> error("unexpected page $number")
+        } }
+        val old = compose.onNodeWithText("测试作品 1")
+        val list = compose.onNode(hasScrollToIndexAction())
+        compose.awaitStable(old)
+        list.performTouchInput { swipeDown(durationMillis = 600) }
+        compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
+        old.assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
+        list.performTouchInput { swipeUp() }
+        compose.awaitStable(compose.onNodeWithText("测试作品 2"))
+        old.assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2, 2), calls.toList())
+            assertEquals(1, OnlineCache.peek<BookCatalogSnapshot>(key)?.items?.size)
+        }
     }
 
     @Test fun refreshingTheSameShortFirstPageCanRetryViewportFilling() {
@@ -143,5 +170,85 @@ class BookCatalogPagingTest {
         compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(durationMillis = 600) }
         compose.waitUntil(5_000) { OnlineCache.peek<BookCatalogSnapshot>(key)?.page == 2 }
         compose.runOnIdle { assertEquals(listOf(1, 2, 1, 2), calls.toList()) }
+    }
+
+    @Test fun aShortPageRetriesOnAnUpwardSwipeAfterFailure() {
+        show { number -> when (number) {
+            1 -> page(1, hasMore = true, total = 2)
+            2 -> if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException()
+                else page(2, hasMore = false, total = 2)
+            else -> error("unexpected page $number")
+        } }
+        compose.waitUntil(5_000) { PlaybackController.state.value.message == "请求超时，请稍后重试" }
+        compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
+        compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput { swipeDown(startY = height * 0.4f, endY = height * 0.48f, durationMillis = 300) }
+        compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
+        list.performTouchInput { swipeUp(durationMillis = 400) }
+        compose.waitUntil(5_000) { OnlineCache.peek<BookCatalogSnapshot>(key)?.page == 2 }
+        compose.awaitStable(compose.onNodeWithText("测试作品 2"))
+        compose.runOnIdle { assertEquals(listOf(1, 2, 2), calls.toList()) }
+    }
+
+    @Test fun anEntireFilteredLaterPageContinuesToTheLastPage() {
+        show { number -> when (number) {
+            1 -> page(*(1..20).toList().toIntArray(), hasMore = true, total = 40)
+            2 -> page(hasMore = true, total = 40)
+            3 -> page(21, hasMore = false, total = 40)
+            else -> error("unexpected page $number")
+        } }
+        compose.awaitStable(compose.onNodeWithText("测试作品 1"))
+        val list = compose.onNode(hasScrollToIndexAction())
+        repeat(12) {
+            if (calls.size == 1) list.performTouchInput { swipeUp(durationMillis = 220) }
+        }
+        compose.waitUntil(5_000) { OnlineCache.peek<BookCatalogSnapshot>(key)?.page == 3 }
+        list.performScrollToNode(hasText("已加载完毕"))
+        compose.runOnIdle {
+            val last = checkNotNull(OnlineCache.peek<BookCatalogSnapshot>(key))
+            assertEquals(listOf(1, 2, 3), calls.toList())
+            assertFalse(last.hasMore)
+            assertEquals(21, last.items.size)
+        }
+    }
+
+    @Test fun aSwipeContinuesAnEmptyCatalogAfterTheAutomaticSearchLimit() {
+        val lastPage = MAX_FILTERED_PAGE_SKIPS + 2
+        show { number ->
+            if (number < lastPage) page(hasMore = true, total = lastPage)
+            else page(1, hasMore = false, total = lastPage)
+        }
+        val more = compose.onNodeWithText("上滑加载更多")
+        compose.awaitStable(more)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.runOnIdle {
+            assertEquals((1 until lastPage).toList(), calls.toList())
+            assertEquals(lastPage - 1, OnlineCache.peek<BookCatalogSnapshot>(key)?.page)
+        }
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp(durationMillis = 400) }
+        compose.awaitStable(compose.onNodeWithText("测试作品 1"))
+        compose.runOnIdle {
+            assertEquals((1..lastPage).toList(), calls.toList())
+            assertFalse(checkNotNull(OnlineCache.peek<BookCatalogSnapshot>(key)).hasMore)
+        }
+    }
+
+    @Test fun tappingTheEmptyCatalogFooterRetriesTheFailedPage() {
+        show { number -> when (number) {
+            1 -> page(hasMore = true, total = 2)
+            2 -> if (calls.count { it == 2 } == 1) throw java.net.SocketTimeoutException()
+                else page(1, hasMore = false, total = 2)
+            else -> error("unexpected page $number")
+        } }
+        val more = compose.onNodeWithText("上滑加载更多")
+        compose.awaitStable(more)
+        compose.runOnIdle {
+            assertEquals(listOf(1, 2), calls.toList())
+            assertEquals(1, OnlineCache.peek<BookCatalogSnapshot>(key)?.page)
+        }
+        more.performClick()
+        compose.awaitStable(compose.onNodeWithText("测试作品 1"))
+        compose.runOnIdle { assertEquals(listOf(1, 2, 2), calls.toList()) }
     }
 }
