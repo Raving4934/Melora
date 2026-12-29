@@ -1,5 +1,6 @@
 package com.leyu.melora.ui.leaderboard
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Box
@@ -12,9 +13,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -187,23 +191,28 @@ class BoardDetailPaginationTest {
 
     @Test fun persistedFirstPageIsReusedUntilPulledToRefresh() {
         val previousPull = MeloraSettings.pullToRefresh.value
-        MeloraSettings.pullToRefresh.value = true
-        val key = "boardSongsPage.kw.$boardId"
-        val cached = songs(1..12, 1).forRequestedPage(1)
-        runBlocking {
-            val token = checkNotNull(OnlineCache.capturePageSnapshot(key))
-            assertTrue(OnlineCache.persist(testContext, key, cached, token, System.currentTimeMillis(), songPageCodec))
-        }
-        OnlineCache.clear(key)
+        val clock = compose.mainClock
+        val refreshResult = CompletableDeferred<SongPage>()
         try {
-            show {
-                SongPage(
-                    (1..12).map { OnlineSong(JSONObject().put("source", "kw").put("songmid", "ref-$it").put("name", "刷新歌曲 $it")) },
-                    total = 12, page = 1, allPage = 1,
-                )
+            MeloraSettings.pullToRefresh.value = true
+            val key = "boardSongsPage.kw.$boardId"
+            val cached = songs(1..40, 1).forRequestedPage(1)
+            runBlocking {
+                val token = checkNotNull(OnlineCache.capturePageSnapshot(key))
+                assertTrue(OnlineCache.persist(testContext, key, cached, token, System.currentTimeMillis(), songPageCodec))
             }
-            val row = compose.awaitStable(compose.onNodeWithText("歌曲 1"))
+            OnlineCache.clear(key)
+            show { refreshResult.await() }
+
+            val refreshedTitle = "刷新歌曲 1"
+            val first = compose.onNode(hasText("歌曲 1") or hasText(refreshedTitle))
+            val row = compose.awaitStable(first)
+            val initialTop = first.getUnclippedBoundsInRoot().top.value
+            fun firstRowShift() = first.getUnclippedBoundsInRoot().top.value - initialTop
             compose.runOnIdle { assertEquals(emptyList<Int>(), requests.toList()) }
+            val motion = ValueAnimator.areAnimatorsEnabled() && !MeloraSettings.eInkMode.value
+            val heldShift = if (motion) 48f else 0f
+            val busyShift = if (motion) 38f else 0f
             val list = compose.onNode(hasScrollToIndexAction())
             val start = row.center.y - compose.awaitStable(list).top
             list.performTouchInput {
@@ -213,12 +222,47 @@ class BoardDetailPaginationTest {
             try {
                 compose.onNodeWithContentDescription(testContext.getString(R.string.refresh_release)).assertExists()
                 compose.runOnIdle { assertTrue(requests.isEmpty()) }
+                assertEquals(heldShift, firstRowShift(), 1f)
             } finally {
+                clock.autoAdvance = false
                 list.performTouchInput { advanceEventTime(160L); up() }
             }
-            compose.awaitStable(compose.onNodeWithText("刷新歌曲 1"))
+
+            // 单页榜单的请求切换会改变底部回弹开关，顶部留白仍应连续。
+            repeat(26) { frame ->
+                if (frame > 0) clock.advanceTimeByFrame()
+                val shift = firstRowShift()
+                assertTrue("松手后第 $frame 帧的首行偏移为 ${shift}dp", shift in (busyShift - 1f)..(heldShift + 1f))
+            }
+            val busy = compose.onNodeWithContentDescription(testContext.getString(R.string.refresh_busy))
+            busy.assertExists()
+            assertEquals(busyShift, firstRowShift(), 1f)
+            compose.waitUntil(5_000) { requests.isNotEmpty() }
+            assertEquals(listOf(1), requests.toList())
+
+            var previousShift = firstRowShift()
+            fun checkReturnFrame() {
+                clock.advanceTimeByFrame()
+                val shift = firstRowShift()
+                assertTrue("刷新结束时首行从 ${previousShift}dp 移到 ${shift}dp", previousShift - shift in -1f..12f)
+                previousShift = shift
+            }
+            refreshResult.complete(SongPage(
+                (1..40).map { OnlineSong(JSONObject().put("source", "kw").put("songmid", "ref-$it").put("name", "刷新歌曲 $it")) },
+                total = 40, page = 1, allPage = 1,
+            ))
+            val refreshed = compose.onAllNodesWithText(refreshedTitle)
+            compose.waitUntil(5_000) {
+                checkReturnFrame()
+                refreshed.fetchSemanticsNodes().isNotEmpty()
+            }
+            repeat(16) { checkReturnFrame() }
+            assertEquals(0f, firstRowShift(), 1f)
+            busy.assertDoesNotExist()
+            compose.onNodeWithText(refreshedTitle).assertIsDisplayed()
             assertEquals(listOf(1), requests.toList())
         } finally {
+            clock.autoAdvance = true
             MeloraSettings.pullToRefresh.value = previousPull
         }
     }

@@ -7,9 +7,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -41,8 +43,10 @@ internal fun rememberListEdgeEffect(
         !MeloraAppearance.isEInk && ValueAnimator.areAnimatorsEnabled()
     if (!bounceEnabled && pullController == null) return null
     val limit = with(LocalDensity.current) { 24.dp.toPx() }
-    val effect = remember(limit, hasMore, bounceEnabled, pullController) {
-        ListEdgeEffect(limit, bottom = !hasMore, bounceEnabled = bounceEnabled, pullController = pullController)
+    // 发起和结束刷新都会改变分页状态。只更新底部回弹开关，保留顶部正在使用的位移和动画。
+    val bottomEnabled = rememberUpdatedState(!hasMore)
+    val effect = remember(limit, bounceEnabled, pullController) {
+        ListEdgeEffect(limit, bottomEnabled, bounceEnabled, pullController)
     }
     if (pullController != null) {
         val busy = pullController.busy
@@ -57,11 +61,11 @@ internal fun rememberListEdgeEffect(
 /** 仅移动列表内容，保留 LazyColumn 的滚动位置、惯性和命中区域；下拉刷新与边缘回弹共用唯一位移状态。 */
 private class ListEdgeEffect(
     private val limit: Float,
-    private val bottom: Boolean,
+    private val bottomEnabled: State<Boolean>,
     private val bounceEnabled: Boolean,
     private val pullController: PullRefreshController?,
 ) : OverscrollEffect {
-    private fun acceptsBounce(y: Float) = bounceEnabled && (y > 0f || bottom)
+    private fun acceptsBounce(y: Float) = bounceEnabled && (y > 0f || bottomEnabled.value)
     private var shift by mutableFloatStateOf(0f)
     private var settling: Job? = null
     private var scrollAfterPull: Float? = null
@@ -98,14 +102,10 @@ private class ListEdgeEffect(
         val controller = pullController ?: return
         if (controller.isGestureActive()) return
         controller.cancelSettle()
-        val target = if (controller.busy && bounceEnabled) controller.busySpacePx else 0f
-        if (abs(shift - target) < 0.5f) {
-            shift = target
-            controller.syncSpace(target)
-            return
-        }
         settling?.cancel()
-        if (!node.isAttached) {
+        settling = null
+        val target = if (controller.busy && bounceEnabled) controller.busySpacePx else 0f
+        if (abs(shift - target) < 0.5f || !node.isAttached) {
             shift = target
             controller.syncSpace(target)
             return

@@ -185,6 +185,45 @@ class ListEdgeTest {
         beats.assertIsDisplayed()
     }
 
+    @Test fun fastRefreshWithChangingPaginationReturnsFromTheCurrentOffset() = checkFastRefresh(20)
+
+    @Test fun shortListAndBeatsMoveTogetherDuringRefresh() = checkFastRefresh(4)
+
+    private fun checkFastRefresh(count: Int) {
+        val busy = mutableStateOf(false)
+        var calls = 0
+        show(count, pullToRefresh = true, refreshing = { busy.value }, onRefresh = {
+            calls++
+            busy.value = true
+        }, hasMore = { busy.value })
+        val initial = row()
+        fun gapDp() = (row().top - initial.top) * 50f / initial.height
+        list.performTouchInput {
+            down(Offset(center.x, 1f))
+            repeat(10) { moveBy(Offset(0f, height * .095f)) }
+        }
+        val motion = ValueAnimator.areAnimatorsEnabled()
+        assertEquals("拖动时首行应跟随指示器让出空间", if (motion) 48f else 0f, gapDp(), .6f)
+        compose.mainClock.autoAdvance = false
+        try {
+            list.performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(48)
+            val pending = gapDp()
+            if (motion) assertTrue("开始刷新跳到 ${pending}dp", pending in 37.5f..48.5f)
+            compose.runOnIdle {
+                assertEquals(1, calls)
+                busy.value = false
+            }
+            compose.mainClock.advanceTimeBy(64)
+            val returning = gapDp()
+            if (motion) assertTrue("刷新结束跳到 ${returning}dp", returning > 0f && returning < pending)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        assertEquals(0f, gapDp(), .6f)
+        beats.assertDoesNotExist()
+    }
+
     @Test fun inkModeCanRefreshOneScreenWithoutMovingContent() {
         val previous = MeloraAppearance.isEInk
         var calls = 0
