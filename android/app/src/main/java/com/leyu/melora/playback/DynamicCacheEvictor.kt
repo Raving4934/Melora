@@ -12,6 +12,7 @@ import java.io.IOException
 class DynamicCacheEvictor(
     private val isPlaying: (String) -> Boolean = { false },
     private val onWrite: () -> Unit = {},
+    private val onResourceChanged: (Cache, String) -> Unit = { _, _ -> },
     private val maxBytesProvider: () -> Long,
 ) : CacheEvictor {
     private val sizes = LinkedHashMap<String, Long>()
@@ -41,6 +42,7 @@ class DynamicCacheEvictor(
         // 初始化按磁盘枚举顺序回放分片；收齐真实访问时间后才能决定淘汰谁。
         if (initialized) {
             trimLocked(cache)
+            onResourceChanged(cache, span.key)
             onWrite()
         }
     }
@@ -48,6 +50,7 @@ class DynamicCacheEvictor(
     @Synchronized
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
         recordRemovedLocked(span.key, span.length)
+        if (initialized) onResourceChanged(cache, span.key)
     }
 
     @Synchronized

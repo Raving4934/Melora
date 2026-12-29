@@ -13,11 +13,16 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Density
+import com.leyu.melora.playback.AudioQualityBadge
+import com.leyu.melora.playback.AudioQualityTier
+import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.CachedSongIndex
 import com.leyu.melora.playback.local.LocalSong
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.local.LocalSongRow
 import com.leyu.melora.ui.theme.MeloraTheme
+import com.leyu.melora.ui.theme.MeloraAppearance
 import org.json.JSONObject
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -38,6 +43,46 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SongRowSelectionActionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun completeCacheAndSavedFilesShareOneStableBadge() {
+        val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "cached").put("name", "歌曲")
+            .put("singer", "测试歌手").put("_types", JSONObject().put("flac", JSONObject())))
+        val cached = mutableStateOf<Map<String, CachedSongIndex.Entry>>(emptyMap())
+        val saved = mutableStateOf<Map<String, AudioSpecification?>>(emptyMap())
+        val shared = SongListState(mutableStateOf(emptyList()), mutableStateOf(false), mutableStateOf(null),
+            cachedSongs = cached, savedSongs = saved)
+        val original = MeloraAppearance.mode
+        fun badge(label: String) = compose.onNodeWithContentDescription(label, substring = true, useUnmergedTree = true)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalSongListState provides shared) {
+                    Box(Modifier.width(300.dp).testTag("row")) { OnlineSongRow(song, onClick = {}) }
+                }
+            }
+            val bounds = compose.onNodeWithTag("row").fetchSemanticsNode().boundsInRoot
+            for ((dark, ink) in listOf(false to false, true to false, false to true)) {
+                compose.runOnIdle {
+                    MeloraAppearance.isDark = dark
+                    MeloraAppearance.isEInk = ink
+                    cached.value = mapOf(song.uid to CachedSongIndex.Entry(song.uid, AudioQualityBadge(AudioQualityTier.High), 2))
+                }
+                val cachedBounds = badge("缓存").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                badge("HQ").assertIsDisplayed()
+                badge("LOSSLESS").assertDoesNotExist()
+                compose.runOnIdle { saved.value = mapOf(song.uid to null) }
+                badge("缓存").assertDoesNotExist()
+                badge("HQ").assertDoesNotExist()
+                assertEquals(cachedBounds, badge("本地").assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+                compose.runOnIdle { saved.value = emptyMap(); cached.value = emptyMap() }
+                badge("缓存").assertDoesNotExist()
+                badge("本地").assertDoesNotExist()
+                badge("LOSSLESS").assertIsDisplayed()
+                assertEquals(bounds, compose.onNodeWithTag("row").fetchSemanticsNode().boundsInRoot)
+            }
+        } finally {
+            compose.runOnIdle { MeloraAppearance.mode = original }
+        }
+    }
 
     @Test fun selectionOnlyAnimatesChangesAndReversesFromTheCurrentValue() {
         val selected = mutableStateOf(true)

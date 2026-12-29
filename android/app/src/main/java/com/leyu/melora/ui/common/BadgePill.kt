@@ -112,7 +112,7 @@ internal fun BadgePill(
 }
 
 @Composable
-internal fun LocalBadgePill(modifier: Modifier = Modifier) {
+internal fun SongStorageBadgePill(label: String, modifier: Modifier = Modifier) {
     val eInk = MeloraAppearance.isEInk
     val dark = !eInk && (LocalBadgeThemeDark.current ?: MeloraAppearance.isDark)
     val ink = if (eInk) Color.Black else if (dark) Color(0xFFADB5C3) else Color(0xFF586273)
@@ -123,13 +123,13 @@ internal fun LocalBadgePill(modifier: Modifier = Modifier) {
     }
     Box(
         modifier = modifier
-            .clearAndSetSemantics { contentDescription = "本地" }
+            .clearAndSetSemantics { contentDescription = label }
             .height(QualityBadgeHeight)
             .then(surfaceModifier)
             .padding(horizontal = 5.5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        BadgeText("本地", ink, 9.5.dp)
+        BadgeText(label, ink, 9.5.dp)
     }
 }
 

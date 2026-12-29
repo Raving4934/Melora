@@ -43,6 +43,7 @@ object DownloadCenter {
     ) {
         /** 封面只以歌曲快照为唯一数据源，避免记录字段与 song.img 长期不一致。 */
         val img: String? get() = song?.img
+        internal val hasSavedAddress: Boolean get() = hasSavedResource && hasResourceAddress(fileName, savedUri)
 
         /** 异步补图不会改变正在读的下载文件和对应任务。 */
         internal fun sameDownloadStateAs(other: Record): Boolean =
@@ -96,7 +97,7 @@ object DownloadCenter {
 
     /** 返回仍有已保存资源地址的记录；任务失败/中断不影响本地资源可读性。 */
     fun saved(id: String): Record? = _records.value.firstOrNull {
-        it.id == id && it.hasSavedResource && hasResourceAddress(it.fileName, it.savedUri)
+        it.id == id && it.hasSavedAddress
     }
 
     internal fun savedFile(songUid: String, uri: String): Record? = _records.value.firstOrNull {

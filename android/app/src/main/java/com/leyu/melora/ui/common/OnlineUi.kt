@@ -51,6 +51,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +99,10 @@ import com.leyu.melora.playback.BookResumePoint
 import com.leyu.melora.playback.canonicalBookId
 import com.leyu.melora.playback.bookAlbumRef
 import com.leyu.melora.playback.DownloadCenter
+import com.leyu.melora.playback.AudioCacheStore
+import com.leyu.melora.playback.AudioQualityBadge
+import com.leyu.melora.playback.AudioSpecification
+import com.leyu.melora.playback.CachedSongIndex
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
@@ -285,6 +291,8 @@ internal class SongListState(
     val advancing: State<Boolean> = mutableStateOf(false),
     val favorites: State<Set<String>> = mutableStateOf(emptySet()),
     val editor: MetadataEditorModel = MetadataEditorModel(),
+    val cachedSongs: State<Map<String, CachedSongIndex.Entry>> = mutableStateOf(emptyMap()),
+    val savedSongs: State<Map<String, AudioSpecification?>> = mutableStateOf(emptyMap()),
 ) {
     var recentCovers: RecentCoverSnapshot? = null
 
@@ -312,9 +320,16 @@ internal fun SongListStateProvider(content: @Composable () -> Unit) {
     val advancing = remember { PlaybackController.state.map { it.positionAdvancing }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = initiallyAdvancing)
     val favorites = UserLibrary.favoriteUids.collectAsStateWithLifecycle()
+    val cached = AudioCacheStore.cachedSongs.collectAsStateWithLifecycle()
+    val downloads = DownloadCenter.records.collectAsStateWithLifecycle()
+    val saved = remember(downloads) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            downloads.value.asSequence().filter { it.hasSavedAddress }.associate { it.id to it.audioSpec }
+        }
+    }
     val editor: MetadataEditorModel = viewModel()
-    val state = remember(songs, covers, currentTrack, advancing, favorites, editor) {
-        SongListState(songs, covers, currentTrack, advancing, favorites, editor)
+    val state = remember(songs, covers, currentTrack, advancing, favorites, editor, cached, saved) {
+        SongListState(songs, covers, currentTrack, advancing, favorites, editor, cached, saved)
     }
     CompositionLocalProvider(LocalSongListState provides state) {
         content()
@@ -356,6 +371,8 @@ private fun SongActionHost(state: SongListState) {
     }
 }
 
+private data class SongStorageBadge(val label: String, val quality: AudioQualityBadge?)
+
 /** 通用在线歌曲行。 */
 @Composable
 fun OnlineSongRow(
@@ -386,11 +403,24 @@ fun OnlineSongRow(
     val matchedLocal = remember(song, localSongs) {
         LocalMediaStore.matchSong(song)
     }
-    val showLocalBadge = song.source == LocalSong.SOURCE || matchedLocal != null
-    // 本地命中后只显示本地实测徽标；位深未知时保持空白，不能拿网络目录能力冒充实测。
-    val qualityBadge = remember(song, matchedLocal) {
-        if (matchedLocal != null) matchedLocal.qualityBadge else song.bestQualityBadge
+    val storage by remember(shared, song, matchedLocal) {
+        val uid = song.audioUid
+        derivedStateOf(structuralEqualityPolicy()) {
+            val saved = shared.savedSongs.value
+            val spec = saved[uid]
+            when {
+                song.source == LocalSong.SOURCE ->
+                    SongStorageBadge("本地", if (matchedLocal != null) matchedLocal.qualityBadge else song.bestQualityBadge)
+                song.isBookChapter -> null
+                matchedLocal != null && (uid !in saved || spec != null && LocalMediaStore.isHigherQuality(matchedLocal, spec)) ->
+                    SongStorageBadge("本地", matchedLocal.qualityBadge)
+                uid in saved -> SongStorageBadge("本地", spec?.qualityBadge)
+                else -> shared.cachedSongs.value[uid]?.let { SongStorageBadge("缓存", it.quality) }
+            }
+        }
     }
+    // 文件音质未知时只标来源，不用在线目录的最高档位冒充实测结果。
+    val qualityBadge = if (storage == null) remember(song) { song.bestQualityBadge } else storage?.quality
     val chapter = song.isBookChapter && leadingIndex != null
     val showArt = showCovers && !chapter
     val artwork = if (showArt && song.source == LocalSong.SOURCE && matchedLocal != null) {
@@ -480,8 +510,8 @@ fun OnlineSongRow(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 2.dp).heightIn(min = QualityBadgeHeight),
                 ) {
-                    if (showLocalBadge) {
-                        LocalBadgePill()
+                    storage?.let {
+                        SongStorageBadgePill(it.label)
                         Spacer(Modifier.width(6.dp))
                     }
                     qualityBadge?.let { quality ->

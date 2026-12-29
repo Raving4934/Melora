@@ -13,6 +13,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -166,6 +168,52 @@ class AudioCacheIndexInstrumentedTest {
         assertEquals(originalCacheSize, current.cacheSpace)
     }
 
+    @Test fun songBadgesFollowCompleteFilesQualityAndEviction() = runBlocking {
+        val original = song("kw")
+        val bytes = ByteArray(8192)
+        val first = checkNotNull(cache)
+        val initial = AudioCacheIndex(first).register(original.uid, "320k", resolved(original))
+        write(first, initial, bytes)
+        first.release()
+        cache = null
+
+        val badges = CachedSongIndex(this)
+        val tracker = DynamicCacheEvictor(onResourceChanged = badges::changed) { Long.MAX_VALUE }
+        val current = SimpleCache(directory, tracker, database).also { cache = it }
+        val index = AudioCacheIndex(current, badges::changed)
+        suspend fun awaitChanges() = coroutineContext[Job]!!.children.toList().forEach { it.join() }
+        badges.load(current).join()
+        assertEquals(setOf(original.uid), badges.songs.value.keys)
+        assertNull("源声明的音质不能代替实测", badges.songs.value.getValue(original.uid).quality)
+        index.recordObservedQuality("fixture:file", "128k")
+        awaitChanges()
+        assertEquals("SD", badges.songs.value.getValue(original.uid).quality?.compactLabel)
+
+        val higher = index.register(original.uid, "flac", resolved(original).copy(quality = "flac", resourceId = "better"))
+        write(current, higher, bytes)
+        index.recordObservedQuality("better", "flac")
+        awaitChanges()
+        assertEquals("SQ", badges.songs.value.getValue(original.uid).quality?.compactLabel)
+        current.removeResource(higher.key)
+        awaitChanges()
+        assertEquals("SD", badges.songs.value.getValue(original.uid).quality?.compactLabel)
+
+        val other = song("tx")
+        val replacement = index.register(other.uid, "320k", resolved(other).copy(resourceId = "replacement"))
+        current.removeResource(initial.key)
+        write(current, replacement, bytes)
+        awaitChanges()
+        assertEquals(setOf(other.uid), badges.songs.value.keys)
+        tracker.retain(replacement.key)
+        tracker.clearAll(current)
+        awaitChanges()
+        assertEquals(setOf(other.uid), badges.songs.value.keys)
+        tracker.release(replacement.key)
+        tracker.clearAll(current)
+        awaitChanges()
+        assertTrue(badges.songs.value.isEmpty())
+    }
+
     @Test fun interruptedFillIsNotSharedUntilAllBytesArePresent() {
         val current = checkNotNull(cache)
         val index = AudioCacheIndex(current)
@@ -191,6 +239,11 @@ class AudioCacheIndexInstrumentedTest {
         assertEquals(resource.copy(sourceUrl = renewed.url), index.register(original.uid, "320k", renewed, current = resource))
         assertEquals("旧请求续传不能覆盖新选择", selected, current.getContentMetadata(audioCacheKey(original.uid, "320k")))
         assertTrue(current.isCached(resource.key, 0, 4096))
+        runBlocking {
+            val badges = CachedSongIndex(this)
+            badges.load(current).join()
+            assertTrue(badges.songs.value.isEmpty())
+        }
         assertNull(index.find(song("tx"), "320k", online = true))
         write(current, resource, bytes)
         index.recordObservedQuality("fixture:file", "320k")
