@@ -27,6 +27,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.R
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
 import java.util.concurrent.CopyOnWriteArrayList
@@ -134,14 +136,28 @@ class RecommendationSongsPageTest {
         )
     }
 
-    private fun show(initialSongs: List<OnlineSong> = emptyList(), fetch: suspend () -> List<OnlineSong>) {
+    @Test fun idleRoamShowsStartWithoutFetchingOverExistingSongs() {
+        val label = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.recommendation_roam_start)
+        val calls = AtomicInteger()
+        show(rows, Recommender.ROAM_QUEUE_ID) { calls.incrementAndGet(); emptyList() }
+        compose.awaitStable(compose.onNodeWithText(label))
+        compose.onNodeWithText(label).assertIsDisplayed()
+        assertLastSongWithoutPagination()
+        assertEquals(0, calls.get())
+    }
+
+    private fun show(
+        initialSongs: List<OnlineSong> = emptyList(),
+        queueId: String = "test.recommendation",
+        fetch: suspend () -> List<OnlineSong>,
+    ) {
         compose.setContent {
             MaterialTheme {
                 CompositionLocalProvider(LocalSongListState provides shared) {
                     if (visible.value) {
                         OnlineSongsPage(
                             title = "新歌推荐", subtitle = "近期新歌精选 30 首",
-                            queueId = "test.recommendation",
+                            queueId = queueId,
                             onBack = {}, initialSongs = initialSongs, fetchSongs = fetch,
                         )
                     } else {

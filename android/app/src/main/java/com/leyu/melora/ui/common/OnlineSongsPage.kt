@@ -55,8 +55,6 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 internal enum class RecommendationSongs(val kind: String, val title: String, val subtitle: String) {
     Daily("daily", "每日推荐", "按你的收藏口味每日精选"),
@@ -107,8 +105,11 @@ fun OnlineSongsPage(
 ) {
     val context = LocalContext.current
     val roam = queueId == Recommender.ROAM_QUEUE_ID
-    val roamQueue = if (roam) rememberRoamSongs() else emptyList()
-    val queuePlayback = if (roam) rememberQueuePlayback(queueId) else null
+    val queuePlayback = if (roam) rememberQueuePlayback(queueId, includeTracks = true) else null
+    val roamQueue = remember(queuePlayback?.tracks) {
+        queuePlayback?.tracks.orEmpty().mapNotNull { OnlineSong.from(it.raw) }
+            .filterNot(OnlineSong::isBookChapter).distinctBy(OnlineSong::audioUid)
+    }
     val listState = key(queueId) { rememberLazyListState() }
     val scrollToTop = rememberFastScrollToTop(listState)
     val favoriteUids by UserLibrary.favoriteUids.collectAsStateWithLifecycle()
@@ -262,20 +263,6 @@ fun OnlineSongsPage(
     }
 
     moreSong?.let { song -> SongMoreSheet(song) { moreSong = null } }
-}
-
-@Composable
-private fun rememberRoamSongs(): List<OnlineSong> {
-    val queue = remember {
-        PlaybackController.state
-            .map { state -> state.queue.takeIf { state.queueId == Recommender.ROAM_QUEUE_ID }.orEmpty() }
-            .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = PlaybackController.state.value.let { state ->
-        state.queue.takeIf { state.queueId == Recommender.ROAM_QUEUE_ID }.orEmpty()
-    }).value
-    return remember(queue) {
-        queue.mapNotNull { OnlineSong.from(it.raw) }.filterNot(OnlineSong::isBookChapter).distinctBy(OnlineSong::audioUid)
-    }
 }
 
 internal fun String.tracksRecommendationExposure(): Boolean =
