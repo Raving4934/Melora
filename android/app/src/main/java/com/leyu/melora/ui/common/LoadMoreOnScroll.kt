@@ -1,7 +1,10 @@
 package com.leyu.melora.ui.common
 
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -9,6 +12,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -153,4 +160,23 @@ internal fun LoadMoreOnScroll(
             }
         }
     }
+}
+
+/** 保持整行触控区域与加载前后高度一致，按压反馈沿用页面链接。 */
+@Composable
+internal fun LoadMoreFooter(
+    loading: Boolean,
+    modifier: Modifier = Modifier,
+    label: String = "上滑加载更多",
+    loadingLabel: String = "正在加载…",
+    onLoadMore: () -> Unit,
+) {
+    Text(
+        text = if (loading) loadingLabel else label,
+        fontSize = 13.sp,
+        color = if (loading) TextSub else BrandBlue,
+        textAlign = TextAlign.Center,
+        modifier = modifier.fillMaxWidth().pageLink(enabled = !loading, onClick = onLoadMore)
+            .padding(horizontal = 12.dp, vertical = 16.dp),
+    )
 }

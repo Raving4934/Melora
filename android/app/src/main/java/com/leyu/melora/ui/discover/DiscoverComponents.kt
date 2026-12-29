@@ -3,7 +3,6 @@ package com.leyu.melora.ui.discover
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,6 +65,7 @@ import com.leyu.melora.ui.common.EmptyState
 import com.leyu.melora.ui.common.CatalogGridSpacing
 import com.leyu.melora.ui.common.CatalogShelfRow
 import com.leyu.melora.ui.common.ErrorState
+import com.leyu.melora.ui.common.LoadMoreFooter
 import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.LocalChromeTopInset
@@ -451,21 +451,7 @@ internal fun MillionPlaylistsPage(
                             playlistGridItems(items, columns, onOpen = onOpen)
                             if (hasMore) {
                                 item(key = footerKey) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 16.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            if (loading) "正在加载…" else "上滑加载更多",
-                                            fontSize = 13.sp,
-                                            color = BrandBlue,
-                                            modifier = Modifier.clickable(enabled = !loading) {
-                                                load(checkNotNull(snapshot).page + 1)
-                                            },
-                                        )
-                                    }
+                                    LoadMoreFooter(loading) { load(checkNotNull(snapshot).page + 1) }
                                 }
                             }
                         }

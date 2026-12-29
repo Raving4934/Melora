@@ -7,7 +7,6 @@ import com.leyu.melora.ui.common.rememberMeloraBottomSheetState
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -488,7 +487,7 @@ private fun BookGrid(
             if (hasMore) item(footerKey) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                     if (loadingMore) MeloraWaitingIndicator(Modifier.size(18.dp), color = BrandBlue, strokeWidth = 1.7.dp)
-                    else Text("点击加载更多", fontSize = 13.sp, color = BrandBlue, modifier = Modifier.clickable(onClick = onLoadMore).padding(8.dp))
+                    else Text("点击加载更多", fontSize = 13.sp, color = BrandBlue, modifier = Modifier.pageLink(onClick = onLoadMore).padding(8.dp))
                 }
             } else if (playlists.isNotEmpty() && !loading) item("end") {
                 Text("已加载完毕", fontSize = 12.sp, color = TextSub,

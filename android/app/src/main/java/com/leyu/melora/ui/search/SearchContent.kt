@@ -179,8 +179,8 @@ internal fun SearchResultsContent(
                     Box(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .then(when {
-                                error != null -> Modifier.clickable(onClick = onLoadPage)
-                                canContinue -> Modifier.clickable(onClickLabel = "继续查找", role = Role.Button, onClick = onLoadPage)
+                                error != null -> Modifier.pageLink(onClick = onLoadPage)
+                                canContinue -> Modifier.pageLink(onClickLabel = "继续查找", onClick = onLoadPage)
                                 else -> Modifier
                             }),
                         contentAlignment = Alignment.Center,

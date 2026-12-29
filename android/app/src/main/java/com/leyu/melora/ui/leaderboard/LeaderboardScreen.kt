@@ -26,6 +26,7 @@ import com.leyu.melora.ui.common.CollectionDetailSidePadding
 import com.leyu.melora.ui.common.usesWideCollectionDetail
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.chromeContentPadding
+import com.leyu.melora.ui.common.LoadMoreFooter
 import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.LocalChromeTopInset
 import com.leyu.melora.ui.common.MeloraIcons
@@ -954,15 +955,9 @@ internal fun BoardDetailContent(
                     }
                     if (hasMore) {
                         item(footerKey) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = request == null, onClick = ::loadMore)
-                                    .padding(vertical = 16.dp),
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Text(if (request != null) "加载中…" else "加载更多", fontSize = 13.sp, color = BrandBlue)
-                            }
+                            LoadMoreFooter(
+                                loading = request != null, label = "加载更多", loadingLabel = "加载中…", onLoadMore = ::loadMore,
+                            )
                         }
                     }
                 }

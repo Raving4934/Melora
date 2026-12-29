@@ -1,20 +1,15 @@
 package com.leyu.melora.ui.playlist
 
 import android.content.Context
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,11 +23,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.PlaybackController
@@ -46,7 +39,6 @@ import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.rememberListEdgeEffect
 import com.leyu.melora.ui.common.playlistGridItems
-import com.leyu.melora.ui.common.BrandBlue
 import com.leyu.melora.ui.common.CatalogGridSpacing
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
@@ -63,6 +55,7 @@ import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.FastScrollToTopEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.common.PlaylistDetailContent
+import com.leyu.melora.ui.common.LoadMoreFooter
 import com.leyu.melora.ui.common.LoadMoreOnScroll
 import com.leyu.melora.ui.common.runCatchingCancellable
 import kotlinx.coroutines.launch
@@ -299,21 +292,11 @@ fun PlaylistsScreen(
                                 }
                                 if (hasMore) {
                                     item(key = footerKey) {
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                when {
-                                                    loadingMore -> "正在加载…"
-                                                    playlists.isEmpty() -> "当前页暂无可显示的歌单，点击继续查找"
-                                                    else -> "上滑加载更多"
-                                                },
-                                                fontSize = 13.sp,
-                                                color = BrandBlue,
-                                                modifier = Modifier.clickable(enabled = !loadingMore) { loadMore() }.padding(vertical = 16.dp),
-                                            )
-                                        }
+                                        LoadMoreFooter(
+                                            loading = loadingMore,
+                                            label = if (playlists.isEmpty()) "当前页暂无可显示的歌单，点击继续查找" else "上滑加载更多",
+                                            onLoadMore = ::loadMore,
+                                        )
                                     }
                                 }
                             }

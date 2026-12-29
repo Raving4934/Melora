@@ -8,7 +8,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1017,26 +1016,7 @@ internal fun PlaylistDetailPage(
                     if (displaySongs.isEmpty()) item { EmptyState("没有匹配的歌曲") }
                     if (hasMore) {
                         item(key = paginationFooterKey) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(bodyHazeModifier)
-                                    .padding(vertical = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (loadingMore || bookPageLoading) {
-                                    Text("正在加载…", fontSize = 13.sp, color = TextMuted)
-                                } else {
-                                    Text(
-                                        text = "上滑加载更多",
-                                        fontSize = 13.sp,
-                                        color = BrandBlue,
-                                        modifier = Modifier
-                                            .clickable { loadMore() }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
+                            LoadMoreFooter(loadingMore || bookPageLoading, bodyHazeModifier, onLoadMore = ::loadMore)
                         }
                     }
                 }

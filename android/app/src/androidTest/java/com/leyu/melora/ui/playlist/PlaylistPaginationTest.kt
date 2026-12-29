@@ -13,9 +13,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.ComposeUiTestConfig
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.isDisplayed
@@ -31,11 +37,14 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.sdk.CachedPlaylistPage
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.common.LoadMoreFooter
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.File
 import java.nio.file.Files
@@ -90,6 +99,49 @@ class PlaylistPaginationTest {
         MeloraSettings.updatePlaylistSort(originalSort)
         cacheKeys.forEach(OnlineCache::clear)
         runBlocking { diskMutex.withLock { context.root.deleteRecursively() } }
+    }
+
+    @Test fun footerKeepsButtonSemanticsAndBoundsWhilePressedAndLoading() {
+        val theme = MeloraSettings.themeMode.value
+        val ink = MeloraSettings.eInkMode.value
+        val loading = mutableStateOf(false)
+        try {
+            compose.setContent {
+                MeloraTheme { LoadMoreFooter(loading.value) { loading.value = true } }
+            }
+            for ((mode, eInk) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = mode
+                    MeloraSettings.eInkMode.value = eInk
+                    loading.value = false
+                }
+                compose.waitUntil(3_000) {
+                    MeloraAppearance.isEInk == eInk && MeloraAppearance.isDark == (mode == ThemeMode.Dark)
+                }
+                val more = compose.onNodeWithText("上滑加载更多")
+                compose.awaitStable(more)
+                assertEquals(Role.Button, more.fetchSemanticsNode().config[SemanticsProperties.Role])
+                val bounds = more.getUnclippedBoundsInRoot()
+                val idle = more.captureToImage().toPixelMap()
+                more.performTouchInput { down(center) }
+                try {
+                    compose.mainClock.advanceTimeBy(300)
+                    val held = more.captureToImage().toPixelMap()
+                    assertEquals(bounds, more.getUnclippedBoundsInRoot())
+                    val x = idle.width / 2
+                    assertEquals("普通主题按压不应覆盖文字上方的留白", eInk, idle[x, 4] != held[x, 4])
+                    assertTrue("按压应有可见反馈", (0 until idle.height).any { y ->
+                        (idle.width / 3 until 2 * idle.width / 3).any { col -> idle[col, y] != held[col, y] }
+                    })
+                } finally { more.performTouchInput { up() } }
+                val busy = compose.onNodeWithText("正在加载…")
+                compose.awaitStable(busy)
+                assertEquals(bounds, busy.assertIsNotEnabled().getUnclippedBoundsInRoot())
+            }
+        } finally {
+            MeloraSettings.themeMode.value = theme
+            MeloraSettings.eInkMode.value = ink
+        }
     }
 
     @Test fun filteredFirstPagesAllowExplicitContinuationAndRetryOfTheSamePage() {
@@ -374,7 +426,11 @@ class PlaylistPaginationTest {
         val keys = platforms.associateWith { resetPage(it, playlistSorting(it, tag, 0).selected.id, tag) }
         showCatalog(showFilter = false) { source, _, _, number ->
             val result = page(number, source, "$source 歌单")
-            if (number == 2) result.copy(list = result.list.drop(1) + result.list.last()) else result
+            when {
+                number != 2 -> result
+                source == "mg" -> result.copy(list = page(1, source, "$source 歌单").list + result.list.take(6))
+                else -> result.copy(list = result.list.drop(1) + result.list.last())
+            }
         }
         for (source in platforms) {
             compose.runOnIdle { MeloraSettings.updatePlaylistPlatform(source) }
@@ -388,7 +444,7 @@ class PlaylistPaginationTest {
             list().performTouchInput { swipeUp() }
             compose.runOnIdle {
                 val last = checkNotNull(OnlineCache.peek<CachedPlaylistPage>(cacheKey))
-                assertEquals(35, last.list.size)
+                assertEquals(if (source == "mg") 30 else 35, last.list.size)
                 assertTrue(!last.hasMore)
                 assertEquals(listOf(1, 2, 3), catalogCalls.filter { it.source == source }.map { it.page })
             }
