@@ -508,6 +508,7 @@ object PlaybackController {
         ) {
             confirmedAudio = resourceId to verified
             SourceResolver.confirmQuality(resourceId, verified)
+            if (resolution.cacheResource?.bypassesCache == true) return
             appContext?.let { context ->
                 scope.launch(Dispatchers.IO) {
                     recoverableOrNull { AudioCacheStore.recordObservedQuality(context, resourceId, verified) }
@@ -640,7 +641,7 @@ object PlaybackController {
         val audioSpec = selectedSpec?.withKnownFileFields(fileSpec)
         val playWhenReady = player.playWhenReady
         val playbackState = player.playbackState
-        AudioCacheStore.protectPlayingResource(resolution?.cacheResource?.key
+        AudioCacheStore.protectPlayingResource(resolution?.cacheResource?.takeUnless { it.bypassesCache }?.key
             ?.takeIf { playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY })
         val buffering = playbackState == Player.STATE_BUFFERING || (waitingForNetwork && playWhenReady)
         val isPlayingIntent = playWhenReady && (playbackState == Player.STATE_READY || buffering)

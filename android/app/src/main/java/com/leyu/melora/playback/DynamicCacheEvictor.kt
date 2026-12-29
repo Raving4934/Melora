@@ -1,9 +1,11 @@
 package com.leyu.melora.playback
 
+import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import java.util.LinkedHashMap
 import java.io.IOException
 
@@ -23,6 +25,8 @@ class DynamicCacheEvictor(
     private var blocked = false
     private var cache: Cache? = null
     private var initialized = false
+    @Volatile
+    private var invalidated: Set<String> = emptySet()
 
     override fun requiresCacheSpanTouches(): Boolean = true
     override fun onCacheInitialized() {
@@ -105,9 +109,29 @@ class DynamicCacheEvictor(
         return max > 0L && (!blocked || currentBytes < max)
     }
 
-    /** 校验失败只淘汰本次下载的物理资源，正在播放或读写的分片继续受保护。 */
-    internal fun discardIfIdle(target: Cache, key: String) = withCacheLock(target) {
-        if (!isProtected(key) && key in sizes) target.removeResource(key)
+    /** 先让后续查询跳过坏资源，最后一个持有者释放后再删除分片。 */
+    internal fun invalidate(target: Cache, key: String) = withCacheLock(target) {
+        if (key !in sizes) return@withCacheLock
+        target.applyContentMetadataMutations(key, ContentMetadataMutations().set(META_PENDING_AUDIO_DISCARD, 1L))
+        invalidated = invalidated + key
+        onResourceChanged(target, key)
+        discardInvalidIfIdleLocked(target, key)
+    }
+
+    internal fun isInvalidated(key: String): Boolean = key in invalidated
+
+    internal fun discardInvalidIfIdle(target: Cache, key: String) = withCacheLock(target) {
+        discardInvalidIfIdleLocked(target, key)
+    }
+
+    private fun discardInvalidIfIdleLocked(target: Cache, key: String) {
+        if (key !in invalidated || isProtected(key)) return
+        runCatching { target.removeResource(key) }
+            .onSuccess {
+                invalidated = invalidated - key
+                onWrite()
+            }
+            .onFailure { Log.w("AudioCacheStore", "无法移除无效音频缓存", it) }
     }
 
     /** 主动清理未占用的缓存。播放与下载仍可能跨分片读取，整个资源都需保留。 */
@@ -156,14 +180,20 @@ class DynamicCacheEvictor(
     private fun refreshFromCacheLocked(cache: Cache) {
         sizes.clear()
         currentBytes = 0L
+        val invalid = mutableSetOf<String>()
         // 资源任一分片被读过即视为资源最近使用；不能用keys/文件名顺序重建LRU。
         cache.keys.mapNotNull { key ->
             val spans = cache.getCachedSpans(key).filter { it.isCached }
-            if (spans.isEmpty()) null else Triple(key, spans.sumOf { it.length }, spans.maxOf { it.lastTouchTimestamp })
+            if (spans.isEmpty()) return@mapNotNull null
+            if (cache.getContentMetadata(key).pendingAudioDiscard) invalid.add(key)
+            Triple(key, spans.sumOf { it.length }, spans.maxOf { it.lastTouchTimestamp })
         }.sortedBy { it.third }.forEach { (key, bytes, _) -> recordAddedLocked(key, bytes) }
+        invalidated = invalid
     }
 
     private fun trimLocked(cache: Cache) {
+        // 初始化时也会回收上次退出前未释放的坏分片。
+        invalidated.forEach { discardInvalidIfIdleLocked(cache, it) }
         val max = maxBytesProvider().coerceAtLeast(0L)
         while (currentBytes > max) {
             val key = sizes.keys.firstOrNull { !isProtected(it) } ?: break
@@ -175,6 +205,7 @@ class DynamicCacheEvictor(
                 blocked = true
                 return
             }
+            if (key in invalidated) invalidated = invalidated - key
         }
         blocked = currentBytes >= max && sizes.keys.all(::isProtected)
     }

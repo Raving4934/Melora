@@ -128,6 +128,7 @@ class DynamicCacheEvictorTest {
         return java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
             when (method.name) {
                 "getKeys" -> sizes.keys.toSet()
+                "getContentMetadata" -> androidx.media3.datasource.cache.DefaultContentMetadata.EMPTY
                 "getCachedSpans" -> java.util.TreeSet<androidx.media3.datasource.cache.CacheSpan>().apply {
                     val key = args!![0] as String
                     if (key in sizes) add(span(key))

@@ -12,6 +12,7 @@ import androidx.media3.datasource.DataSink
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
@@ -73,6 +74,10 @@ private const val META_SOURCE_QUALITY = META_PREFIX + "source_quality"
 private const val META_VERIFIED_QUALITY = META_PREFIX + "verified_quality"
 private const val META_ALIAS_RESOURCE = META_PREFIX + "alias_resource"
 private const val META_RECORDING = META_PREFIX + "recording"
+internal const val META_PENDING_AUDIO_DISCARD = META_PREFIX + "pending_discard"
+
+internal val ContentMetadata.pendingAudioDiscard: Boolean
+    get() = get(META_PENDING_AUDIO_DISCARD, 0L) != 0L
 
 /**
  * 播放与下载共用的唯一音频缓存入口。
@@ -135,12 +140,13 @@ object AudioCacheStore {
     fun playbackDataSourceFactory(context: Context): DataSource.Factory {
         val appContext = context.applicationContext
         val sharedCache = obtainCache(appContext)
+        val upstream = mediaUpstreamFactory(appContext)
         val cacheFactory = readThroughFactory(
             cache = sharedCache,
-            upstream = mediaUpstreamFactory(appContext),
+            upstream = upstream,
             blockOnCache = false,
         )
-        return MeloraDataSourceFactory(appContext) { cacheFactory.createDataSource().protectResource() }
+        return MeloraDataSourceFactory(appContext) { cacheFactory.createDataSource().protectResource(upstream) }
     }
 
     /**
@@ -159,10 +165,12 @@ object AudioCacheStore {
     ): CachedAudioInput {
         val appContext = context.applicationContext
         val online = NetworkState.isConnected(appContext) && LxScriptPool.hasEnabledScripts(appContext)
-        if (rejectedCacheKey == null) {
-            val cached = cacheIndex(appContext).find(song, preferredQuality, online, excludedResources)
+        if (rejectedCacheKey == null || allowSwitch) {
+            val cached = cacheIndex(appContext).find(song, preferredQuality, online, excludedResources,
+                excludedKey = rejectedCacheKey)
             if (cached != null) openComplete(appContext, cached)?.let { return it }
         }
+        if (rejectedCacheKey != null && !online) throw SourceResolver.DownloadUnavailable("没有其他可用的音频缓存")
 
         val resolve = suspend {
             SourceResolver.resolve(
@@ -185,9 +193,11 @@ object AudioCacheStore {
         }
         val resource = registerResolved(appContext, song.uid, preferredQuality, resolved)
         // 被播放器占用的坏缓存不能删除，也不能让 CacheDataSource 再拼入旧分片。
-        val bypass = resource.key == rejectedCacheKey && obtainCache(appContext).getCachedSpans(resource.key).isNotEmpty()
-        if (!bypass) openComplete(appContext, resource)?.let { return it }
-        return openReadThrough(appContext, resource, bypass)
+        val bypassRejectedCache = resource.key == rejectedCacheKey
+        if (!bypassRejectedCache && !resource.bypassesCache) {
+            openComplete(appContext, resource)?.let { return it }
+        }
+        return openReadThrough(appContext, resource, bypassRejectedCache)
     }
 
     internal fun discardInvalidDownload(song: OnlineSong, input: CachedAudioInput) {
@@ -195,8 +205,9 @@ object AudioCacheStore {
         val key = input.resourceKey
         // 跨曲目复用时，时长不匹配不能证明原曲目的缓存有问题。
         if (!key.startsWith("$AUDIO_RESOURCE_PREFIX${song.audioUid}?")) return
+        if (input.bypassesCache) return
         val target = cache ?: return
-        runCatching { evictor?.discardIfIdle(target, key) }
+        runCatching { evictor?.invalidate(target, key) }
             .onFailure { Log.w(TAG, "无效音频缓存暂时无法移除", it) }
     }
 
@@ -239,7 +250,8 @@ object AudioCacheStore {
     /** 普通歌曲形成有效播放记录后，在非计费网络后台补齐当前实际资源。 */
     internal fun prefetchCurrent(context: Context, resource: AudioCacheResource) {
         val appContext = context.applicationContext
-        if (CacheBudget.audioBytes == 0L || evictor?.canWrite() == false || !NetworkState.isUnmetered(appContext)) return
+        if (resource.bypassesCache || CacheBudget.audioBytes == 0L || evictor?.canWrite() == false ||
+            !NetworkState.isUnmetered(appContext)) return
         synchronized(prefetchLock) {
             if (prefetchKey == resource.key && prefetchJob?.isActive == true) return
             val previous = prefetchJob
@@ -275,6 +287,11 @@ object AudioCacheStore {
         val previous = playingResource
         if (previous == key) return
         playingResource = key
+        val tracker = evictor
+        val target = cache
+        if (previous != null && target != null && tracker != null && tracker.isInvalidated(previous)) {
+            scope.launch { tracker.discardInvalidIfIdle(target, previous) }
+        }
         if (evictor?.canWrite() == false) CacheBudget.changed()
     }
 
@@ -352,7 +369,7 @@ object AudioCacheStore {
         return try {
             val metadata = sharedCache.getContentMetadata(resource.key)
             val length = ContentMetadata.getContentLength(metadata)
-            if (length <= 0L || !sharedCache.isCached(resource.key, 0L, length)) return null
+            if (metadata.pendingAudioDiscard || length <= 0L || !sharedCache.isCached(resource.key, 0L, length)) return null
             val complete = resource.withMetadata(metadata)
             val dataSpec = DataSpec.Builder()
                 .setUri(complete.sourceUrl?.toUri() ?: "cache://melora/audio".toUri())
@@ -371,7 +388,9 @@ object AudioCacheStore {
         }
     }
 
-    private suspend fun openReadThrough(context: Context, resource: AudioCacheResource, bypass: Boolean): CachedAudioInput {
+    private suspend fun openReadThrough(
+        context: Context, resource: AudioCacheResource, bypassRejectedCache: Boolean,
+    ): CachedAudioInput {
         val sourceUrl = requireNotNull(resource.sourceUrl) { "音频地址为空" }
         val sharedCache = obtainCache(context)
         val dataSpec = DataSpec.Builder()
@@ -379,18 +398,32 @@ object AudioCacheStore {
             .setKey(resource.key)
             .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
             .build()
+        val release = synchronized(sharedCache) {
+            val bypass = resource.bypassesCache || sharedCache.getContentMetadata(resource.key).pendingAudioDiscard ||
+                (bypassRejectedCache && sharedCache.getCachedSpans(resource.key).isNotEmpty())
+            if (bypass) null else retainResource(resource.key)
+        }
         // 独立子 Job 在父任务取消时立即结束，唤醒阻塞的 HTTP；流关闭时解除父子关系。
         val transfer = Job(currentCoroutineContext()[Job])
-        val upstream = mediaUpstreamFactory(context, tagDownloadFailures = true, transfer = transfer)
-        val dataSource = if (bypass) upstream.createDataSource()
-            else readThroughFactory(sharedCache, upstream).createDataSource().protectResource()
+        var dataSource: DataSource? = null
         return try {
+            val upstream = mediaUpstreamFactory(context, tagDownloadFailures = true, transfer = transfer)
+            val source = if (release == null) upstream.createDataSource()
+                else readThroughFactory(sharedCache, upstream).createDataSource()
+            dataSource = source
             runInterruptible {
-                dataSource.openAsInput(dataSpec, resource, completeCacheHit = false) { transfer.complete() }
+                source.openAsInput(dataSpec, resource, completeCacheHit = false, bypassesCache = release == null) {
+                    transfer.complete()
+                    release?.invoke()
+                }
             }
         } catch (error: Throwable) {
-            transfer.cancel()
-            runCatching { dataSource.close() }.exceptionOrNull()?.let(error::addSuppressed)
+            try {
+                transfer.cancel()
+                runCatching { dataSource?.close() }.exceptionOrNull()?.let(error::addSuppressed)
+            } finally {
+                release?.invoke()
+            }
             throw error
         }
     }
@@ -439,7 +472,8 @@ object AudioCacheStore {
         val release = retainResource(resource.key)
         try {
             val _ = runCatching { networkManager?.registerDefaultNetworkCallback(callback) }
-            if (!tracker.canWrite() || !NetworkState.isUnmetered(context)) return
+            if (sharedCache.getContentMetadata(resource.key).pendingAudioDiscard ||
+                !tracker.canWrite() || !NetworkState.isUnmetered(context)) return
             runInterruptible { writer.cache() }
         } finally {
             try {
@@ -454,7 +488,9 @@ object AudioCacheStore {
 
     private fun isComplete(context: Context, key: String): Boolean {
         val sharedCache = obtainCache(context)
-        val length = ContentMetadata.getContentLength(sharedCache.getContentMetadata(key))
+        val metadata = sharedCache.getContentMetadata(key)
+        if (metadata.pendingAudioDiscard) return false
+        val length = ContentMetadata.getContentLength(metadata)
         return length > 0L && sharedCache.isCached(key, 0L, length)
     }
 
@@ -510,22 +546,46 @@ object AudioCacheStore {
         return {
             if (tracker.release(key)) CacheBudget.changed()
             // 未知长度的流可能在最后一个分片写完后才补写总长度。
-            cache?.let { songIndex.changed(it, key) }
+            cache?.let { target ->
+                if (tracker.isInvalidated(key)) tracker.discardInvalidIfIdle(target, key)
+                songIndex.changed(target, key)
+            }
         }
     }
 
-    /** 一次数据源打开期间，阻止清理器移除正在读取的分片。 */
-    private fun DataSource.protectResource(): DataSource {
-        val source = this
-        return object : DataSource by source {
+    /** 已选中的缓存保留到流关闭；新解析命中待清理资源时直读上游。 */
+    private fun DataSource.protectResource(upstream: DataSource.Factory): DataSource {
+        val cached = this
+        return object : DataSource {
+            private val listeners = linkedSetOf<TransferListener>()
+            private val direct = lazy(LazyThreadSafetyMode.NONE) {
+                upstream.createDataSource().also { source -> listeners.forEach(source::addTransferListener) }
+            }
+            private var source = cached
             private var release: (() -> Unit)? = null
+
+            override fun addTransferListener(transferListener: TransferListener) {
+                if (!listeners.add(transferListener)) return
+                cached.addTransferListener(transferListener)
+                if (direct.isInitialized()) direct.value.addTransferListener(transferListener)
+            }
+
+            override fun getUri() = source.uri
 
             override fun getResponseHeaders() = source.responseHeaders
 
             override fun open(dataSpec: DataSpec): Long {
-                release = dataSpec.key?.let(::retainResource)
+                val resource = (dataSpec.customData as? TrackRegistry.Resolution)?.cacheResource
+                source = if (resource?.bypassesCache == true) {
+                    direct.value
+                } else {
+                    release = dataSpec.key?.let(::retainResource)
+                    cached
+                }
                 return source.open(dataSpec)
             }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int) = source.read(buffer, offset, length)
 
             override fun close() {
                 try {
@@ -614,10 +674,11 @@ object AudioCacheStore {
         dataSpec: DataSpec,
         resource: AudioCacheResource,
         completeCacheHit: Boolean,
-        onClose: () -> Unit = {},
-    ): CachedAudioInput = try {
+        bypassesCache: Boolean = false,
+        onClose: () -> Unit,
+    ): CachedAudioInput {
         val length = open(dataSpec)
-        CachedAudioInput(
+        return CachedAudioInput(
             stream = OpenedDataSourceInputStream(this, onClose),
             resourceKey = resource.key,
             sourceIdentity = resource.sourceIdentity,
@@ -625,12 +686,10 @@ object AudioCacheStore {
             sourceQuality = resource.sourceQuality,
             contentLength = length.takeIf { it > 0L },
             completeCacheHit = completeCacheHit,
+            bypassesCache = bypassesCache,
             // 完整缓存可能源自旧响应，不能因为本地数据损坏而排除现在的网络地址。
             requestUrl = if (completeCacheHit) null else dataSpec.uri.toString(),
         )
-    } catch (error: Throwable) {
-        runCatching { close() }.exceptionOrNull()?.let(error::addSuppressed)
-        throw error
     }
 
     private fun AudioCacheResource.withMetadata(metadata: ContentMetadata): AudioCacheResource {
@@ -706,6 +765,7 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
         val requested = if (resolved.song.isBookChapter) resolved.song.audioUid else uid
         val resource = current?.copy(sourceUrl = resolved.url, sourceIdentity = resolved.song.uid)
             ?: newResource(requested, resolved)
+        if (resource.bypassesCache) return resource
         val metadata = ContentMetadataMutations()
             .set(META_SOURCE_URL, resolved.url)
             .set(META_SOURCE_IDENTITY, resource.sourceIdentity)
@@ -723,14 +783,20 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
                 put("isBookChapter", song.isBookChapter)
                 if (song.isBookChapter) put("albumId", song.albumId)
             }.toString())
-        runCatching {
-            cache.applyContentMetadataMutations(resource.key, metadata)
-            onResourceChanged(cache, resource.key)
-            indexedKeys = emptySet()
-            recordingsByTitle = emptyMap()
-            if (current == null) cache.applyContentMetadataMutations(audioCacheKey(requested, preferredQuality),
-                ContentMetadataMutations().remove(META_VERIFIED_QUALITY).set(META_ALIAS_RESOURCE, resource.key))
-        }.onFailure { Log.d("AudioCacheStore", "缓存元数据写入失败：${resource.key}", it) }
+        synchronized(cache) {
+            if (cache.getContentMetadata(resource.key).pendingAudioDiscard) {
+                // 刷新既有流的 URL 仍使用同一资源，新流不接触其分片。
+                return if (current == null) resource.copy(bypassesCache = true) else resource
+            }
+            runCatching {
+                cache.applyContentMetadataMutations(resource.key, metadata)
+                onResourceChanged(cache, resource.key)
+                indexedKeys = emptySet()
+                recordingsByTitle = emptyMap()
+                if (current == null) cache.applyContentMetadataMutations(audioCacheKey(requested, preferredQuality),
+                    ContentMetadataMutations().remove(META_VERIFIED_QUALITY).set(META_ALIAS_RESOURCE, resource.key))
+            }.onFailure { Log.d("AudioCacheStore", "缓存元数据写入失败：${resource.key}", it) }
+        }
         return resource
     }
 
@@ -740,15 +806,21 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
         online: Boolean,
         excludedResources: Set<String> = emptySet(),
         verifiedFallback: Boolean = false,
+        excludedKey: String? = null,
     ): AudioCacheResource? {
         val allKeys = cache.keys.filterTo(linkedSetOf()) { it.startsWith(AUDIO_RESOURCE_PREFIX) }
         val ownPrefix = "$AUDIO_RESOURCE_PREFIX${song.audioUid}?"
         val ownKeys = allKeys.filter { it.startsWith(ownPrefix) }
         // 原 UID 的不完整资源也要恢复实测音质，避免后续网络解析重新相信源的错标。
-        ownKeys.forEach { key -> restoreVerifiedQuality(audioResourceId(key), cache.getContentMetadata(key)) }
+        ownKeys.forEach { key ->
+            val metadata = cache.getContentMetadata(key)
+            if (!metadata.pendingAudioDiscard && key != excludedKey) restoreVerifiedQuality(audioResourceId(key), metadata)
+        }
         val alias = cache.getContentMetadata(audioCacheKey(song.audioUid, preferredQuality)).string(META_ALIAS_RESOURCE)
         fun resource(key: String, crossSource: Boolean): AudioCacheResource? {
+            if (key == excludedKey) return null
             val metadata = cache.getContentMetadata(key)
+            if (metadata.pendingAudioDiscard) return null
             val id = audioResourceId(key)
             if (id in excludedResources || SourceResolver.isRejected(id)) return null
             val source = metadata.string(META_SOURCE_IDENTITY) ?: return null
@@ -820,9 +892,14 @@ internal class AudioCacheIndex(val cache: Cache, private val onResourceChanged: 
     /** 复用后请求 UID 已不同；实测音质属于资源本身，须同步所有指向它的物理条目。 */
     fun recordObservedQuality(resourceId: String, quality: String) {
         cache.keys.filter { key -> audioResourceId(key) == resourceId }.forEach { key ->
-            cache.applyContentMetadataMutations(key, ContentMetadataMutations()
-                .set(META_VERIFIED_QUALITY, quality).set(META_ACTUAL_QUALITY, quality))
-            onResourceChanged(cache, key)
+            synchronized(cache) {
+                val metadata = cache.getContentMetadata(key)
+                if (!metadata.pendingAudioDiscard) {
+                    cache.applyContentMetadataMutations(key, ContentMetadataMutations()
+                        .set(META_VERIFIED_QUALITY, quality).set(META_ACTUAL_QUALITY, quality))
+                    onResourceChanged(cache, key)
+                }
+            }
         }
     }
 }
@@ -877,7 +954,8 @@ internal class CachedSongIndex(private val scope: CoroutineScope) {
         if (uid.isBlank() || uid.startsWith("book:")) return null
         val metadata = cache.getContentMetadata(key)
         val length = ContentMetadata.getContentLength(metadata)
-        if (length <= 0 || !cache.isCached(key, 0, length) || metadata.string(META_SOURCE_IDENTITY) == null ||
+        if (metadata.pendingAudioDiscard || length <= 0 || !cache.isCached(key, 0, length) ||
+            metadata.string(META_SOURCE_IDENTITY) == null ||
             !metadata.matchesRecordingKind(false)) return null
         val verified = metadata.string(META_VERIFIED_QUALITY)
         val quality = verified?.let { qualityBadgeForCapabilities(listOf(it)) }
@@ -891,6 +969,7 @@ internal data class AudioCacheResource(
     val sourceIdentity: String,
     val actualQuality: String,
     val sourceQuality: String? = null,
+    val bypassesCache: Boolean = false,
 )
 
 internal data class CachedAudioInput(
@@ -902,6 +981,7 @@ internal data class CachedAudioInput(
     val completeCacheHit: Boolean,
     val requestUrl: String?,
     val sourceQuality: String? = null,
+    val bypassesCache: Boolean = false,
 )
 
 /** 仅包裹 HTTP upstream 的 open/read IOException；缓存 sink 与目标存储故障不会获得此标记。 */

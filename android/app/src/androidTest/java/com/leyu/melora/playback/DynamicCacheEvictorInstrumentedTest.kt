@@ -78,6 +78,23 @@ class DynamicCacheEvictorInstrumentedTest {
         assertTrue(cache.isCached("song", 0, 2 * CHUNK))
     }
 
+    @Test fun reopeningFinishesDiscardWithoutEvictingTheValidCopy() {
+        write("full")
+        write("preview")
+        evictor.retain("preview")
+        evictor.invalidate(cache, "preview")
+        assertTrue(cache.isCached("preview", 0, CHUNK))
+        assertTrue(cache.getContentMetadata("preview").pendingAudioDiscard)
+
+        // 模拟进程在播放器释放前退出。重启时先清坏副本，不能把较早的整曲淘汰掉。
+        cache.release()
+        limit = CHUNK
+        open()
+        assertEquals(setOf("full"), cache.keys)
+        assertEquals(CHUNK, evictor.trackedBytes())
+        assertTrue(cache.isCached("full", 0, CHUNK))
+    }
+
     @Test fun capacityReductionUsesPersistedTouchOrder() {
         write("first")
         Thread.sleep(5)
