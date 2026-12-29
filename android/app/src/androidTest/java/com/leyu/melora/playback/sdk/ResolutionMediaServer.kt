@@ -23,6 +23,7 @@ internal class ResolutionMediaServer : Closeable {
     }
     private val fullMp3 by lazy { fixture("scheduling-12s.mp3") }
     private val fullFlac by lazy { fixture("scheduling-12s-24.flac") }
+    private val flac16 by lazy { fixture("fixture-16.flac") }
     // 只用于验证传输和缓存分片，解码探测仍使用原始 FLAC 前缀。
     private val quotaPressureFlac by lazy { fullFlac.copyOf((2 * CACHE_MIB).toInt()) }
     private val midBitrateMp3 by lazy { fixture("fixture-256.mp3") }
@@ -63,6 +64,7 @@ internal class ResolutionMediaServer : Closeable {
                         path.startsWith("/lower-") || path.startsWith("/range-unavailable-") -> "audio/mpeg" to fullMp3
                         path.startsWith("/mp3-256-") -> "audio/mpeg" to midBitrateMp3
                         path.startsWith("/mp3-320-") -> "audio/mpeg" to highBitrateMp3
+                        path.startsWith("/verified-16-") -> "audio/flac" to flac16
                         path == "/verified-quota-pressure.flac" -> "audio/flac" to quotaPressureFlac
                         path.startsWith("/verified-") || path.startsWith("/range-forbidden-") -> "audio/flac" to fullFlac
                         path.startsWith("/head-page-") || path.startsWith("/get-only-") -> "audio/flac" to fullFlac

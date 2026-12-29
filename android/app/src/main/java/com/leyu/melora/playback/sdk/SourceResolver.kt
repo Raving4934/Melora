@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
@@ -140,6 +141,8 @@ object SourceResolver {
     private const val DOWNLOAD_TIER_BUDGET_MS = 20_000L
     private const val SOURCE_REQUEST_TIMEOUT_MS = 4_500L
     private const val BACKUP_START_DELAY_MS = 600L
+    private const val PRIMARY_PROBE_GRACE_MS = 250L
+    private const val LOSSLESS_UPGRADE_WAIT_MS = 1_000L
     private const val CHAPTER_UPGRADE_WAIT_MS = 1_200L
     private const val ALTERNATIVE_START_DELAY_MS = 1_200L
     private const val PLAYBACK_MATCH_TIMEOUT_MS = 3_000L
@@ -266,12 +269,14 @@ object SourceResolver {
             // 慢源只在本次恢复中排除，不污染下载、缓存或全局失败名单。
             val rejected = rejectedResources() + excludedResources
             val request = InFlightKey(key, isRefresh, purpose, rejected, rejectedUrls, requiredResourceId, upgradeFrom)
-            val cached = if (isRefresh || purpose == Purpose.REBUFFER) null else peek(key)?.takeIf {
-                request.accepts(it) && request.improvesCache(it) &&
-                    (purpose == Purpose.PLAYBACK || sameQualityTier(key.preferredQuality, it.effectiveQuality))
-            }
-            val resolved = cached ?: try {
-                inFlight.run(request, generation) {
+            val resolved = try {
+                // 缓存命中与加入共享请求必须在同一把锁内决定，避免预取恰好结束时再次解析。
+                inFlight.run(request, generation, cacheHit = {
+                    if (isRefresh || purpose == Purpose.REBUFFER) null else peek(key)?.takeIf {
+                        request.accepts(it) && request.improvesCache(it) &&
+                            (purpose == Purpose.PLAYBACK || sameQualityTier(key.preferredQuality, it.effectiveQuality))
+                    }
+                }) {
                     resolveAndCache(context.applicationContext, song, request, generation)
                 }
             } catch (_: FlightFencedException) {
@@ -320,7 +325,13 @@ object SourceResolver {
             }
             val rankChapterCandidates = song.isBookChapter && key.allowSwitch && purpose == Purpose.PLAYBACK &&
                 competingSources.await()
-            val playableChapter = if (rankChapterCandidates && key.preferredQuality == "320k") CompletableDeferred<Unit>() else null
+            val musicStart = purpose == Purpose.PLAYBACK && !song.isBookChapter && !upgrading &&
+                !request.refresh && request.requiredResourceId == null
+            val losslessReady = if (musicStart && qualityRank(key.preferredQuality) > qualityRank("flac"))
+                CompletableDeferred<Unit>() else null
+            val playable = if (rankChapterCandidates && key.preferredQuality == "320k")
+                CompletableDeferred<Unit>() else losslessReady
+            val primaryProbes = AtomicInteger()
             val probes = ConcurrentHashMap<String, Deferred<PlaybackCandidateProbe?>>()
             val candidates = ConcurrentLinkedQueue<Resolved>()
             val priority = compareBy<Resolved> { if (rankChapterCandidates) it.evidence else MediaEvidence.UNCHECKED }
@@ -331,6 +342,27 @@ object SourceResolver {
                 .filter { it.evidence >= minimum && request.accepts(it) && meetsTier(quality, it, purpose) }
                 .maxWithOrNull(priority)
             val tierEvidence = if (rankChapterCandidates || purpose == Purpose.REBUFFER) MediaEvidence.QUALITY else MediaEvidence.UNCHECKED
+            fun verifiedLossless() = if (losslessReady?.isCompleted == true)
+                candidate("flac", MediaEvidence.QUALITY) else null
+
+            fun keepCandidate(actual: Resolved) {
+                candidates.add(actual)
+                if (rankChapterCandidates && actual.evidence >= MediaEvidence.AUDIO) playable?.complete(Unit)
+                if (losslessReady != null && actual.evidence == MediaEvidence.QUALITY &&
+                    qualitySatisfies("flac", actual.effectiveQuality)) losslessReady.complete(Unit)
+            }
+
+            suspend fun probe(url: String, primary: Boolean): PlaybackCandidateProbe? {
+                val pending = probes.computeIfAbsent(url) {
+                    async(start = CoroutineStart.LAZY) {
+                        // 下载器在真实传输时处理失效链接并限制重试次数。
+                        AudioCacheStore.probePlaybackCandidate(it, verifyAvailability = purpose != Purpose.DOWNLOAD)
+                    }
+                }
+                if (!primary || !musicStart || !key.allowSwitch) return pending.await()
+                primaryProbes.incrementAndGet()
+                return try { pending.await() } finally { primaryProbes.decrementAndGet() }
+            }
 
             suspend fun accept(result: Resolved, quality: String, scope: ScriptScope): CandidateVerdict<Resolved> {
                 if (!request.accepts(result)) return CandidateVerdict.Skipped
@@ -338,22 +370,18 @@ object SourceResolver {
                 if (request.upgradeFrom != null && observedQuality(result.resourceId) != null &&
                     !request.improvesCache(result)) return CandidateVerdict.Skipped
                 val verify = request.upgradeFrom != null || purpose == Purpose.REBUFFER || competingSources.await()
-                val probe = if (verify) probes.computeIfAbsent(result.url) {
-                    async(start = CoroutineStart.LAZY) {
-                        // 下载器在真实传输时处理失效链接并限制重试次数。
-                        AudioCacheStore.probePlaybackCandidate(it, verifyAvailability = purpose != Purpose.DOWNLOAD)
-                    }
-                }.await() else null
-                val checked = result.checkedCandidate(song, scope == ScriptScope.ENABLED, probe)
+                val primary = scope == ScriptScope.ENABLED
+                val checked = result.checkedCandidate(song, primary, if (verify) probe(result.url, primary) else null)
                 if (checked !is CandidateVerdict.Accepted) return checked
                 val actual = checked.value
                 if (!request.improvesCache(actual)) {
                     return if (checked.verified) CandidateVerdict.Healthy else CandidateVerdict.Skipped
                 }
-                if (actual.evidence >= tierEvidence && meetsTier(quality, actual, purpose)) return checked
+                // 已有实测无损时，只有实测达标才能抢先结束本档。单个源探测失败仍可交给播放器。
+                if (actual.evidence >= tierEvidence && meetsTier(quality, actual, purpose) &&
+                    (actual.evidence == MediaEvidence.QUALITY || verifiedLossless() == null)) return checked
                 if (purpose != Purpose.REBUFFER && qualityRank(actual.effectiveQuality) >= 0) {
-                    candidates.add(actual)
-                    if (actual.evidence >= MediaEvidence.AUDIO) playableChapter?.complete(Unit)
+                    keepCandidate(actual)
                 }
                 return if (checked.verified) CandidateVerdict.Healthy else CandidateVerdict.Skipped
             }
@@ -365,8 +393,22 @@ object SourceResolver {
                     context, candidate, quality, scope, requestTimeout, tierBudget, resolutionAttempt,
                     allowMasterAlias = allowMasterAlias,
                 ) { accept(it, quality, scope) }
+            // 本平台母带不可用或实测只有普通无损时，让主源 HR 与剩余母带候选共享等待窗口。
+            // 提前拿到的 HR 只进入候选池，不能抢先结束母带搜索。正常降档复用同一次请求。
+            val primaryHiRes = if (losslessReady != null && key.preferredQuality == MASTER_QUALITY)
+                async(start = CoroutineStart.LAZY) {
+                    attempt { scripts(song, ScriptScope.ENABLED, "flac24bit") }?.also(::keepCandidate)
+                } else null
+            fun startHiResFallback() {
+                if (primaryHiRes != null && candidate("flac24bit", MediaEvidence.QUALITY) == null)
+                    primaryHiRes.start()
+            }
             suspend fun samePlatform(quality: String, deadlineNanos: Long): Resolved? {
-                if (!key.allowSwitch) return scripts(song, ScriptScope.ENABLED, quality)
+                suspend fun primary(): Resolved? {
+                    if (quality != "flac24bit" || primaryHiRes == null) return scripts(song, ScriptScope.ENABLED, quality)
+                    return try { primaryHiRes.await() } finally { primaryHiRes.cancel() }
+                }
+                if (!key.allowSwitch) return primary()
                 val preferBackup = LxScriptPool.shouldPreferBackup(context, song.source) {
                     selectQuality(quality, it.qualitys, allowMasterAlias) != null
                 }
@@ -376,17 +418,20 @@ object SourceResolver {
                     val reserveMs = minOf(ALTERNATIVE_START_DELAY_MS, remainingMs / 2)
                     return preferFirst(remainingMs - reserveMs,
                         primary = { scripts(song, ScriptScope.DISABLED, quality) },
-                        fallback = { scripts(song, ScriptScope.ENABLED, quality) })
+                        fallback = { primary() })
                 }
                 return preferFirst(BACKUP_START_DELAY_MS,
-                    primary = { scripts(song, ScriptScope.ENABLED, quality) },
+                    primaryProbing = { primaryProbes.get() > 0 },
+                    fallbackReady = losslessReady,
+                    primary = { primary() },
                     fallback = { scripts(song, ScriptScope.DISABLED, quality) })
             }
             suspend fun chain(): Resolved = resolveTiers(key.preferredQuality, purpose,
                 playbackDeadlineNanos = startedAt + playbackBudget * 1_000_000L,
                 upgradeFrom = request.upgradeFrom,
             ) { quality, deadlineNanos ->
-                candidate(quality, tierEvidence)?.let { return@resolveTiers it }
+                val minimum = if (verifiedLossless() != null) MediaEvidence.QUALITY else tierEvidence
+                candidate(quality, minimum)?.let { return@resolveTiers it }
                 if (matches.isEmpty()) return@resolveTiers samePlatform(quality, deadlineNanos)
                 val firstPlaybackTier = purpose == Purpose.PLAYBACK && quality == key.preferredQuality
                 val tierStart = System.nanoTime()
@@ -396,7 +441,13 @@ object SourceResolver {
                         purpose == Purpose.PLAYBACK -> 0L
                         else -> ALTERNATIVE_START_DELAY_MS
                     },
-                    primary = { samePlatform(quality, deadlineNanos) },
+                    primaryProbing = { primaryProbes.get() > 0 },
+                    fallbackReady = losslessReady,
+                    primary = {
+                        val result = samePlatform(quality, deadlineNanos)
+                        if (result == null && quality == MASTER_QUALITY) startHiResFallback()
+                        result
+                    },
                     fallback = { awaitOriginal ->
                         val platforms = LxScriptPool.audioSearchPlatforms(context, otherPlatforms) {
                             (!upgrading && quality != MASTER_QUALITY) ||
@@ -429,25 +480,30 @@ object SourceResolver {
                         candidate("128k", tierEvidence) ?: throw unavailable
                     }
                 } else if (purpose == Purpose.PLAYBACK) {
-                    withTimeoutOrNull(playbackBudget) {
-                        if (playableChapter == null) return@withTimeoutOrNull attempt { chain() }
+                    val selected = withTimeoutOrNull(playbackBudget) {
+                        if (playable == null) return@withTimeoutOrNull attempt { chain() }
                         val search = async { attempt { chain() } }
                         try {
                             select {
                                 search.onAwait { it }
-                                // 已验证候选能播后，给更高码率一次短暂机会，再复用已拿到的章节。
-                                playableChapter.onAwait {
-                                    withTimeoutOrNull(CHAPTER_UPGRADE_WAIT_MS) { search.await() }
-                                        ?: candidate("128k", MediaEvidence.AUDIO)
+                                // 从首次确认可用候选开始计时。后续候选不能反复延长等待。
+                                playable.onAwait {
+                                    startHiResFallback()
+                                    val waitMs = if (losslessReady != null) LOSSLESS_UPGRADE_WAIT_MS else CHAPTER_UPGRADE_WAIT_MS
+                                    withTimeoutOrNull(waitMs) { search.await() }
+                                        ?: (if (losslessReady != null) verifiedLossless() else candidate("128k", MediaEvidence.AUDIO))
                                         ?: search.await()
                                 }
                             }
                         } finally { search.cancel() }
                     }
-                        ?: candidate("128k", MediaEvidence.UNCHECKED)
+                    // 两个源可在同一时刻完成，最终交接时再核对一次实测结果。
+                    selected?.takeIf { it.evidence == MediaEvidence.QUALITY } ?: verifiedLossless()
+                        ?: selected ?: candidate("128k", MediaEvidence.UNCHECKED)
                         ?: throw PlaybackUnavailable()
                 } else chain()
             } finally {
+                primaryHiRes?.cancel()
                 probes.values.forEach { it.cancel() }
                 competingSources.cancel()
                 matches.values.forEach { it.cancel() }
@@ -721,16 +777,27 @@ object SourceResolver {
     /** 同档主源先行；失败立即启动后备，慢请求只让同档后备竞速，绝不对冲低音质。 */
     internal suspend fun <T : Any> preferFirst(
         delayMs: Long,
+        primaryProbing: () -> Boolean = { false },
+        fallbackReady: Deferred<Unit>? = null,
         primary: suspend () -> T?,
         fallback: suspend (awaitPrimary: suspend () -> Boolean) -> T?,
     ): T? = supervisorScope {
         val first = async(start = if (delayMs > 0) CoroutineStart.DEFAULT else CoroutineStart.UNDISPATCHED) {
             attempt { primary() }
         }
-        val alternative: suspend () -> T? = { fallback { first.await() != null } }
+        // 确认普通无损后，同档备用与跨平台目录共享剩余的升档时间，不再消耗原平台的等待窗口。
+        suspend fun awaitPreferred(): T? = if (fallbackReady == null) first.await() else select {
+            first.onAwait { it }
+            fallbackReady.onAwait { null }
+        }
+        val alternative: suspend () -> T? = { fallback { awaitPreferred() != null } }
         try {
-            val preferred = if (first.isCompleted) first.await() else withTimeoutOrNull(delayMs) { first.await() }
+            val preferred = if (first.isCompleted) first.await() else withTimeoutOrNull(delayMs) { awaitPreferred() }
             if (preferred != null) return@supervisorScope preferred
+            // 主源已返回可用地址并正在验流时，给探测一次短宽限。失败、慢脚本和零延时竞速不等。
+            if (delayMs > 0 && !first.isCompleted && primaryProbing()) {
+                withTimeoutOrNull(PRIMARY_PROBE_GRACE_MS) { awaitPreferred() }?.let { return@supervisorScope it }
+            }
             if (first.isCompleted) first.await() ?: attempt(alternative)
             else {
                 val winner = firstSuccessful(listOf<suspend () -> T?>({ first.await() }, alternative)) { it() }

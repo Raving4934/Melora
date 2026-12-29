@@ -190,6 +190,52 @@ class PlaybackResolutionTest {
         assertEquals("primary", result)
     }
 
+    @Test fun anActiveProbeCanFinishWithoutDispatchingABackup() = runBlocking {
+        val checking = CompletableDeferred<Unit>()
+        var dispatched = false
+        val result = SourceResolver.preferFirst(10,
+            primaryProbing = { checking.complete(Unit); true },
+            primary = { checking.await(); delay(20); "verified" },
+            fallback = { dispatched = true; "backup" })
+        assertEquals("verified", result)
+        assertFalse(dispatched)
+    }
+
+    @Test fun probeGraceIsBoundedAndDoesNotSuppressFallbackOnFailure() = runBlocking {
+        for (stall in listOf(false, true)) {
+            val checking = CompletableDeferred<Unit>()
+            val result = withTimeout(1_500) {
+                SourceResolver.preferFirst(10,
+                    primaryProbing = { checking.complete(Unit); true },
+                    primary = { checking.await(); if (stall) awaitCancellation() else null },
+                    fallback = { "backup" })
+            }
+            assertTrue(checking.isCompleted)
+            assertEquals("backup", result)
+        }
+    }
+
+    @Test fun verifiedLosslessReleasesBothBackupAndColdPlatformWaits() = runBlocking {
+        for (alreadySearching in listOf(false, true)) {
+            val lossless = CompletableDeferred<Unit>()
+            val waitingForOriginal = CompletableDeferred<Unit>()
+            val result = withTimeout(1_500) {
+                SourceResolver.preferFirst(if (alreadySearching) 0 else 10_000,
+                    fallbackReady = lossless,
+                    primary = {
+                        if (alreadySearching) waitingForOriginal.await()
+                        lossless.complete(Unit)
+                        awaitCancellation()
+                    },
+                    fallback = { awaitOriginal ->
+                        waitingForOriginal.complete(Unit)
+                        if (awaitOriginal()) null else "verified-hi-res"
+                    })
+            }
+            assertEquals("verified-hi-res", result)
+        }
+    }
+
     @Test fun primaryFailureStartsBackupWithoutWaitingForDelay() = runBlocking {
         val result = withTimeout(1000) {
             SourceResolver.preferFirst(10_000,

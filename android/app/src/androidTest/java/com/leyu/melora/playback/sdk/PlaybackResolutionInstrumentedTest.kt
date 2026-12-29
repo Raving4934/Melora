@@ -405,6 +405,70 @@ class PlaybackResolutionInstrumentedTest {
         assertTrue(result.resourceId.startsWith("lx:backup.js:"))
     }
 
+    @Test fun verifiedLosslessWinsOverHiResClaimWhenBackupProbeTimesOut() = runBlocking<Unit> {
+        val track = prepareVerifiedLosslessPrimary(source("chapter-slow-probe-hi-res"))
+
+        val result = SourceResolver.resolve(context, track, "flac24bit", allowSwitch = true)
+
+        assertEquals(listOf("/verified-16-flac24bit.flac", "/chapter-slow-probe-hi-res-flac24bit.flac"),
+            media.prefixRequests.toList())
+        assertEquals("${media.url}/verified-16-flac24bit.flac", result.url)
+        assertEquals("flac", result.effectiveQuality)
+        assertEquals(SourceResolver.MediaEvidence.QUALITY, result.evidence)
+    }
+
+    @Test fun promptlyVerifiedHiResBackupCanWinOverVerifiedLossless() = runBlocking<Unit> {
+        val track = prepareVerifiedLosslessPrimary(source("verified-hi-res-backup", responseDelay = 100))
+
+        val result = SourceResolver.resolve(context, track, "flac24bit", allowSwitch = true)
+
+        assertEquals(listOf("/verified-16-flac24bit.flac", "/verified-hi-res-backup-flac24bit.flac"),
+            media.prefixRequests.toList())
+        assertEquals("${media.url}/verified-hi-res-backup-flac24bit.flac", result.url)
+        assertEquals("flac24bit", result.effectiveQuality)
+        assertEquals(SourceResolver.MediaEvidence.QUALITY, result.evidence)
+    }
+
+    @Test fun verifiedLosslessStartsBeforeStalledHiResBackupResponds() = runBlocking<Unit> {
+        val track = prepareVerifiedLosslessPrimary(
+            prioritySource("verified-stalled-hi-res-backup", "flac24bit", responseDelay = 4_000)
+        )
+
+        val result = withTimeout(3_500L) {
+            SourceResolver.resolve(context, track, "flac24bit", allowSwitch = true)
+        }
+
+        assertEquals("${media.url}/verified-16-flac24bit.flac", result.url)
+        assertEquals("flac", result.effectiveQuality)
+        assertEquals(SourceResolver.MediaEvidence.QUALITY, result.evidence)
+        assertEquals("calls:1", LxScriptPool.resolve(context, "backup.js", "kw", "musicUrl",
+            JSONObject().put("type", "probe_count"), 1_000))
+    }
+
+    @Test fun stalledMasterDoesNotConsumeTheWholeHiResFallbackWindow() = runBlocking<Unit> {
+        val result = resolveMasterWithBackup("verified-master", 4_000)
+        assertEquals("${media.url}/verified-hr.flac", result.url)
+        assertEquals("flac24bit", result.effectiveQuality)
+        assertNull(result.sourceQuality)
+        assertEquals(1, media.prefixRequests.count { it == "/verified-hr.flac" })
+    }
+
+    @Test fun verifiedMasterStillBeatsEarlierHiResFallback() = runBlocking<Unit> {
+        val result = resolveMasterWithBackup("verified-master", 420)
+        assertEquals("${media.url}/verified-master.flac", result.url)
+        assertEquals("flac24bit", result.quality)
+        assertEquals("master", result.effectiveQuality)
+        assertTrue(media.prefixRequests.indexOf("/verified-hr.flac") in 0 until
+            media.prefixRequests.indexOf("/verified-master.flac"))
+    }
+
+    @Test fun unverifiedMasterCannotSkipTheActualHiResTier() = runBlocking<Unit> {
+        val result = resolveMasterWithBackup("temporary-error-master", 0)
+        assertEquals("flac24bit", result.effectiveQuality)
+        assertEquals(SourceResolver.MediaEvidence.QUALITY, result.evidence)
+        assertEquals(1, media.prefixRequests.count { it == "/verified-hr.flac" })
+    }
+
     @Test fun chaptersUseTheirOwnIdsEvenWhenAScriptSearchesMusicByTitle() = runBlocking<Unit> {
         store.import("primary.js", prioritySource("unavailable", "128k", unavailable = true))
         store.setEnabled("primary.js", true)
@@ -1640,6 +1704,34 @@ class PlaybackResolutionInstrumentedTest {
 
     private fun candidateHealthSong(songmid: String) = OnlineSong(JSONObject(song.raw.toString())
         .put("songmid", songmid).put("interval", "00:12"))
+
+    private suspend fun resolveMasterWithBackup(backup: String, delayMs: Int): SourceResolver.Resolved {
+        store.import("primary.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['master', 'flac24bit']}}});
+            lx.on('request', ({info}) => ({
+                type: info.type,
+                url: '${media.url}/' + (info.type === 'master' ? 'verified-16-master' : 'verified-hr') + '.flac'
+            }));
+        """.trimIndent())
+        store.import("backup.js", """
+            lx.send('inited', {sources: {kw: {actions: ['musicUrl'], qualitys: ['master']}}});
+            lx.on('request', () => new Promise(resolve => setTimeout(() =>
+                resolve({type: 'master', url: '${media.url}/$backup.flac'}), $delayMs)));
+        """.trimIndent())
+        store.setEnabled("primary.js", true)
+        LxScriptPool.reload(context)
+        val track = OnlineSong(JSONObject(song.raw.toString()).put("singer", ""))
+        return withTimeout(3_500L) { SourceResolver.resolve(context, track, "master", allowSwitch = true) }
+    }
+
+    private suspend fun prepareVerifiedLosslessPrimary(backupScript: String): OnlineSong {
+        store.import("primary.js", source("verified-16", reportedQuality = "flac24bit"))
+        store.import("backup.js", backupScript)
+        store.setEnabled("primary.js", true)
+        LxScriptPool.reload(context)
+        // 普通歌曲进入候选比较。没有歌手，跨平台匹配不会访问目录。
+        return OnlineSong(JSONObject(song.raw.toString()).put("singer", ""))
+    }
 
     private suspend fun resolveWithHealthyBackup(songmid: String, excludedResources: Set<String> = emptySet()) {
         val result = SourceResolver.resolve(context, candidateHealthSong(songmid), "flac24bit",
