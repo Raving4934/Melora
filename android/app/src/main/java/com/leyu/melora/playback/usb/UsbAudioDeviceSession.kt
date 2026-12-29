@@ -3,6 +3,7 @@ package com.leyu.melora.playback.usb
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
+import android.util.Log
 import java.io.Closeable
 import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,7 +91,7 @@ internal class UsbAudioDeviceSession internal constructor(
     private val claimedInterfaces: List<UsbInterface>,
     val descriptor: UsbAudioDescriptor,
     val busSpeed: Int,
-    initialVolume: UsbHardwareVolume,
+    private val initialVolume: UsbHardwareVolume,
 ) : Closeable {
     private val dsdChoice = MutableStateFlow<DsdCarrier?>(null)
     val confirmedDsd = dsdChoice.asStateFlow()
@@ -100,6 +101,9 @@ internal class UsbAudioDeviceSession internal constructor(
     internal val stateLock = Any()
     private var requested = UsbVolumeRequest(0f, true, 1f)
     private var control = initialVolume
+    // 控制请求超时时设备仍可能已执行，按尝试过的控件恢复，不依赖 UI 最后一次更新。
+    private var volumeChannel = -1
+    private var unmuteMask = 0
     // 查询只确认静音通道，音量写入成功后才能放行硬件增益路径。
     @Volatile var volume = UsbAppliedVolume(initialVolume.copy(supported = false))
         private set
@@ -209,6 +213,7 @@ internal class UsbAudioDeviceSession internal constructor(
                 updateVolume(hardware, gain)
             }
             // 先设置软件增益，之后才解除设备静音，支持只有 MUTE 控件的设备。
+            unmuteMask = unmuteMask or control.mutedChannels
             val remaining = NativeUsbAudio.nativeClearMutedChannels(
                 connection.fileDescriptor, descriptor.uacVersion, descriptor.acIface, descriptor.featureId, control.mutedChannels,
             )
@@ -232,15 +237,14 @@ internal class UsbAudioDeviceSession internal constructor(
     }
 
     private fun applyHardwareVolume(request: UsbVolumeRequest): UsbHardwareVolume? {
-        val fd = connection.fileDescriptor
-        val version = descriptor.uacVersion
-        val iface = descriptor.acIface
-        val feature = descriptor.featureId
         val db = control.fractionToDbQ8(request.fraction, request.playerGain)
-        if ((!volume.hardware.supported || db != control.currentDbQ8) &&
-            !NativeUsbAudio.nativeSetVolume(fd, version, iface, feature, control.channel, db, control.currentDbQ8)
-        ) return null
-        return control.copy(currentDbQ8 = db)
+        if (volume.hardware.supported && db == control.currentDbQ8) return control
+        volumeChannel = control.channel
+        val applied = NativeUsbAudio.nativeSetVolume(
+            connection.fileDescriptor, descriptor.uacVersion, descriptor.acIface, descriptor.featureId,
+            volumeChannel, db, control.currentDbQ8,
+        )
+        return if (applied) control.copy(currentDbQ8 = db, rightDbQ8 = db) else null
     }
 
     @Synchronized
@@ -262,7 +266,17 @@ internal class UsbAudioDeviceSession internal constructor(
         activeStream?.close()
         if (closed) return
         closed = true
-        UsbAudioDeviceManager.releaseConnection(connection, claimedInterfaces)
+        // 必须在停流后、系统驱动重新接管前恢复；切歌关流不结束独占会话。
+        try {
+            if (volumeChannel < 0 && unmuteMask == 0) return
+            val restored = NativeUsbAudio.nativeRestoreVolume(
+                connection.fileDescriptor, descriptor.uacVersion, descriptor.acIface, descriptor.featureId,
+                volumeChannel, initialVolume.currentDbQ8, initialVolume.rightDbQ8, unmuteMask,
+            )
+            if (!restored) Log.w("UsbAudioDeviceSession", "USB 音量或静音状态未能确认恢复")
+        } finally {
+            UsbAudioDeviceManager.releaseConnection(connection, claimedInterfaces)
+        }
     }
 
     private companion object {

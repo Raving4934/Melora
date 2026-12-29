@@ -710,39 +710,53 @@ static bool query_volume_range(int fd, int uac_version, uint16_t index, uint16_t
     return span > 0 && range[2] >= 0 && range[2] <= span;
 }
 
+// Feature Unit 当前值：静音是单字节，音量是有符号的 1/256 dB。
+static bool read_feature(int fd, int version, uint16_t index, int selector, int ch, int *value) {
+    const uint8_t request = version == 2 ? UAC2_CUR : UAC1_GET_CUR;
+    const uint16_t size = selector == FU_MUTE ? 1 : 2;
+    uint8_t data[2];
+    if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, request, (selector << 8) | ch, index, data, size, 500) != size) return false;
+    *value = size == 1 ? data[0] : read_i16_le(data);
+    return true;
+}
+
+static bool write_feature(int fd, int version, uint16_t index, int selector, int ch, int value) {
+    const uint8_t request = version == 2 ? UAC2_CUR : UAC1_SET_CUR;
+    const uint16_t size = selector == FU_MUTE ? 1 : 2;
+    uint8_t data[2];
+    write_u16_le(data, (uint16_t)value);
+    return usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, (selector << 8) | ch, index, data, size, 500) == size;
+}
+
 JNIEXPORT jintArray JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeQueryVolume(
     JNIEnv *env, jobject thiz, jint fd, jint uac_version, jint ac_iface, jint feature_id) {
     (void)thiz;
-    jint vals[7] = {0};
+    jint vals[8] = {0};
     if (feature_id >= 0) {
         const uint16_t index = entity_index(ac_iface, feature_id);
-        const uint8_t get_cur = uac_version == 2 ? UAC2_CUR : UAC1_GET_CUR;
-        // Some devices accept master requests even when their descriptors omit the bit.
+        // 优先主音量。独立声道必须都能读回，避免接管后无法恢复原来的左右平衡。
         for (int ch = 0; ch <= 1; ch++) {
-            const uint16_t value = (uint16_t)((FU_VOLUME << 8) | ch);
-            uint8_t current[2];
+            int left, right;
             int16_t range[3];
-            if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, value, index, current, sizeof(current), 500) != sizeof(current) ||
-                !query_volume_range(fd, uac_version, index, value, range)) continue;
+            if (!read_feature(fd, uac_version, index, FU_VOLUME, ch, &left) ||
+                !query_volume_range(fd, uac_version, index, (FU_VOLUME << 8) | ch, range)) continue;
+            if (ch && !read_feature(fd, uac_version, index, FU_VOLUME, 2, &right)) continue;
             vals[0] = 1;
             vals[1] = ch;
-            vals[2] = read_i16_le(current);
+            vals[2] = left;
             vals[3] = range[0];
             vals[4] = range[1];
             vals[5] = range[2] > 0 ? range[2] : 128;
+            vals[7] = ch ? right : left;
             break;
         }
-        // A Feature Unit may expose mute separately, even on a single channel.
         for (int ch = 0; ch <= 2; ch++) {
-            uint8_t mute = 0;
-            const uint16_t value = (uint16_t)((FU_MUTE << 8) | ch);
-            if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_IN, get_cur, value, index, &mute, 1, 500) == 1 && mute) {
-                vals[6] |= (jint)(1u << ch);
-            }
+            int mute;
+            if (read_feature(fd, uac_version, index, FU_MUTE, ch, &mute) && mute) vals[6] |= 1 << ch;
         }
     }
-    jintArray arr = (*env)->NewIntArray(env, 7);
-    if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 7, vals);
+    jintArray arr = (*env)->NewIntArray(env, 8);
+    if (arr) (*env)->SetIntArrayRegion(env, arr, 0, 8, vals);
     return arr;
 }
 
@@ -753,17 +767,10 @@ JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nati
     (void)thiz;
     if (feature_id < 0 || channel < 0 || channel > 1 || vol_q8 < INT16_MIN || vol_q8 > INT16_MAX) return JNI_FALSE;
     const uint16_t index = entity_index(ac_iface, feature_id);
-    const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
-    const uint16_t value = (uint16_t)((FU_VOLUME << 8) | channel);
-    uint8_t gain[2];
-    write_u16_le(gain, (uint16_t)vol_q8);
-    if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, gain, sizeof(gain), 500) != sizeof(gain)) return JNI_FALSE;
-    if (!channel || usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value + 1, index, gain, sizeof(gain), 500) == sizeof(gain)) {
-        return JNI_TRUE;
-    }
+    if (!write_feature(fd, uac_version, index, FU_VOLUME, channel, vol_q8)) return JNI_FALSE;
+    if (!channel || write_feature(fd, uac_version, index, FU_VOLUME, 2, vol_q8)) return JNI_TRUE;
     // Right channel refused the change. Restore confirmed left-channel gain.
-    write_u16_le(gain, (uint16_t)previous_q8);
-    usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, gain, sizeof(gain), 500);
+    write_feature(fd, uac_version, index, FU_VOLUME, 1, previous_q8);
     return JNI_FALSE;
 }
 
@@ -773,15 +780,36 @@ JNIEXPORT jint JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeCl
     (void)thiz;
     if (feature_id < 0) return muted_channels;
     const uint16_t index = entity_index(ac_iface, feature_id);
-    const uint8_t request = uac_version == 2 ? UAC2_CUR : UAC1_SET_CUR;
     for (int ch = 0; ch <= 2; ch++) {
-        const jint mask = (jint)(1u << ch);
-        if (!(muted_channels & mask)) continue;
-        const uint16_t value = (uint16_t)((FU_MUTE << 8) | ch);
-        uint8_t unmute = 0;
-        if (usb_ctrl(fd, REQ_TYPE_CLASS_IF_OUT, request, value, index, &unmute, 1, 500) == 1) muted_channels &= ~mask;
+        const int mask = 1 << ch;
+        if ((muted_channels & mask) && write_feature(fd, uac_version, index, FU_MUTE, ch, 0)) muted_channels &= ~mask;
     }
     return muted_channels;
+}
+
+static bool restore_feature(int fd, int version, uint16_t index, int selector, int ch, int original) {
+    int actual;
+    // 写入超时也可能已生效，或只读静音从未解除，以实际读回为准。
+    write_feature(fd, version, index, selector, ch, original);
+    return read_feature(fd, version, index, selector, ch, &actual) && actual == original;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_leyu_melora_playback_usb_NativeUsbAudio_nativeRestoreVolume(
+    JNIEnv *env, jobject thiz, jint fd, jint version, jint ac_iface, jint feature_id,
+    jint channel, jint left, jint right, jint muted_channels) {
+    (void)env;
+    (void)thiz;
+    if (fd < 0 || feature_id < 0 || channel < -1 || channel > 1) return JNI_FALSE;
+    const uint16_t index = entity_index(ac_iface, feature_id);
+    // 先恢复原静音，未确认静音时不提高增益。每个声道独立恢复，不回滚已恢复的声道。
+    bool ok = true;
+    for (int ch = 0; ch <= 2; ch++) {
+        if (muted_channels & (1 << ch)) ok &= restore_feature(fd, version, index, FU_MUTE, ch, 1);
+    }
+    if (!ok || channel < 0) return ok;
+    ok = restore_feature(fd, version, index, FU_VOLUME, channel, left);
+    if (channel) ok &= restore_feature(fd, version, index, FU_VOLUME, 2, right);
+    return ok;
 }
 
 static size_t round_up_pow2_clamped(int requested) {
