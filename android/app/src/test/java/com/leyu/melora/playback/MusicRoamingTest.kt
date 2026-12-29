@@ -125,30 +125,50 @@ class MusicRoamingTest {
         val rounds = mutableListOf<Int>()
         val roaming = roaming(queue) { _, round ->
             rounds.add(round)
-            if (round == 2) listOf(song(21)) else emptyList()
+            if (round == 1) listOf(song(21)) else emptyList()
         }
 
         roaming.check()
         yield()
-        assertEquals(listOf(1), rounds)
+        assertEquals(listOf(0), rounds)
         now = 9_000
         roaming.onRepeatedItem()
         roaming.check()
         yield()
-        assertEquals(listOf(1), rounds)
+        assertEquals(listOf(0), rounds)
 
         now = 10_000
         roaming.onRepeatedItem()
         roaming.check()
         yield()
-        assertEquals(listOf(1, 2), rounds)
+        assertEquals(listOf(0, 1), rounds)
         assertEquals(listOf(only.audioUid, song(21).audioUid), queue.uids)
 
         roaming.reset()
         queue.replace(listOf(song(22)))
         roaming.check()
         yield()
-        assertEquals(listOf(1, 2, 1), rounds)
+        assertEquals(listOf(0, 1, 0), rounds)
+    }
+
+    @Test fun fullBatchesConsumeTheSamePageBeforeAdvancing() = runBlocking {
+        val queue = Queue(listOf(song(0)))
+        val rounds = mutableListOf<Int>()
+        val roaming = roaming(queue) { previous, round ->
+            rounds.add(round)
+            val used = previous.mapTo(hashSetOf(), OnlineSong::audioUid)
+            val first = round * 29 + 1
+            (first until first + 29).map(::song).filterNot { it.audioUid in used }
+        }
+
+        repeat(4) {
+            queue.index = queue.uids.lastIndex
+            now += 10_000
+            roaming.check()
+            yield()
+        }
+        assertEquals(listOf(0, 0, 0, 1), rounds)
+        assertEquals((0..41).map { song(it).audioUid }, queue.uids)
     }
 
     @Test fun ignoresPausedAndSingleRepeatAndRespectsShuffleOrder() = runBlocking {

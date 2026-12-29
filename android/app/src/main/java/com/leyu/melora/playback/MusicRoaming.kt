@@ -28,14 +28,14 @@ internal class MusicRoaming(
     private var request: Job? = null
     private var attempted: Watermark? = null
     private var nextRequestMs = 0L
-    private var nextRound = 1
+    private var nextRound = 0
 
     fun reset() {
         val previous = request
         request = null
         attempted = null
         nextRequestMs = 0L
-        nextRound = 1
+        nextRound = 0
         previous?.cancel()
     }
 
@@ -58,11 +58,10 @@ internal class MusicRoaming(
         }
         attempted = watermark
         nextRequestMs = now + RETRY_INTERVAL_MS
-        val round = nextRound++
         request = scope.launch(start = CoroutineStart.LAZY) {
             val owner = coroutineContext[Job]
             try {
-                val candidates = load(previous, round)
+                val candidates = load(previous, nextRound)
                 if (request !== owner) return@launch
                 if (watermark() == null) {
                     attempted = null
@@ -76,6 +75,8 @@ internal class MusicRoaming(
                     .filter { queued.add(it.audioUid) }
                     .take(Recommender.ROAM_BATCH)
                     .toList()
+                // 首页也可能只用了发现页候选。足够凑满一批时先复用当前页，避免跳过余下曲目。
+                if (additions.size < Recommender.ROAM_BATCH) nextRound++
                 if (additions.isNotEmpty()) {
                     append(additions)
                     // 队尾变化引发的时间线刷新不算一次新的播放进展。
