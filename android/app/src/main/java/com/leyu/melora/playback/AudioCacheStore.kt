@@ -77,6 +77,8 @@ private const val META_ALIAS_RESOURCE = META_PREFIX + "alias_resource"
 private const val META_RECORDING = META_PREFIX + "recording"
 private const val META_UPGRADE_TARGET = META_PREFIX + "upgrade_target"
 private const val META_UPGRADE_FAILED_AT = META_PREFIX + "upgrade_failed_at"
+private const val META_UPGRADE_BACKOFF = META_PREFIX + "upgrade_backoff"
+private const val UPGRADE_TIMEOUT_BACKOFF_MS = 45_000L
 internal const val META_PENDING_AUDIO_DISCARD = META_PREFIX + "pending_discard"
 
 internal val ContentMetadata.pendingAudioDiscard: Boolean
@@ -133,8 +135,10 @@ object AudioCacheStore {
     @Volatile
     private var evictor: DynamicCacheEvictor? = null
 
+    private data class PlayingResources(val primary: String?, val fallback: String?)
+
     @Volatile
-    private var playingResource: String? = null
+    private var playing = PlayingResources(null, null)
 
     private var prefetchJob: Job? = null
     private var prefetchKey: String? = null
@@ -245,7 +249,9 @@ object AudioCacheStore {
             NetworkState.isConnected(context) && LxScriptPool.hasEnabledScripts(context)
 
     /** 失败记录跟随音频分片淘汰，不单独积累曲目目录。断网、换配置和旧播放期不计失败。 */
-    internal fun rememberDowngrade(context: Context, key: String, request: PlaybackQualityRequest) {
+    internal fun rememberDowngrade(
+        context: Context, key: String, request: PlaybackQualityRequest, timedOut: Boolean = false,
+    ) {
         if (!request.isCurrent(context) || !NetworkState.isConnected(context) ||
             !LxScriptPool.hasEnabledScripts(context)) return
         val target = obtainCache(context)
@@ -253,7 +259,7 @@ object AudioCacheStore {
             val metadata = target.getContentMetadata(key)
             if (metadata.pendingAudioDiscard || metadata.string(META_SOURCE_IDENTITY) == null) return
             runCatching {
-                target.applyContentMetadataMutations(key, request.failureMetadata())
+                target.applyContentMetadataMutations(key, request.failureMetadata(timedOut = timedOut))
             }.onFailure { Log.d(TAG, "无法记录音质升级结果", it) }
         }
     }
@@ -304,16 +310,17 @@ object AudioCacheStore {
         }
     }
 
-    /** 缓冲和暂停期间保留当前物理资源，切歌或停止后交回 LRU。 */
-    internal fun protectPlayingResource(key: String?) {
-        val previous = playingResource
-        if (previous == key) return
-        playingResource = key
+    /** 跨 Range 重开、暂停时也保留回退副本，切歌或停止后交回 LRU。 */
+    internal fun protectPlayingResource(key: String?, fallbackKey: String? = null) {
+        val previous = playing
+        if (previous.primary == key && previous.fallback == fallbackKey) return
+        playing = PlayingResources(key, fallbackKey)
         val tracker = evictor
         val target = cache
-        if (previous != null && target != null && tracker != null) {
-            if (tracker.isInvalidated(previous)) scope.launch { tracker.discardInvalidIfIdle(target, previous) }
-            songIndex.changed(target, previous)
+        val old = previous.primary
+        if (old != null && old != key && target != null && tracker != null) {
+            if (tracker.isInvalidated(old)) scope.launch { tracker.discardInvalidIfIdle(target, old) }
+            songIndex.changed(target, old)
         }
         if (evictor?.canWrite() == false) CacheBudget.changed()
     }
@@ -458,6 +465,7 @@ object AudioCacheStore {
         val dataSpec = DataSpec.Builder()
             .setUri(sourceUrl)
             .setKey(resource.key)
+            .setCustomData(resource)
             .setFlags(
                 DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION or
                     DataSpec.FLAG_MIGHT_NOT_USE_FULL_NETWORK_SPEED,
@@ -492,7 +500,7 @@ object AudioCacheStore {
                 }
             }
         }
-        val release = retainResource(resource.key)
+        val release = retainResource(resource.key, resource.upgradeFallbackKey)
         try {
             val _ = runCatching { networkManager?.registerDefaultNetworkCallback(callback) }
             if (sharedCache.getContentMetadata(resource.key).pendingAudioDiscard ||
@@ -538,7 +546,8 @@ object AudioCacheStore {
         synchronized(initLock) {
             cache?.let { return it }
             val dynamicEvictor = DynamicCacheEvictor(
-                isPlaying = { playingResource == it },
+                isPlaying = { playing.primary == it },
+                isPlaybackFallback = { playing.fallback == it },
                 onWrite = CacheBudget::changed,
                 onResourceChanged = ::resourceChanged,
             ) { CacheBudget.audioBytes }
@@ -568,16 +577,16 @@ object AudioCacheStore {
             .setBufferSize(AUDIO_TRANSFER_BUFFER_BYTES)
         return CacheDataSource.Factory()
             .setCache(cache)
-            .setCacheWriteDataSinkFactory { AudioCacheSink(sink.createDataSink(), tracker::canWrite, onCacheFull) }
+            .setCacheWriteDataSinkFactory { AudioCacheSink(sink.createDataSink(), tracker, onCacheFull) }
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(cacheDataSourceFlags(blockOnCache))
     }
 
-    private fun retainResource(key: String): () -> Unit {
+    private fun retainResource(key: String, fallbackKey: String? = null): () -> Unit {
         val tracker = checkNotNull(evictor)
-        tracker.retain(key)
+        tracker.retain(key, fallbackKey)
         return {
-            if (tracker.release(key)) CacheBudget.changed()
+            if (tracker.release(key, fallbackKey)) CacheBudget.changed()
             // 未知长度的流可能在最后一个分片写完后才补写总长度。
             cache?.let { target ->
                 if (tracker.isInvalidated(key)) tracker.discardInvalidIfIdle(target, key)
@@ -610,9 +619,10 @@ object AudioCacheStore {
             override fun open(dataSpec: DataSpec): Long {
                 val resource = (dataSpec.customData as? TrackRegistry.Resolution)?.cacheResource
                 source = if (resource?.bypassesCache == true) {
+                    release = resource.upgradeFallbackKey?.let { retainResource(it) }
                     direct.value
                 } else {
-                    release = dataSpec.key?.let(::retainResource)
+                    release = dataSpec.key?.let { retainResource(it, resource?.upgradeFallbackKey) }
                     cached
                 }
                 return source.open(dataSpec)
@@ -1147,13 +1157,18 @@ internal data class PlaybackQualityRequest(
 
     fun isCurrent(context: Context) = this == PlaybackQualityRequest(NetworkState.playQuality(context))
 
-    fun recentlyFailed(metadata: ContentMetadata, now: Long = System.currentTimeMillis()): Boolean =
-        metadata.string(META_UPGRADE_TARGET) == target &&
-            now - metadata.get(META_UPGRADE_FAILED_AT, 0L) in 0L until TimeUnit.HOURS.toMillis(6)
+    fun recentlyFailed(metadata: ContentMetadata, now: Long = System.currentTimeMillis()): Boolean {
+        if (metadata.string(META_UPGRADE_TARGET) != target) return false
+        // 旧缓存没有记录失败类型，允许它尽早重新确认一次。
+        val backoff = metadata.get(META_UPGRADE_BACKOFF, UPGRADE_TIMEOUT_BACKOFF_MS)
+        return now - metadata.get(META_UPGRADE_FAILED_AT, 0L) in 0L until backoff
+    }
 
-    fun failureMetadata(now: Long = System.currentTimeMillis()) = ContentMetadataMutations()
+    // 升档时限只限制本次起播等待，短暂退避防止连续点播反复卡住。
+    fun failureMetadata(now: Long = System.currentTimeMillis(), timedOut: Boolean = false) = ContentMetadataMutations()
         .set(META_UPGRADE_TARGET, target)
         .set(META_UPGRADE_FAILED_AT, now)
+        .set(META_UPGRADE_BACKOFF, if (timedOut) UPGRADE_TIMEOUT_BACKOFF_MS else TimeUnit.HOURS.toMillis(6))
 }
 
 internal data class AudioCacheResource(
@@ -1163,6 +1178,7 @@ internal data class AudioCacheResource(
     val actualQuality: String,
     val sourceQuality: String? = null,
     val bypassesCache: Boolean = false,
+    val upgradeFallbackKey: String? = null,
 ) {
     val effectiveQuality: String get() = SourceResolver.effectiveQuality(actualQuality, sourceQuality)
 }
@@ -1213,13 +1229,21 @@ private class OpenedDataSourceInputStream(
 /** 额度耗尽时结束当前磁盘分片，让数据源继续向播放器或下载器传输。 */
 internal class AudioCacheSink(
     private val sink: DataSink,
-    private val canWrite: () -> Boolean,
+    private val tracker: DynamicCacheEvictor,
     private val onFull: () -> Unit = {},
 ) : DataSink {
     private var opened = false
+    private var reservedEnd = 0L
 
     override fun open(dataSpec: DataSpec) {
-        if (!canWrite()) {
+        val fallback = when (val data = dataSpec.customData) {
+            is TrackRegistry.Resolution -> data.upgradeFallbackKey
+            is AudioCacheResource -> data.upgradeFallbackKey
+            else -> null
+        }
+        // 升档时两份文件要同时容纳。按绝对偏移预留，避免 Range 重开和后台补齐重复计入已写分片。
+        reservedEnd = if (fallback == null) 0L else tracker.trackedBytes(fallback) + dataSpec.position
+        if (!canFit(dataSpec.length.coerceAtLeast(1L))) {
             onFull()
             return
         }
@@ -1229,13 +1253,17 @@ internal class AudioCacheSink(
 
     override fun write(buffer: ByteArray, offset: Int, length: Int) {
         if (!opened) return
-        if (canWrite()) {
+        if (canFit(length.toLong())) {
             sink.write(buffer, offset, length)
+            if (reservedEnd != 0L) reservedEnd += length
         } else {
             onFull()
             close()
         }
     }
+
+    // 未知总长或中途下调额度时，只停落盘，不打断上游读取。
+    private fun canFit(length: Long) = tracker.canWrite(if (reservedEnd == 0L) 0L else reservedEnd + length)
 
     override fun close() {
         if (!opened) return

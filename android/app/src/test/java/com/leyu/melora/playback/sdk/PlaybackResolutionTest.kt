@@ -33,6 +33,54 @@ class PlaybackResolutionTest {
     private fun resolved(quality: String, resource: String = "good") =
         SourceResolver.Resolved("https://example.test/audio", quality, song, false, resource)
 
+    @Test fun cachedPlaybackAllowsAHealthyPreferredTierToFinish() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val result = SourceResolver.resolveTiers("flac24bit", SourceResolver.Purpose.PLAYBACK,
+            playbackDeadlineNanos = System.nanoTime() + 1_000_000_000L, upgradeFrom = "128k") { quality, _ ->
+            attempts += quality
+            delay(500)
+            resolved(quality)
+        }
+        assertEquals("flac24bit", result.quality)
+        assertEquals(listOf("flac24bit"), attempts)
+    }
+
+    @Test fun aTierTimeoutIsDistinctFromExhaustingAllCandidates() = runBlocking {
+        suspend fun failure(stall: Boolean) = runCatching {
+            SourceResolver.resolveTiers("flac24bit", SourceResolver.Purpose.PLAYBACK,
+                tierBudgetMs = 50L, upgradeFrom = "128k") { quality, _ ->
+                if (stall && quality == "flac24bit") awaitCancellation()
+                null
+            }
+        }.exceptionOrNull()
+
+        assertTrue(failure(stall = true) is SourceResolver.UpgradeTimedOut)
+        assertTrue(failure(stall = false) is SourceResolver.PlaybackUnavailable)
+    }
+
+    @Test fun aBetterButLowerTierCanPlayAfterThePreferredTierTimesOut() = runBlocking {
+        val result = SourceResolver.resolveTiers("flac24bit", SourceResolver.Purpose.PLAYBACK,
+            tierBudgetMs = 50L, upgradeFrom = "128k") { quality, _ ->
+            if (quality == "flac24bit") awaitCancellation()
+            resolved(quality)
+        }
+        assertEquals("flac", result.quality)
+        assertTrue(result.upgradeTimedOut)
+    }
+
+    @Test fun upgradeDeadlineEndsTheSearchBeforeStartingAnotherTier() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val result = runCatching {
+            SourceResolver.resolveTiers("flac24bit", SourceResolver.Purpose.PLAYBACK,
+                playbackDeadlineNanos = System.nanoTime(), upgradeFrom = "128k") { quality, _ ->
+                attempts += quality
+                null
+            }
+        }
+        assertTrue(result.exceptionOrNull() is SourceResolver.UpgradeTimedOut)
+        assertTrue(attempts.isEmpty())
+    }
+
     @Test fun slowPreferredQualityCannotBePreemptedByLowerQuality() = runBlocking {
         for (purpose in SourceResolver.Purpose.entries) {
             val attempts = mutableListOf<String>()
@@ -204,18 +252,20 @@ class PlaybackResolutionTest {
     }
 
     @Test fun wholeRequestCancellationDoesNotStartLowerQuality() = runBlocking {
-        val entered = CompletableDeferred<Unit>()
-        val attempts = mutableListOf<String>()
-        val job = launch {
-            SourceResolver.resolveTiers("flac24bit", SourceResolver.Purpose.PLAYBACK) { quality, _ ->
-                attempts += quality
-                entered.complete(Unit)
-                awaitCancellation()
+        for (upgradeFrom in listOf(null, "128k")) {
+            val entered = CompletableDeferred<Unit>()
+            val attempts = mutableListOf<String>()
+            val job = launch {
+                SourceResolver.resolveTiers("flac24bit", SourceResolver.Purpose.PLAYBACK, upgradeFrom = upgradeFrom) { quality, _ ->
+                    attempts += quality
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
             }
+            entered.await()
+            job.cancelAndJoin()
+            assertEquals(listOf("flac24bit"), attempts)
         }
-        entered.await()
-        job.cancelAndJoin()
-        assertEquals(listOf("flac24bit"), attempts)
     }
 
     @Test fun sourceParameterAliasesDoNotDependOnIncompleteCatalogFlags() {

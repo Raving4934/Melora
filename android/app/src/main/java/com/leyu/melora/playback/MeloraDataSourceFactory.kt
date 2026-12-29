@@ -24,6 +24,7 @@ import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 
 internal data class PlaybackSlotKey(val uid: String, val uri: String)
@@ -59,8 +60,9 @@ object TrackRegistry {
         val localUri: String? = downloadUri ?: localFile?.uri,
         val cue: Boolean = false,
         val qualityRequest: PlaybackQualityRequest? = null,
-        val upgradeFallbackKey: String? = null,
+        val upgradeTimedOut: Boolean = false,
     ) {
+        val upgradeFallbackKey get() = cacheResource?.upgradeFallbackKey
         @Volatile var decodedSource: AudioSpecification? = null
     }
     private class Entry {
@@ -401,7 +403,17 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             upgradeFrom = baseline,
         )
         if (fallback != null) {
-            val better = runBlocking { recoverableOrNull { resolve(fallback.effectiveQuality) } }
+            var timedOut = false
+            val better = try {
+                runBlocking { resolve(fallback.effectiveQuality) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (interrupted: InterruptedException) {
+                throw interrupted
+            } catch (failure: Exception) {
+                timedOut = failure is SourceResolver.UpgradeTimedOut
+                null
+            }
             slot.requirePeriod(period)
             if (better != null) {
                 return resolvedNetwork(slot, period, song, request.preferred, better, request, fallback.key)
@@ -410,7 +422,7 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             cached()?.let { current ->
                 slot.requirePeriod(period)
                 if (!SourceResolver.qualitySatisfies(request.preferred, current.effectiveQuality)) {
-                    AudioCacheStore.rememberDowngrade(appContext, current.key, request)
+                    AudioCacheStore.rememberDowngrade(appContext, current.key, request, timedOut)
                 }
                 return current.cachedResolution(request.preferred)
             }
@@ -474,9 +486,9 @@ class MeloraDataSourceFactory(context: Context, base: DataSource.Factory) : Data
             resource.actualQuality, resolved.resourceId, preferredQuality, resolved.song.source,
             sourceQuality = resource.sourceQuality,
             networkPlayback = resolved.playbackConfirmation?.let { TrackRegistry.NetworkPlayback(it) },
-            cacheResource = resource,
+            cacheResource = if (fallbackKey == null) resource else resource.copy(upgradeFallbackKey = fallbackKey),
             qualityRequest = request,
-            upgradeFallbackKey = fallbackKey,
+            upgradeTimedOut = resolved.upgradeTimedOut,
         )
     }
 

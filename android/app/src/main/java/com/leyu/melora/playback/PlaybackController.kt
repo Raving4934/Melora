@@ -524,7 +524,7 @@ object PlaybackController {
                         val key = resolution.cacheResource?.key
                         val quality = SourceResolver.effectiveQuality(verified, resolution.sourceQuality)
                         if (key != null && request != null && !SourceResolver.qualitySatisfies(request.preferred, quality)) {
-                            AudioCacheStore.rememberDowngrade(context, key, request)
+                            AudioCacheStore.rememberDowngrade(context, key, request, resolution.upgradeTimedOut)
                         }
                     }
                 }
@@ -656,8 +656,11 @@ object PlaybackController {
         val audioSpec = selectedSpec?.withKnownFileFields(fileSpec)
         val playWhenReady = player.playWhenReady
         val playbackState = player.playbackState
-        AudioCacheStore.protectPlayingResource(resolution?.cacheResource?.takeUnless { it.bypassesCache }?.key
-            ?.takeIf { playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY })
+        val activeResource = resolution?.cacheResource
+            ?.takeIf { playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY }
+        AudioCacheStore.protectPlayingResource(
+            activeResource?.takeUnless { it.bypassesCache }?.key, activeResource?.upgradeFallbackKey,
+        )
         val buffering = playbackState == Player.STATE_BUFFERING || (waitingForNetwork && playWhenReady)
         val isPlayingIntent = playWhenReady && (playbackState == Player.STATE_READY || buffering)
         val sameTrack = currentTrack != null && previous.current?.audioUid == currentTrack.audioUid
@@ -1066,7 +1069,9 @@ object PlaybackController {
                 if (!isCurrent() || !player.playWhenReady) return@launch
                 if (available && error.retryNetworkSource(slot, resolution) != null) {
                     resolution.qualityRequest?.let { request ->
-                        launch(Dispatchers.IO) { AudioCacheStore.rememberDowngrade(context, fallback, request) }
+                        launch(Dispatchers.IO) {
+                            AudioCacheStore.rememberDowngrade(context, fallback, request, resolution.upgradeTimedOut)
+                        }
                     }
                     return@launch prepare("高音质暂不可用，正在播放缓存…")
                 }

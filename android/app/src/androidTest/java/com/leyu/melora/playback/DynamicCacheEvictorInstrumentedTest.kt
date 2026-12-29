@@ -107,6 +107,30 @@ class DynamicCacheEvictorInstrumentedTest {
         assertEquals(CHUNK, evictor.trackedBytes())
     }
 
+    @Test fun unknownLengthUpgradeStopsWritingWhenTheBudgetShrinks() {
+        write("low")
+        val high = AudioCacheResource("high", null, "fixture", "flac", upgradeFallbackKey = "low")
+        val spec = DataSpec.Builder().setUri("https://fixture.invalid/high").setKey(high.key).setCustomData(high).build()
+        val bytes = ByteArray(1024)
+        var full = 0
+        val sink = AudioCacheSink(CacheDataSink.Factory().setCache(cache).createDataSink(), evictor) { full++ }
+        evictor.retain(high.key, "low")
+        val hole = requireNotNull(cache.startReadWriteNonBlocking(high.key, spec.position, spec.length))
+        try {
+            sink.open(spec)
+            sink.write(bytes, 0, bytes.size)
+            limit = CHUNK + bytes.size
+            repeat(2) { sink.write(bytes, 0, bytes.size) }
+            assertEquals(1, full)
+            assertEquals(limit, cache.cacheSpace)
+            assertEquals(CHUNK, evictor.trackedBytes("low"))
+        } finally {
+            sink.close()
+            cache.releaseHoleSpan(hole)
+            evictor.release(high.key, "low")
+        }
+    }
+
     @Test fun disablingCacheMidReadDoesNotInterruptTransfer() {
         val input = ByteArray(4096) { it.toByte() }
         val output = ByteArray(input.size)
@@ -115,7 +139,7 @@ class DynamicCacheEvictorInstrumentedTest {
             .setCache(cache)
             .setUpstreamDataSourceFactory { ByteArrayDataSource(input) }
             .setCacheWriteDataSinkFactory {
-                AudioCacheSink(CacheDataSink.Factory().setCache(cache).createDataSink(), evictor::canWrite) {
+                AudioCacheSink(CacheDataSink.Factory().setCache(cache).createDataSink(), evictor) {
                     quotaReached++
                 }
             }

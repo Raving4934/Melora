@@ -35,6 +35,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import java.io.IOException
 import java.text.Normalizer
 import java.util.Locale
 
@@ -73,6 +74,7 @@ object SourceResolver {
         val sourceQuality: String? = null,
         internal val playbackConfirmation: LxScriptPool.PlaybackConfirmation? = null,
         internal val evidence: MediaEvidence = MediaEvidence.UNCHECKED,
+        internal val upgradeTimedOut: Boolean = false,
     ) {
         internal val effectiveQuality: String get() = SourceResolver.effectiveQuality(quality, sourceQuality)
     }
@@ -278,7 +280,9 @@ object SourceResolver {
                 continue
             }
             if (generation != inFlight.currentGeneration() || isRejected(resolved.resourceId)) continue
-            if (!request.improvesCache(resolved)) throw PlaybackUnavailable()
+            if (!request.improvesCache(resolved)) {
+                throw if (resolved.upgradeTimedOut) UpgradeTimedOut() else PlaybackUnavailable()
+            }
             return observedQuality(resolved.resourceId)?.let { resolved.copy(quality = it) } ?: resolved
         }
     }
@@ -291,7 +295,8 @@ object SourceResolver {
     ): Resolved {
         val key = request.resolveKey
         val purpose = request.purpose
-        val playbackBudget = if (request.upgradeFrom == null) PLAYBACK_TOTAL_BUDGET_MS else UPGRADE_BUDGET_MS
+        val upgrading = request.upgradeFrom != null && purpose == Purpose.PLAYBACK
+        val playbackBudget = if (upgrading) UPGRADE_BUDGET_MS else PLAYBACK_TOTAL_BUDGET_MS
         val startedAt = System.nanoTime()
         val resolved = supervisorScope {
             // 匹配任务跨音质档复用，按需启动；一个慢平台不再阻塞其它平台的有效候选。
@@ -394,16 +399,18 @@ object SourceResolver {
                     primary = { samePlatform(quality, deadlineNanos) },
                     fallback = { awaitOriginal ->
                         val platforms = LxScriptPool.audioSearchPlatforms(context, otherPlatforms) {
-                            quality != MASTER_QUALITY || selectQuality(MASTER_QUALITY, it.qualitys) != null
+                            (!upgrading && quality != MASTER_QUALITY) ||
+                                selectQuality(quality, it.qualitys, allowMasterAlias) != null
                         }
                         val useCachedMatches = firstPlaybackTier && song.canMatchAlternatives()
                         firstSuccessful(platforms) { platform ->
                             val cached = if (useCachedMatches) OnlineCache.get<List<OnlineSong>>(
                                 matchingCacheKey(song, platform, generation = generation), ALT_TTL_MS,
                             ) else null
-                            // 已匹配的歌曲可直接解析。新目录请求等原平台失败或首档满 1.2 秒。
+                            // 普通首播继续等待原平台。短时升档从同档备用启动时就可查新目录。
                             if (firstPlaybackTier && cached == null) {
-                                val remainingMs = ALTERNATIVE_START_DELAY_MS - (System.nanoTime() - tierStart) / 1_000_000L
+                                val searchDelay = if (upgrading) BACKUP_START_DELAY_MS else ALTERNATIVE_START_DELAY_MS
+                                val remainingMs = searchDelay - (System.nanoTime() - tierStart) / 1_000_000L
                                 if (withTimeoutOrNull(remainingMs) { awaitOriginal() } == true) return@firstSuccessful null
                             }
                             (cached ?: matches.getValue(platform).await()).take(3).firstNotNullOfOrNull { matched ->
@@ -413,7 +420,15 @@ object SourceResolver {
                     })
             }
             try {
-                if (purpose == Purpose.PLAYBACK) {
+                if (upgrading) {
+                    try {
+                        withTimeoutOrNull(playbackBudget) { chain() } ?: throw UpgradeTimedOut()
+                    } catch (timeout: UpgradeTimedOut) {
+                        candidate("128k", tierEvidence)?.copy(upgradeTimedOut = true) ?: throw timeout
+                    } catch (unavailable: PlaybackUnavailable) {
+                        candidate("128k", tierEvidence) ?: throw unavailable
+                    }
+                } else if (purpose == Purpose.PLAYBACK) {
                     withTimeoutOrNull(playbackBudget) {
                         if (playableChapter == null) return@withTimeoutOrNull attempt { chain() }
                         val search = async { attempt { chain() } }
@@ -445,6 +460,7 @@ object SourceResolver {
     }
 
     internal class PlaybackUnavailable : IllegalStateException("各档播放音质均不可用，请检查网络或音源")
+    internal class UpgradeTimedOut : IOException("更高音质解析超时")
     internal class DownloadUnavailable(message: String) : IllegalStateException(message)
 
     /** 共用音质阶梯。播放在预算内给后续档位留出时间；下载与补齐保留逐档完整尝试。 */
@@ -458,22 +474,41 @@ object SourceResolver {
     ): Resolved {
         val qualities = if (purpose == Purpose.REBUFFER) listOf(preferredQuality.trim().lowercase(Locale.ROOT))
             else qualityAttempts(preferredQuality).filter { upgradeFrom == null || improvesQuality(it, upgradeFrom) }
+        val upgrading = upgradeFrom != null && purpose == Purpose.PLAYBACK
+        var timedOut = false
         for ((index, quality) in qualities.withIndex()) {
             val budget = if (purpose == Purpose.PLAYBACK) {
-                // 首选和最后兜底档权重较高；前一档快速失败后，余下时间自动归还给后续档位。
                 val remaining = (playbackDeadlineNanos - System.nanoTime()) / 1_000_000L
-                if (remaining <= 0) break
+                if (remaining <= 0L) {
+                    timedOut = true
+                    break
+                }
                 val tiersLeft = qualities.size - index
                 val weight = if (index == 0 || tiersLeft == 1) 2 else 1
                 val weightsLeft = tiersLeft + 1 + (if (index == 0 && tiersLeft > 1) 1 else 0)
-                minOf(tierBudgetMs, remaining * weight / weightsLeft)
+                // 已有整曲可回退，首选档留 80% 供解析与探测，余下时间仍可尝试其他升档。
+                val share = if (upgrading && index == 0 && tiersLeft > 1) remaining * 4 / 5
+                    else remaining * weight / weightsLeft
+                minOf(tierBudgetMs, share)
             } else if (index == 0) tierBudgetMs else minOf(tierBudgetMs, 12_000L)
             val tierDeadlineNanos = System.nanoTime() + budget * 1_000_000L
-            attempt { withTimeoutOrNull(budget) { resolve(quality, tierDeadlineNanos) } }
-                ?.takeIf { meetsTier(quality, it, purpose) }?.let { return it }
+            var result: Resolved? = null
+            val completed = withTimeoutOrNull(budget) {
+                result = attempt { resolve(quality, tierDeadlineNanos) }
+                true
+            }
+            if (completed == null) {
+                timedOut = true
+                continue
+            }
+            result?.takeIf { meetsTier(quality, it, purpose) }?.let {
+                return if (upgrading && timedOut && !qualitySatisfies(preferredQuality, it.effectiveQuality))
+                    it.copy(upgradeTimedOut = true) else it
+            }
         }
         if (purpose == Purpose.REBUFFER) throw IllegalStateException("同音质备用资源不可用")
         if (purpose == Purpose.DOWNLOAD) throw DownloadUnavailable("各档下载音质均不可用，请检查网络或音源")
+        if (upgrading && timedOut) throw UpgradeTimedOut()
         throw PlaybackUnavailable()
     }
 

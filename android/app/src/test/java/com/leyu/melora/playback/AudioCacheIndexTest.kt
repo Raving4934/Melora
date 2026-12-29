@@ -81,6 +81,24 @@ class AudioCacheIndexTest {
     }
 
     @Test
+    fun upgradeTimeoutBacksOffBrieflyAndConfirmedDowngradeReplacesIt() {
+        val request = PlaybackQualityRequest("flac24bit", true, 7L)
+        val now = 100_000_000L
+        val confirmed = DefaultContentMetadata.EMPTY.copyWithMutationsApplied(request.failureMetadata(now))
+        val legacy = confirmed.copyWithMutationsApplied(ContentMetadataMutations()
+            .remove(ContentMetadata.KEY_CUSTOM_PREFIX + "melora.upgrade_backoff"))
+        assertFalse(request.recentlyFailed(legacy, now + 45_000L))
+        val timeout = confirmed.copyWithMutationsApplied(request.failureMetadata(now, timedOut = true))
+        assertTrue(request.recentlyFailed(timeout, now + 44_999L))
+        assertFalse(request.recentlyFailed(timeout, now + 45_000L))
+        assertFalse(request.recentlyFailed(timeout, now - 1L))
+        assertFalse(request.copy(allowSwitch = false).recentlyFailed(timeout, now))
+        val downgraded = timeout.copyWithMutationsApplied(request.failureMetadata(now))
+        assertTrue(request.recentlyFailed(downgraded, now + 45_000L))
+        assertFalse(request.recentlyFailed(downgraded, now + 6 * 60 * 60_000L))
+    }
+
+    @Test
     fun failedDownloadFallbackUsesOnlyCompleteVerifiedResourcesOfTheSameTrack() {
         val cache = CacheFixture()
         val index = AudioCacheIndex(cache.cache)

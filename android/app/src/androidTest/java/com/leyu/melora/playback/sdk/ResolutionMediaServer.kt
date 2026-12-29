@@ -2,6 +2,7 @@ package com.leyu.melora.playback.sdk
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.AUDIO_PREFIX_PROBE_BYTES
+import com.leyu.melora.playback.CACHE_MIB
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
@@ -22,6 +23,8 @@ internal class ResolutionMediaServer : Closeable {
     }
     private val fullMp3 by lazy { fixture("scheduling-12s.mp3") }
     private val fullFlac by lazy { fixture("scheduling-12s-24.flac") }
+    // 只用于验证传输和缓存分片，解码探测仍使用原始 FLAC 前缀。
+    private val quotaPressureFlac by lazy { fullFlac.copyOf((2 * CACHE_MIB).toInt()) }
     private val midBitrateMp3 by lazy { fixture("fixture-256.mp3") }
     private val highBitrateMp3 by lazy { fixture("fixture-320.mp3") }
     private val html = "<html>unavailable</html>".toByteArray()
@@ -60,6 +63,7 @@ internal class ResolutionMediaServer : Closeable {
                         path.startsWith("/lower-") || path.startsWith("/range-unavailable-") -> "audio/mpeg" to fullMp3
                         path.startsWith("/mp3-256-") -> "audio/mpeg" to midBitrateMp3
                         path.startsWith("/mp3-320-") -> "audio/mpeg" to highBitrateMp3
+                        path == "/verified-quota-pressure.flac" -> "audio/flac" to quotaPressureFlac
                         path.startsWith("/verified-") || path.startsWith("/range-forbidden-") -> "audio/flac" to fullFlac
                         path.startsWith("/head-page-") || path.startsWith("/get-only-") -> "audio/flac" to fullFlac
                         else -> "application/octet-stream" to unknown
@@ -69,6 +73,7 @@ internal class ResolutionMediaServer : Closeable {
                         path.startsWith("/expired-chapter-") -> "410 Gone"
                         path == "/expired-playback-link.flac" -> "403 Forbidden"
                         path == "/verified-partial.flac" && start > 0 -> "403 Forbidden"
+                        path == "/verified-quota-pressure.flac" && start > 0 -> "403 Forbidden"
                         path.startsWith("/temporary-error-") -> "503 Service Unavailable"
                         method == "HEAD" && path.startsWith("/get-only-") -> "405 Method Not Allowed"
                         range != null && path.startsWith("/range-forbidden-") -> "403 Forbidden"

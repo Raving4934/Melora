@@ -118,6 +118,31 @@ class DynamicCacheEvictorTest {
     }
 
     @Test
+    fun upgradeRetainsItsFallbackAcrossFillAndReopenButNotAfterPlayback() {
+        var fallback: String? = null
+        var limit = Long.MAX_VALUE
+        val evictor = DynamicCacheEvictor(isPlaybackFallback = { it == fallback }) { limit }
+        val cache = fakeCache(evictor, linkedMapOf("low" to 80L, "idle" to 100L), "unused")
+        evictor.attach(cache)
+        evictor.retain("high", "low")
+        evictor.retain("high", "low")
+        limit = 80L
+        evictor.trimNow(cache)
+        assertEquals(setOf("low"), cache.keys)
+        assertFalse(evictor.release("high", "low"))
+        evictor.clearAll(cache)
+        assertEquals(setOf("low"), cache.keys)
+        fallback = "low"
+        assertTrue(evictor.release("high", "low"))
+        evictor.clearAll(cache)
+        assertEquals(setOf("low"), cache.keys)
+        fallback = null
+        evictor.clearAll(cache)
+        assertTrue(cache.keys.isEmpty())
+        assertTrue(evictor.canWrite())
+    }
+
+    @Test
     fun qualityUpgradeReclaimsOnlyTheUnoccupiedLowerQualityCopy() {
         var playing: String? = null
         val evictor = DynamicCacheEvictor(isPlaying = { it == playing }) { Long.MAX_VALUE }
@@ -144,6 +169,7 @@ class DynamicCacheEvictorTest {
         setLength(lowerKey, 100L)
         setLength(betterKey, 200L)
         evictor.attach(cache)
+        evictor.retain(betterKey, lowerKey)
 
         assertFalse(evictor.discardSuperseded(cache, lowerKey, betterKey))
         assertEquals(319L, evictor.trackedBytes())
@@ -159,6 +185,7 @@ class DynamicCacheEvictorTest {
         evictor.release(lowerKey)
 
         assertTrue(evictor.discardSuperseded(cache, lowerKey, betterKey))
+        evictor.release(betterKey, lowerKey)
         assertFalse(cache.isCached(lowerKey, 0L, 100L))
         assertTrue(cache.isCached(betterKey, 0L, 199L))
         assertEquals(219L, evictor.trackedBytes())

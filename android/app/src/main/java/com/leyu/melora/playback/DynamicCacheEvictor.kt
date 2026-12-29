@@ -13,12 +13,14 @@ import java.io.IOException
 @androidx.annotation.OptIn(UnstableApi::class)
 class DynamicCacheEvictor(
     private val isPlaying: (String) -> Boolean = { false },
+    private val isPlaybackFallback: (String) -> Boolean = { false },
     private val onWrite: () -> Unit = {},
     private val onResourceChanged: (Cache, String) -> Unit = { _, _ -> },
     private val maxBytesProvider: () -> Long,
 ) : CacheEvictor {
     private val sizes = LinkedHashMap<String, Long>()
     private val activeResources = mutableMapOf<String, Int>()
+    private val fallbackResources = mutableMapOf<String, Int>()
     @Volatile
     private var currentBytes = 0L
     @Volatile
@@ -87,32 +89,35 @@ class DynamicCacheEvictor(
     }
 
     @Synchronized
-    internal fun retain(key: String) {
+    internal fun retain(key: String, fallback: String? = null) {
         activeResources[key] = (activeResources[key] ?: 0) + 1
+        if (fallback != null) fallbackResources[fallback] = (fallbackResources[fallback] ?: 0) + 1
     }
 
     /** 返回是否可能有先前因保护而无法回收的资源。 */
     @Synchronized
-    internal fun release(key: String): Boolean {
-        val holders = activeResources[key] ?: return false
-        if (holders > 1) {
-            activeResources[key] = holders - 1
-            return false
+    internal fun release(key: String, fallback: String? = null): Boolean {
+        fun drop(holders: MutableMap<String, Int>, id: String): Boolean {
+            val count = holders[id] ?: return false
+            if (count > 1) holders[id] = count - 1 else holders.remove(id)
+            return count == 1 && id in sizes
         }
-        activeResources.remove(key)
-        return blocked && key in sizes
+        val primaryReleased = drop(activeResources, key)
+        val fallbackReleased = fallback != null && drop(fallbackResources, fallback)
+        return blocked && (primaryReleased || fallbackReleased)
     }
 
     /** 音频缓冲不参与额度。只在全部可回收空间耗尽时暂停新分片落盘。 */
-    internal fun canWrite(): Boolean {
+    internal fun canWrite(requiredBytes: Long = 0L): Boolean {
         val max = maxBytesProvider()
-        return max > 0L && (!blocked || currentBytes < max)
+        return max > 0L && requiredBytes in 0L..max && (!blocked || currentBytes < max)
     }
 
     /** 删除旧版本前，在同一缓存锁内确认更高音质的整曲仍可用。 */
     internal fun discardSuperseded(target: Cache, lowerKey: String, betterKey: String): Boolean =
         withCacheLock(target) {
-            if (isProtected(lowerKey) || !target.isVerifiedUpgrade(lowerKey, betterKey)) return@withCacheLock false
+            // 新整曲已实测后即可替换兜底副本，仍在读旧文件的播放器或下载器除外。
+            if (isReading(lowerKey) || !target.isVerifiedUpgrade(lowerKey, betterKey)) return@withCacheLock false
             runCatching { target.removeResource(lowerKey) }
                 .onSuccess { onWrite() }
                 .onFailure { Log.w("AudioCacheStore", "无法移除已升级曲目的旧音质缓存", it) }
@@ -135,7 +140,7 @@ class DynamicCacheEvictor(
     }
 
     private fun discardInvalidIfIdleLocked(target: Cache, key: String) {
-        if (key !in invalidated || isProtected(key)) return
+        if (key !in invalidated || isReading(key)) return
         runCatching { target.removeResource(key) }
             .onSuccess {
                 invalidated = invalidated - key
@@ -219,5 +224,6 @@ class DynamicCacheEvictor(
         blocked = currentBytes >= max && sizes.keys.all(::isProtected)
     }
 
-    private fun isProtected(key: String): Boolean = key in activeResources || isPlaying(key)
+    private fun isReading(key: String): Boolean = key in activeResources || isPlaying(key)
+    private fun isProtected(key: String): Boolean = isReading(key) || key in fallbackResources || isPlaybackFallback(key)
 }
