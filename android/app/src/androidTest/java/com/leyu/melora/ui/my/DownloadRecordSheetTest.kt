@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
+import com.leyu.melora.playback.AudioSpecification
 import com.leyu.melora.playback.DownloadCenter
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.ThemeMode
@@ -45,11 +46,14 @@ class DownloadRecordSheetTest {
         fileName: String? = null,
         detail: String = "任务详情",
         fontScale: Float = 1f,
+        audioSpec: AudioSpecification? = null,
+        sourceQuality: String? = null,
     ) {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "sheet-song").put("name", "示例"))
         current.value = DownloadCenter.Record(
             id = song.uid, name = song.name, song = song, status = status, percent = 0,
             detail = detail, fileName = fileName, updatedAt = 0,
+            audioSpec = audioSpec, sourceQuality = sourceQuality,
         )
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
@@ -95,6 +99,27 @@ class DownloadRecordSheetTest {
         }
         compose.onNodeWithText(context.getString(R.string.audio_delete_cancel)).performClick()
         compose.runOnIdle { assertEquals(listOf("dismiss"), actions) }
+    }
+
+    @Test fun completedMasterDownloadSkipsRedownloadOnlyWhenTheSourceIsVerified() {
+        val previous = MeloraSettings.downloadQuality.value
+        try {
+            MeloraSettings.downloadQuality.value = "master"
+            show(
+                DownloadCenter.Status.Done, "示例.flac", "已下载（母带档 · 实际音质 flac24bit）",
+                audioSpec = AudioSpecification("audio/flac", 192_000, -1, 24),
+                sourceQuality = "master",
+            )
+            val redownload = compose.onNodeWithText("重新下载所选音质")
+            acrossThemes {
+                compose.onNodeWithText("立即播放").assertIsDisplayed()
+                redownload.assertDoesNotExist()
+            }
+            compose.runOnIdle { current.value = checkNotNull(current.value).copy(sourceQuality = null) }
+            redownload.assertIsDisplayed().assertHasClickAction()
+        } finally {
+            compose.runOnIdle { MeloraSettings.downloadQuality.value = previous }
+        }
     }
 
     @Test fun failedTaskWithAFileRequiresConfirmationInShortWindow() {

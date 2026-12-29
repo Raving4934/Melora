@@ -176,6 +176,7 @@ import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.downloadFailureDiagnostic
 import com.leyu.melora.playback.downloadFailureMessage
+import com.leyu.melora.playback.downloadQualityMatches
 import com.leyu.melora.playback.isCurrentDownload
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.CoverKind
@@ -2680,7 +2681,7 @@ internal fun DownloadRecordSheet(
                     if (isPlaying) DuotoneIcons.Pause else DuotoneIcons.Playback,
                     if (isPlaying) "暂停播放" else if (isCurrent) "继续播放" else "立即播放",
                 ) { closeSheet(onPlay) }
-                if (!com.leyu.melora.playback.downloadQualityMatches(record.audioSpec, selectedDownloadQuality)) {
+                if (!downloadQualityMatches(record.audioSpec, selectedDownloadQuality, record.sourceQuality)) {
                     SheetAction(DuotoneIcons.Download, "重新下载所选音质", "按下载设置保存，新旧版本分别保留") {
                         closeSheet(onRetry)
                     }
