@@ -74,14 +74,12 @@ internal class UsbAudioStream internal constructor(
         owner.closeStream(this)
     }
 
-    // 只从持有会话锁的所有者进入，统一按会话、流的顺序加锁。
+    // 关流失败时内核可能仍引用缓冲区，保留句柄直到连接关闭。
     @Synchronized
-    internal fun releaseNative(closeConnection: () -> Unit) {
-        if (!NativeUsbAudio.nativeCloseStream(handle, false)) {
-            closeConnection()
-            NativeUsbAudio.nativeCloseStream(handle, true)
-        }
+    internal fun releaseNative(connectionClosed: Boolean): Boolean {
+        if (!NativeUsbAudio.nativeCloseStream(handle, connectionClosed)) return false
         handle = 0L
+        return true
     }
 }
 
@@ -96,6 +94,7 @@ internal class UsbAudioDeviceSession internal constructor(
     private val dsdChoice = MutableStateFlow<DsdCarrier?>(null)
     val confirmedDsd = dsdChoice.asStateFlow()
     private var closed = false
+    private var pendingDisconnect: UsbAudioStream? = null
     @Volatile private var activeStream: UsbAudioStream? = null
     // 只串行化会话标记、直出确认和原子增益写入。阻塞的设备操作不持这把锁。
     internal val stateLock = Any()
@@ -249,33 +248,41 @@ internal class UsbAudioDeviceSession internal constructor(
 
     @Synchronized
     internal fun closeStream(stream: UsbAudioStream) {
-        if (activeStream !== stream) return
+        // 退出独占时，最后一条流随会话交给 USB 线程处理。
+        if (isClosing || activeStream !== stream) return
         activeStream = null
-        stream.releaseNative {
-            // 接口控制超时或内核未交还请求时，只关闭连接，避免重绑再次阻塞播放线程。
+        if (!stream.releaseNative(connectionClosed = false)) {
+            pendingDisconnect = stream
             beginClose()
-            closed = true
             UsbExclusiveAudio.onStreamFailure(this)
-            connection.close()
         }
     }
 
-    @Synchronized
     override fun close() {
         beginClose()
-        activeStream?.close()
-        if (closed) return
-        closed = true
-        // 必须在停流后、系统驱动重新接管前恢复；切歌关流不结束独占会话。
+        // 锁内只移交所有权。慢速控制请求不能让同时释放音轨的播放线程等锁。
+        val lastStream = synchronized(this) {
+            if (closed) return
+            closed = true
+            activeStream.also { activeStream = null }
+        }
+        val pending = pendingDisconnect ?: lastStream?.takeUnless { it.releaseNative(connectionClosed = false) }
         try {
             if (volumeChannel < 0 && unmuteMask == 0) return
             val restored = NativeUsbAudio.nativeRestoreVolume(
                 connection.fileDescriptor, descriptor.uacVersion, descriptor.acIface, descriptor.featureId,
                 volumeChannel, initialVolume.currentDbQ8, initialVolume.rightDbQ8, unmuteMask,
+                attenuationOnly = pending != null,
             )
             if (!restored) Log.w("UsbAudioDeviceSession", "USB 音量或静音状态未能确认恢复")
         } finally {
-            UsbAudioDeviceManager.releaseConnection(connection, claimedInterfaces)
+            if (pending == null) {
+                UsbAudioDeviceManager.releaseConnection(connection, claimedInterfaces)
+            } else {
+                // 连接仍有效时已尝试静音和衰减。直接断开以撤销未回收的请求，再释放原生内存。
+                connection.close()
+                pending.releaseNative(connectionClosed = true)
+            }
         }
     }
 

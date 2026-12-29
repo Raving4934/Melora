@@ -62,6 +62,7 @@ static struct {
     uint64_t gain_samples_checked;
     uint64_t silence_frames_checked;
     unsigned int feature_writes;
+    uint32_t feature_timeout_budget_ms;
     int16_t physical_volume[3];
     unsigned int muted_channels;
     bool no_hardware_gain;
@@ -83,6 +84,11 @@ static int simulate_feature_request(struct usbdevfs_ctrltransfer *ctl) {
     const int selector = ctl->wValue >> 8;
     const int channel = ctl->wValue & 0xff;
     assert(channel <= 2 && (selector == FU_VOLUME || selector == FU_MUTE));
+    usb.feature_timeout_budget_ms += ctl->timeout;
+    if (usb.scenario == PULL_DEVICE) {
+        errno = ENODEV;
+        return -1;
+    }
     if (selector == FU_VOLUME && (usb.no_hardware_gain ||
         (ctl->bRequestType == REQ_TYPE_CLASS_IF_IN && (usb.unreadable_volume & (1u << channel))))) {
         errno = EPIPE;
@@ -484,6 +490,20 @@ static void flush_restarts_with_empty_queue(void) {
     puts("USB flush: retained PCM interface, played only post-seek samples, released on paused close");
 }
 
+static void restore_after_failed_close(void) {
+    const int queued = usb.queued;
+    usb.failing_feature_channel = -1;
+    usb.physical_volume[1] = -3 * 256;
+    usb.physical_volume[2] = -40 * 256;
+    usb.feature_timeout_budget_ms = 0;
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -36 * 256, -36 * 256, 7, JNI_TRUE));
+    // Even when mute is confirmed, an unconfirmed stop cannot raise either channel.
+    assert(usb.muted_channels == 7);
+    assert(usb.physical_volume[1] == -36 * 256 && usb.physical_volume[2] == -40 * 256);
+    assert(usb.feature_timeout_budget_ms > 0 && usb.feature_timeout_budget_ms <= 300);
+    assert(usb.queued == queued);
+}
+
 static void interface_timeout(bool on_close) {
     const jlong handle = open_stream(HOLD_UNTIL_PAUSED, 48000, 2, DSD_OUT_PCM_FALLBACK);
     if (on_close) {
@@ -495,6 +515,7 @@ static void interface_timeout(bool on_close) {
     assert(!USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE));
     assert(atomic_load(&usb.stream->last_errno) == ETIMEDOUT && !usb.queued);
     assert(!USB_NATIVE(nativeStartStream)(NULL, NULL, handle));
+    restore_after_failed_close();
     assert(USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_TRUE));
     printf("PCM %s timeout: connection closed before release\n", on_close ? "paused close" : "start");
 }
@@ -521,6 +542,7 @@ static void transport_failure(const char *case_name, Scenario scenario, int expe
     const bool closed = USB_NATIVE(nativeCloseStream)(NULL, NULL, handle, JNI_FALSE) == JNI_TRUE;
     if (scenario == REAP_LOST) {
         assert(!closed && usb.queued > 0);
+        restore_after_failed_close();
         // Simulate the kernel still holding the addresses. These objects must
         // remain valid until the owner closes the connection.
         for (int i = 0; i < usb.queued; i++) {
@@ -821,29 +843,60 @@ static void hardware_volume_handoff(void) {
             assert(!USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, version, 0, 2, volume_stats[6]));
             assert(!usb.muted_channels && usb.physical_volume[ch] == -7680);
             assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, version, 0, 2,
-                ch, volume_stats[2], volume_stats[7], volume_stats[6]));
+                ch, volume_stats[2], volume_stats[7], volume_stats[6], JNI_FALSE));
             assert(usb.muted_channels == 5 && usb.physical_volume[ch] == -1024 && usb.physical_volume[2] == -2304);
         }
+
+        // The original gain was lower. A failed mute write must not leave the exclusive gain in place.
+        usb.unreadable_volume = 0;
+        usb.muted_channels = 0;
+        usb.failing_feature_channel = 2;
+        usb.physical_volume[0] = -3 * 256;
+        assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, version, 0, 2, 0, -36 * 256, 0, 4, JNI_FALSE));
+        assert(usb.physical_volume[0] == -36 * 256 && usb.muted_channels == 0);
+
+        // Attenuate the right channel even when the left requires a gain increase.
+        usb.failing_feature_channel = 0;
+        usb.physical_volume[1] = -40 * 256;
+        usb.physical_volume[2] = -3 * 256;
+        assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, version, 0, 2, 1, -36 * 256, -36 * 256, 1, JNI_FALSE));
+        assert(usb.physical_volume[1] == -40 * 256 && usb.physical_volume[2] == -36 * 256);
+
+        // An unreadable channel may be quieter than the snapshot. Only the readable channel can be restored.
+        usb.unreadable_volume = 4;
+        usb.physical_volume[1] = usb.physical_volume[2] = -3 * 256;
+        assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, version, 0, 2, 1, -36 * 256, -36 * 256, 1, JNI_FALSE));
+        assert(usb.physical_volume[1] == -36 * 256 && usb.physical_volume[2] == -3 * 256);
     }
+    usb.unreadable_volume = 0;
+    usb.failing_feature_channel = -1;
     // 写请求成功但实际增益未变时读回必须报错。
     usb.ignore_volume_writes = true;
-    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 0));
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 0, JNI_FALSE));
     usb.ignore_volume_writes = false;
     usb.failing_feature_channel = 2;
-    // 静音未能恢复时不能继续提高增益。
-    usb.muted_channels = 0;
-    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 4));
-    assert(usb.physical_volume[1] == -1024);
     // 交还与播放中的成对调节不同，不能因右声道拒绝而撤销左声道恢复。
-    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 0));
-    assert(usb.physical_volume[1] == -256 && usb.physical_volume[2] == -2304);
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -256, -512, 0, JNI_FALSE));
+    assert(usb.physical_volume[1] == -256 && usb.physical_volume[2] == -3 * 256);
     // 右声道拒绝解除静音且仍是静音时，不应阻止恢复独立的主音量。
     usb.muted_channels = 4;
-    usb.unreadable_volume = 0;
     usb.physical_volume[0] = -7680;
-    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 0, -1024, -1024, 4));
+    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 0, -1024, -1024, 4, JNI_FALSE));
     assert(usb.physical_volume[0] == -1024 && usb.muted_channels == 4);
-    puts("USB handoff: UAC1/2 master, stereo balance, mute first, partial failure and readback verified");
+
+    // Both channels can be restored within the fault path's full request budget.
+    usb.failing_feature_channel = -1;
+    usb.feature_timeout_budget_ms = 0;
+    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -36 * 256, -36 * 256, 7, JNI_TRUE));
+    assert(usb.physical_volume[1] == -36 * 256 && usb.physical_volume[2] == -36 * 256 && usb.muted_channels == 7);
+    assert(usb.feature_timeout_budget_ms > 0 && usb.feature_timeout_budget_ms <= 300);
+
+    usb.scenario = PULL_DEVICE;
+    usb.feature_timeout_budget_ms = 0;
+    usb.feature_writes = 0;
+    assert(!USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, 1, -36 * 256, -36 * 256, 7, JNI_TRUE));
+    assert(usb.feature_writes == 0 && usb.feature_timeout_budget_ms > 0 && usb.feature_timeout_budget_ms <= 300);
+    puts("USB handoff: UAC1/2 master, stereo balance, safe attenuation, failed readback and disconnect verified");
 }
 
 static void mute_only_feature_unit(void) {
@@ -860,7 +913,7 @@ static void mute_only_feature_unit(void) {
     assert(USB_NATIVE(nativeClearMutedChannels)(NULL, NULL, 999, 2, 0, 2, remaining) == 0);
     assert(usb.muted_channels == 0 && usb.feature_writes == 4);
     usb.feature_writes = 0;
-    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, -1, 0, 0, volume_stats[6]));
+    assert(USB_NATIVE(nativeRestoreVolume)(NULL, NULL, 999, 2, 0, 2, -1, 0, 0, volume_stats[6], JNI_FALSE));
     assert(usb.muted_channels == 5 && usb.feature_writes == 5);
     puts("USB mute-only: found muted master and right channel; retry touched only the remaining channel");
 }

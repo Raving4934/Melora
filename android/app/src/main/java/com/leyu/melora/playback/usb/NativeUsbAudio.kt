@@ -37,6 +37,7 @@ internal object NativeUsbAudio {
     external fun nativeRestoreVolume(
         fd: Int, uacVersion: Int, acIface: Int, featureId: Int,
         channel: Int, leftDbQ8: Int, rightDbQ8: Int, mutedChannels: Int,
+        attenuationOnly: Boolean,
     ): Boolean
 
     external fun nativeOpenStream(
