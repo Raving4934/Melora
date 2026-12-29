@@ -3,6 +3,7 @@ package com.leyu.melora.playback.sdk
 import android.content.Context
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.UserLibrary
+import java.lang.ref.WeakReference
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.pow
@@ -34,6 +35,7 @@ object Recommender {
     private const val DISCOVER_PLAYLISTS_KEY = "discover.home.playlists"
     private const val DISCOVER_BOOKS_KEY = "discover.home.books"
     private val guessFallbackBoards = listOf("93", "17", "16")
+    private val knownRecordings = KnownRecordings()
     private val refreshLock = Any()
     private var discoveryRefreshGeneration: Long? = null
 
@@ -81,7 +83,7 @@ object Recommender {
             buildMusicCandidates(
                 artistSeeds = discoveryArtistSeeds(4, 1, day),
                 fallbackBoards = listOf("16", "17", "93"),
-                known = knownMusicSongs(),
+                known = captureKnownSongs(),
                 search = { seed -> cachedSongSearch(context, "kw", seed, 1, 25, refresh) },
                 board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
                 day = day,
@@ -104,18 +106,13 @@ object Recommender {
             force = refresh, onCached = onCached,
         ) {
             buildGuessSongs(
-                known = knownMusicSongs(),
+                known = captureKnownSongs(),
                 fallbackBoards = guessFallbackBoards,
                 daily = { dailyForDay(context, day, refresh) },
                 artist = { orderSeed ->
-                    loadMusicArtistCandidates(
-                        context = context,
-                        favoriteWeight = 1,
-                        recentWeight = 4,
-                        refresh = refresh,
-                        day = day,
-                        orderSeed = orderSeed,
-                    )
+                    loadArtistCandidates(discoveryArtistSeeds(1, 4, day), orderSeed) { seed ->
+                        cachedSongSearch(context, "kw", seed, 1, 25, refresh)
+                    }
                 },
                 board = { boardId -> cachedBoardSongs(context, "kw", boardId, 1, refresh) },
                 previous = peekGuess().orEmpty(),
@@ -130,14 +127,14 @@ object Recommender {
         val targets = validSources(sources)
         val intentSeeds = distinctSearchSeeds(
             values = UserLibrary.searchHistory.value.take(3) +
-                UserLibrary.favoritePlaylists.value.filterNot(OnlinePlaylist::isBookAlbum).map { it.name }.take(2) +
-                artistSeeds(UserLibrary.favorites.value.musicOnly(), UserLibrary.recents.value.musicOnly(), 1, 1).take(2),
+                favoritePlaylistSeeds(2) +
+                artistSeeds(UserLibrary.favorites.value, UserLibrary.recents.value, 1, 1).take(2),
             limit = 5,
         )
         val hotSeeds = if (intentSeeds.isEmpty()) hotSearch(context, targets) else emptyList()
         val seeds = intentSeeds.ifEmpty { hotSeeds.take(3) }
         val candidates = searchSongsBySeeds(context, targets, seeds).toMutableList()
-        val excluded = knownMusicSongs()
+        val excluded = captureKnownSongs().invoke()
         var result = withContext(Dispatchers.Default) { diversifySongs(candidates, excluded, CARD_LIMIT, perArtist = 1) }
         if (result.size < CARD_LIMIT) {
             val seedKeys = seeds.mapTo(hashSetOf(), ::searchSeedKey)
@@ -163,7 +160,7 @@ object Recommender {
         val targets = validSources(sources)
         val seeds = (
             UserLibrary.searchHistory.value.take(3) +
-                UserLibrary.favoritePlaylists.value.filterNot(OnlinePlaylist::isBookAlbum).map { it.name }.take(3)
+                favoritePlaylistSeeds(3)
             ).filter(String::isNotBlank).distinct().take(5)
         return fillCollectionCards(searchPlaylistsBySeeds(context, targets, seeds), books = false) {
             hotPlaylists(context, targets, page = 2)
@@ -172,7 +169,7 @@ object Recommender {
 
     /** 搜索页听书猜你喜欢：优先找最近收听专辑的同类结果，专区目录负责冷启动。 */
     suspend fun searchAudiobooks(context: Context): List<OnlinePlaylist> {
-        val recentAlbums = bookAlbumSeeds().take(3)
+        val recentAlbums = bookAlbumSeeds(3)
         val searched = recentAlbums.flatMap { seed ->
             recoverOr(emptyList()) { KwBookApi.search(seed, 1).items }
         }
@@ -194,8 +191,8 @@ object Recommender {
         force = refresh, onCached = onCached,
     ) {
         val seeds = (
-            UserLibrary.favoritePlaylists.value.filterNot(OnlinePlaylist::isBookAlbum).map { it.name }.take(3) +
-                artistSeeds(emptyList(), UserLibrary.recents.value.musicOnly(), 0, 3).take(2)
+            favoritePlaylistSeeds(3) +
+                artistSeeds(emptyList(), UserLibrary.recents.value, 0, 3).take(2)
             ).filter(String::isNotBlank).distinct().take(4)
         val sources = listOf("kw", "kg", "tx")
         fillCollectionCards(discoverPlaylistsBySeeds(context, sources, seeds, refresh), books = false) {
@@ -216,7 +213,7 @@ object Recommender {
     ) {
         coroutineScope {
             val affinity = async {
-                parallel(bookAlbumSeeds().take(2)) { seed ->
+                parallel(bookAlbumSeeds(2)) { seed ->
                     refreshShared(baseKey("book-search", seed, 1), BASE_TTL_MS, refresh) {
                         KwBookApi.search(seed, 1).items
                     }
@@ -283,19 +280,6 @@ object Recommender {
         return roundRobinDistinct(groups, CARD_LIMIT, ::collectionCardKey)
     }
 
-    private suspend fun loadMusicArtistCandidates(
-        context: Context,
-        favoriteWeight: Int,
-        recentWeight: Int,
-        refresh: Boolean,
-        day: Long,
-        orderSeed: Long,
-    ): List<OnlineSong> = loadArtistCandidates(
-        artistSeeds = discoveryArtistSeeds(favoriteWeight, recentWeight, day),
-        orderSeed = orderSeed,
-        search = { seed -> cachedSongSearch(context, "kw", seed, 1, 25, refresh) },
-    )
-
     /** 歌手结果按偏好顺序轮询，各首检索结果都可参与最终选曲。 */
     private suspend fun loadArtistCandidates(
         artistSeeds: List<String>,
@@ -313,7 +297,7 @@ object Recommender {
 
     /** 猜你喜欢先并发准备 daily 与歌手候选；确定候选即使不扣 daily 也不足时，提前并发回退榜。 */
     internal suspend fun buildGuessSongs(
-        known: List<OnlineSong>,
+        known: suspend () -> RecordingIndex,
         fallbackBoards: List<String>,
         daily: suspend () -> List<OnlineSong>,
         artist: suspend (Long) -> List<OnlineSong>,
@@ -321,18 +305,18 @@ object Recommender {
         day: Long,
         previous: List<OnlineSong> = emptyList(),
     ): List<OnlineSong> = coroutineScope {
-        val shown = previous.takeIf { it.isNotEmpty() }?.let(::RecordingIndex)
+        val shown = previous.takeIf { it.isNotEmpty() }?.let { RecordingIndex(it.asSequence()) }
         val orderSeed = previous.fold(day) { seed, song -> seed * 31 + song.uid.hashCode() }
         val artistCandidates = async { artist(orderSeed) }
         val dailyCandidates = async { daily() }
-        val knownRecordings = RecordingIndex(known)
+        val excluded = known()
         val prefetchedFallback = async {
-            val selection = SongSelection(knownRecordings, SONG_LIMIT)
+            val selection = SongSelection(excluded, SONG_LIMIT)
             selection.add(artistCandidates.await(), PERSONALIZED_ARTIST_LIMIT, shown)
             if (selection.songs.size < SONG_LIMIT) loadFallbackCandidates(fallbackBoards, orderSeed, board) else null
         }
         val dailySongs = dailyCandidates.await()
-        selectMusic(artistCandidates.await(), SongSelection(knownRecordings, SONG_LIMIT, dailySongs), shown) {
+        selectMusic(artistCandidates.await(), SongSelection(excluded, SONG_LIMIT, dailySongs), shown) {
             prefetchedFallback.await() ?: loadFallbackCandidates(fallbackBoards, orderSeed, board)
         }
     }
@@ -348,14 +332,14 @@ object Recommender {
     internal suspend fun buildMusicCandidates(
         artistSeeds: List<String>,
         fallbackBoards: List<String>,
-        known: List<OnlineSong>,
+        known: suspend () -> RecordingIndex,
         search: suspend (String) -> List<OnlineSong>,
         board: suspend (String) -> List<OnlineSong>,
         day: Long,
         retained: List<OnlineSong> = emptyList(),
     ): List<OnlineSong> {
         val artistCandidates = loadArtistCandidates(artistSeeds, day, search)
-        val selection = SongSelection(RecordingIndex(known), SONG_LIMIT, retained = retained)
+        val selection = SongSelection(known(), SONG_LIMIT, retained = retained)
         return selectMusic(artistCandidates, selection) { loadFallbackCandidates(fallbackBoards, day, board) }
     }
 
@@ -491,16 +475,23 @@ object Recommender {
     private fun validSources(sources: List<String>): List<String> =
         sources.filter { it in PlatformSource.musicIds }.distinct().ifEmpty { listOf(PlatformSource.Kuwo.id) }
 
-    private fun knownMusicSongs(): List<OnlineSong> =
-        UserLibrary.favorites.value.musicOnly() + UserLibrary.recents.value.musicOnly()
+    private fun captureKnownSongs(): suspend () -> RecordingIndex {
+        val favorites = UserLibrary.favorites.value
+        val recents = UserLibrary.recents.value
+        return { withContext(Dispatchers.Default) { knownRecordings.capture(favorites, recents) } }
+    }
 
-    private fun bookAlbumSeeds(): List<String> =
-        (UserLibrary.recents.value + UserLibrary.favorites.value)
-            .asSequence()
+    private fun favoritePlaylistSeeds(limit: Int): List<String> =
+        UserLibrary.favoritePlaylists.value.asSequence().filterNot(OnlinePlaylist::isBookAlbum)
+            .map(OnlinePlaylist::name).take(limit).toList()
+
+    private fun bookAlbumSeeds(limit: Int): List<String> =
+        sequenceOf(UserLibrary.recents.value, UserLibrary.favorites.value).flatten()
             .filter(OnlineSong::isBookChapter)
             .map { it.albumName.trim() }
             .filter(String::isNotBlank)
             .distinct()
+            .take(limit)
             .toList()
 
     private fun distinctSearchSeeds(values: Iterable<String>, limit: Int): List<String> {
@@ -520,11 +511,11 @@ object Recommender {
 
     internal fun diversifySongs(
         candidates: List<OnlineSong>,
-        excluded: List<OnlineSong>,
+        excluded: RecordingIndex,
         limit: Int,
         perArtist: Int = 2,
     ): List<OnlineSong> {
-        val selection = SongSelection(RecordingIndex(excluded), limit)
+        val selection = SongSelection(excluded, limit)
         for (artistLimit in perArtist..maxOf(perArtist, 2)) {
             selection.add(candidates, artistLimit)
         }
@@ -538,7 +529,7 @@ object Recommender {
         retained: List<OnlineSong> = emptyList(),
     ) {
         val songs = ArrayList<OnlineSong>(limit).apply { addAll(retained) }
-        private val used = RecordingIndex(blocked + retained)
+        private val used = RecordingIndex(sequenceOf(blocked, retained).flatten())
         private val artistCounts = retained.groupingBy(::primaryArtist).eachCount().toMutableMap()
 
         private fun primaryArtist(song: OnlineSong) =
@@ -562,7 +553,22 @@ object Recommender {
         }
     }
 
-    private class RecordingIndex(initial: List<OnlineSong>) {
+    /** 收藏快照按引用复用。缓存可以随 GC 回收，最近播放变化时无需失效收藏索引。 */
+    internal class KnownRecordings {
+        private var cached: Pair<WeakReference<List<OnlineSong>>, WeakReference<RecordingIndex>>? = null
+
+        @Synchronized
+        fun capture(favorites: List<OnlineSong>, recents: List<OnlineSong>): RecordingIndex {
+            val index = cached?.takeIf { it.first.get() === favorites }?.second?.get()
+                ?: RecordingIndex(favorites.musicEntries()).also { cached = WeakReference(favorites) to WeakReference(it) }
+            return RecordingIndex(recents.musicEntries(), index)
+        }
+    }
+
+    internal class RecordingIndex(
+        initial: Sequence<OnlineSong> = emptySequence(),
+        private val favorites: RecordingIndex? = null,
+    ) {
         private val uids = HashSet<String>()
         private val byTitle = HashMap<String, MutableList<OnlineSong>>()
 
@@ -571,6 +577,7 @@ object Recommender {
         }
 
         fun contains(song: OnlineSong, title: String): Boolean = song.uid in uids ||
+            favorites?.contains(song, title) == true ||
             byTitle[title]?.any { SourceResolver.alternativeScore(it, song) != null } == true
 
         fun add(song: OnlineSong, title: String) {
@@ -610,8 +617,8 @@ object Recommender {
                 .forEach { add(it.singer to 0.15) }
         }
         return artistSeeds(
-            UserLibrary.favorites.value.musicOnly(),
-            UserLibrary.recents.value.musicOnly(),
+            UserLibrary.favorites.value,
+            UserLibrary.recents.value,
             favoriteWeight,
             recentWeight,
             day,
@@ -639,8 +646,8 @@ object Recommender {
                 scores[key] = (scores[key] ?: 0.0) + weight
             }
         }
-        favorites.take(80).forEachIndexed { index, song -> add(song.singer, favoriteWeight * 0.5.pow(index / 60.0)) }
-        recents.take(40).forEachIndexed { index, song -> add(song.singer, recentWeight * 0.5.pow(index / 10.0)) }
+        favorites.musicEntries().take(80).forEachIndexed { index, song -> add(song.singer, favoriteWeight * 0.5.pow(index / 60.0)) }
+        recents.musicEntries().take(40).forEachIndexed { index, song -> add(song.singer, recentWeight * 0.5.pow(index / 10.0)) }
         affinities.forEach { (credit, weight) -> add(credit, favoriteWeight * weight) }
         val ranked = scores.entries.sortedByDescending { it.value }.map { names.getValue(it.key) }
         if (day == null || ranked.size <= 4) return ranked.take(4)
@@ -648,6 +655,8 @@ object Recommender {
         val exploration = ranked.drop(3).take(5)
         return ranked.take(3) + exploration[Math.floorMod(day, exploration.size.toLong()).toInt()]
     }
+
+    private fun List<OnlineSong>.musicEntries() = asSequence().filterNot(OnlineSong::isBookChapter)
 
     private fun normalize(value: String): String =
         value.lowercase().replace(Regex("[\\s'\\.,，&\"、()（）`~\\-<>|\\[\\]!！/]"), "")

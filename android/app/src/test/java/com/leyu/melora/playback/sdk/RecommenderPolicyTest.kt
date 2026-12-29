@@ -17,7 +17,7 @@ class RecommenderPolicyTest {
             song("5", "D"),
         )
 
-        val result = Recommender.diversifySongs(candidates, excluded = listOf(song("5", "D")), limit = 6, perArtist = 1)
+        val result = Recommender.diversifySongs(candidates, excluded = Recommender.RecordingIndex(sequenceOf(song("5", "D"))), limit = 6, perArtist = 1)
 
         assertEquals(listOf("kw_1", "kw_4", "kw_2"), result.map { it.uid })
         assertFalse(result.any { it.isBookChapter })
@@ -31,9 +31,40 @@ class RecommenderPolicyTest {
         val cover = song("cover", "其他歌手", name = "同一首歌")
         val duplicate = song("duplicate", "其他歌手", source = "wy", name = "同一首歌")
 
-        val result = Recommender.diversifySongs(listOf(original, live, cover, duplicate), listOf(known), limit = 6)
+        val result = Recommender.diversifySongs(listOf(original, live, cover, duplicate), Recommender.RecordingIndex(sequenceOf(known)), limit = 6)
 
         assertEquals(listOf(live, cover), result)
+    }
+
+    @Test
+    fun `favorite index survives a playback update and changes with the favorite snapshot`() {
+        val favorite = song("favorite", "歌手", source = "tx", name = "同一首歌")
+        var reads = 0
+        val favorites = object : AbstractList<OnlineSong>() {
+            override val size = 1
+            override fun get(index: Int): OnlineSong = favorite.also { reads++ }
+        }
+        val alternative = song("alternative", "歌手", name = "同一首，歌")
+        val oldRecent = song("old", "A")
+        val newRecent = song("new", "B")
+        val chapter = song("old", "A", isBook = true)
+        val candidates = listOf(alternative, oldRecent, newRecent)
+        val known = Recommender.KnownRecordings()
+        fun select(favorites: List<OnlineSong>, recents: List<OnlineSong>) =
+            Recommender.diversifySongs(candidates, known.capture(favorites, recents), limit = 6)
+
+        val first = known.capture(favorites, listOf(oldRecent))
+        assertEquals(listOf(oldRecent), select(favorites, listOf(newRecent, chapter)))
+        assertEquals(1, reads)
+        assertEquals(listOf(alternative, oldRecent), select(emptyList(), listOf(newRecent)))
+        assertEquals(listOf(newRecent), Recommender.diversifySongs(candidates, first, limit = 6))
+    }
+
+    @Test
+    fun `chapters do not consume the capped music affinity slots`() {
+        val chapters = List(80) { song("book-$it", "Book $it", isBook = true) }
+        val input = chapters + listOf(song("song", "Song Artist"))
+        assertEquals(listOf("Song Artist"), Recommender.artistSeeds(input, chapters, 4, 1))
     }
 
     @Test

@@ -79,7 +79,7 @@ class RecommenderLoadingTest {
             Recommender.buildMusicCandidates(
                 artistSeeds = artistSeeds,
                 fallbackBoards = fallbackBoards,
-                known = emptyList(),
+                known = { Recommender.RecordingIndex() },
                 search = { seed ->
                     synchronized(artistStarted) {
                         artistStarted += seed
@@ -123,7 +123,7 @@ class RecommenderLoadingTest {
             Recommender.buildMusicCandidates(
                 artistSeeds = listOf("artist-a", "artist-b"),
                 fallbackBoards = emptyList(),
-                known = emptyList(),
+                known = { Recommender.RecordingIndex() },
                 search = {
                     started.complete(Unit)
                     release.await()
@@ -150,7 +150,7 @@ class RecommenderLoadingTest {
 
         val result = async {
             Recommender.buildGuessSongs(
-                known = emptyList(),
+                known = { Recommender.RecordingIndex() },
                 fallbackBoards = listOf("16"),
                 daily = {
                     dailyStarted.complete(Unit)
@@ -190,7 +190,7 @@ class RecommenderLoadingTest {
         val dailyCancelled = CompletableDeferred<Unit>()
         val result = async {
             Recommender.buildGuessSongs(
-                known = emptyList(),
+                known = { Recommender.RecordingIndex() },
                 fallbackBoards = emptyList(),
                 daily = {
                     dailyStarted.complete(Unit)
@@ -310,7 +310,7 @@ class RecommenderLoadingTest {
         val daily = (1..30).map { song("daily-$it", "daily-$it") }
         val validAfterDaily = (31..60).map { song("valid-$it", "valid-$it") }
         val result = Recommender.buildGuessSongs(
-            known = emptyList(),
+            known = { Recommender.RecordingIndex() },
             fallbackBoards = listOf("16"),
             daily = { daily },
             artist = { daily + validAfterDaily },
@@ -326,7 +326,7 @@ class RecommenderLoadingTest {
         val candidates = (1..40).map { song("valid-$it", "artist-$it") }
         var requests = 0
         val result = Recommender.buildGuessSongs(
-            known = emptyList(),
+            known = { Recommender.RecordingIndex() },
             fallbackBoards = listOf("16", "17", "93"),
             daily = { emptyList() },
             artist = { candidates },
@@ -344,7 +344,7 @@ class RecommenderLoadingTest {
         val boards = listOf("93", "17", "16")
         val called = mutableSetOf<String>()
         val result = Recommender.buildGuessSongs(
-            known = emptyList(),
+            known = { Recommender.RecordingIndex() },
             fallbackBoards = boards,
             daily = { daily },
             artist = { daily + kept },
@@ -370,7 +370,7 @@ class RecommenderLoadingTest {
         val result = Recommender.buildMusicCandidates(
             artistSeeds = listOf("(G)I-DLE"),
             fallbackBoards = emptyList(),
-            known = candidates.take(8),
+            known = { Recommender.RecordingIndex(candidates.asSequence().take(8)) },
             search = { listOf(unrelated) + candidates },
             board = { emptyList() },
             day = 20_000L,
@@ -386,7 +386,7 @@ class RecommenderLoadingTest {
         suspend fun recommendations(day: Long) = Recommender.buildMusicCandidates(
             artistSeeds = emptyList(),
             fallbackBoards = listOf("16"),
-            known = emptyList(),
+            known = { Recommender.RecordingIndex() },
             search = { emptyList() },
             board = { boardSongs },
             day = day,
@@ -407,7 +407,7 @@ class RecommenderLoadingTest {
         val daily = OnlineSong(JSONObject(dailyCopy.raw.toString()).put("source", "tx"))
 
         val result = Recommender.buildGuessSongs(
-            known = emptyList(),
+            known = { Recommender.RecordingIndex() },
             fallbackBoards = listOf("16"),
             daily = { listOf(daily) },
             artist = { listOf(oldArtist, newArtist, dailyCopy) },
@@ -423,7 +423,7 @@ class RecommenderLoadingTest {
     fun `consecutive guess refreshes rotate a large pool beyond two alternating batches`() = runBlocking {
         val boardSongs = (1..140).map { song("$it", "Artist $it") }
         suspend fun guess(previous: List<OnlineSong>) = Recommender.buildGuessSongs(
-            known = emptyList(),
+            known = { Recommender.RecordingIndex() },
             fallbackBoards = listOf("93"),
             daily = { emptyList() },
             artist = { emptyList() },
