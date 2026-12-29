@@ -982,7 +982,7 @@ object PlaybackController {
 
     internal fun handlePlayerError(
         error: PlaybackException,
-        isConnected: (Context) -> Boolean = NetworkState::isConnected,
+        playbackLink: (Context) -> NetworkState.PlaybackLink = NetworkState::playbackLink,
     ) {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
@@ -1043,8 +1043,9 @@ object PlaybackController {
                 }
                 return@launch
             }
-            // 连接中断不代表资源失效。仅在当前失败项仍有播放意图时等待，禁止恢复旧队列或覆盖暂停。
-            if (context != null && error.needsPlaybackNetwork(resolution) && !isConnected(context)) {
+            val link = context?.takeIf { error.needsPlaybackNetwork(resolution) }?.let(playbackLink)
+            // 没有可用链路时保留原先的换源计划和播放进度。
+            if (context != null && link == NetworkState.PlaybackLink.Offline) {
                 val deadline = SystemClock.elapsedRealtime() + 30_000L
                 showMessage("网络已断开，正在等待恢复…", Kind.Recovery)
                 waitingForNetwork = true
@@ -1056,7 +1057,7 @@ object PlaybackController {
                         if (SystemClock.elapsedRealtime() >= deadline) {
                             return@launch player.pauseAfterFailure("网络未恢复，点击播放重试")
                         }
-                    } while (!isConnected(context))
+                    } while (playbackLink(context) == NetworkState.PlaybackLink.Offline)
                 } finally {
                     if (generation == recoveryGeneration) waitingForNetwork = false
                 }
@@ -1067,7 +1068,10 @@ object PlaybackController {
             if (resolution != null) {
                 error.retryNetworkSource(slot, resolution)?.let { return@launch prepare(it) }
             }
-            if (isCurrent()) player.advanceAfterFailure(error)
+            if (!isCurrent()) return@launch
+            if (link == NetworkState.PlaybackLink.Unvalidated) {
+                player.pauseAfterFailure("当前网络无法连接音源，点击播放重试")
+            } else player.advanceAfterFailure(error)
         }
     }
 

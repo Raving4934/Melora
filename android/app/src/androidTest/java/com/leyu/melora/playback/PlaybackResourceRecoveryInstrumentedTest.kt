@@ -24,6 +24,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.NetworkState.PlaybackLink
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.SourceResolver
 import com.leyu.melora.playback.sdk.LxScriptPool
@@ -43,6 +44,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -102,6 +104,41 @@ class PlaybackResourceRecoveryInstrumentedTest {
         assertEquals(2, source.failedOpens.get())
     }
 
+    @Test fun unvalidatedNetworkReachesBackupWithoutLosingPosition() {
+        val primary = "lx:fixture:primary"
+        val backup = "lx:fixture:backup"
+        val requests = CopyOnWriteArrayList<String>()
+        withPlayer(failures = 0, playbackLink = { PlaybackLink.Unvalidated }, openResource = { slot, period ->
+            val retry = slot.beginPeriod(period) as? TrackRegistry.NextSource.Retry
+            val resource = if (primary in retry?.resources.orEmpty()) backup else primary
+            requests += resource
+            slot.publish(period, TrackRegistry.Resolution("320k", resource))
+            if (resource == primary) throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+        }) { player, controller, _, uid ->
+            main { controller.seekTo(0, 7500); controller.prepare(); controller.play() }
+            await { player.isPlaying }
+            main {
+                assertEquals(uid, player.currentMediaItem?.mediaId)
+                assertTrue(player.currentPosition >= 7400)
+            }
+            assertEquals(listOf(primary, backup), requests.take(2))
+        }
+    }
+
+    @Test fun unvalidatedNetworkExhaustsTheSameRetryBudgetAndKeepsCurrentItem() {
+        withPlayer(failures = 10, playbackLink = { PlaybackLink.Unvalidated }) { player, controller, source, uid ->
+            main { controller.seekTo(0, 7500); controller.prepare(); controller.play() }
+            await { controller.playerError != null && !controller.playWhenReady }
+            main {
+                assertEquals(uid, player.currentMediaItem?.mediaId)
+                assertEquals(7500L, player.currentPosition)
+                assertEquals(2, player.mediaItemCount)
+                assertEquals("当前网络无法连接音源，点击播放重试", PlaybackController.state.value.playbackFailure)
+            }
+            assertEquals(3, source.failedOpens.get())
+        }
+    }
+
     @Test fun pauseBeforeLateFailurePreventsRetryAndSkip() = withPlayer(2, holdFailure = true) { player, controller, source, uid ->
         main { controller.prepare(); controller.play() }
         assertTrue(source.entered.await(3, TimeUnit.SECONDS))
@@ -117,14 +154,14 @@ class PlaybackResourceRecoveryInstrumentedTest {
     }
 
     @Test fun reconnectKeepsTheSamePlayableItemAndProgress() {
-        val connected = AtomicBoolean(false)
-        withPlayer(failures = 0, isConnected = { connected.get() }) { player, controller, source, uid ->
+        val link = AtomicReference(PlaybackLink.Offline)
+        withPlayer(failures = 0, playbackLink = link::get) { player, controller, source, uid ->
             main { controller.seekTo(0, 7500); controller.prepare(); controller.play() }
             await { controller.playerError != null || controller.currentMediaItemIndex > 0 }
             main {
                 assertEquals(uid, player.currentMediaItem?.mediaId)
                 assertEquals(1, source.failedOpens.get())
-                connected.set(true)
+                link.set(PlaybackLink.Unvalidated)
             }
             await { player.isPlaying }
             main {
@@ -136,28 +173,29 @@ class PlaybackResourceRecoveryInstrumentedTest {
     }
 
     @Test fun reconnectDuringBackupResolutionKeepsTheFailedResourceExcluded() {
-        val connected = AtomicBoolean(true)
+        val link = AtomicReference(PlaybackLink.Validated)
         val firstBackupOpen = AtomicBoolean(true)
         val primary = "lx:fixture:primary"
         val backup = "lx:fixture:backup"
         val requests = CopyOnWriteArrayList<String>()
-        withPlayer(failures = 0, isConnected = connected::get, openResource = { slot, period ->
+        withPlayer(failures = 0, playbackLink = link::get, openResource = { slot, period ->
             val retry = slot.beginPeriod(period) as? TrackRegistry.NextSource.Retry
             val resource = if (primary in retry?.resources.orEmpty()) backup else primary
             requests += resource
             if (resource == backup && firstBackupOpen.getAndSet(false)) {
-                connected.set(false)
+                link.set(PlaybackLink.Offline)
                 throw DataSourceException(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
             }
             slot.publish(period, TrackRegistry.Resolution("320k", resource))
             if (resource == primary) throw IOException("原资源持续读取失败")
         }) { player, controller, _, uid ->
             main { controller.seekTo(0, 7500); controller.prepare(); controller.play() }
-            await { !connected.get() && controller.playerError?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED }
+            await { link.get() == PlaybackLink.Offline &&
+                controller.playerError?.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED }
             main {
                 publishWithoutCatalog()
                 assertTrue(PlaybackController.state.value.buffering)
-                connected.set(true)
+                link.set(PlaybackLink.Validated)
             }
             await { player.isPlaying }
             main {
@@ -170,8 +208,8 @@ class PlaybackResourceRecoveryInstrumentedTest {
     }
 
     @Test fun switchingItemsWhileOfflineRetiresThePendingRecovery() {
-        val connected = AtomicBoolean(false)
-        withPlayer(failures = 0, isConnected = { connected.get() }) { player, controller, source, _ ->
+        val link = AtomicReference(PlaybackLink.Offline)
+        withPlayer(failures = 0, playbackLink = link::get) { player, controller, source, _ ->
             main { controller.prepare(); controller.play() }
             await { controller.playerError != null || controller.currentMediaItemIndex > 0 }
             main {
@@ -179,7 +217,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 PlaybackController.next()
             }
             await { player.isPlaying && player.currentMediaItemIndex == 1 }
-            connected.set(true)
+            link.set(PlaybackLink.Validated)
             Thread.sleep(1200)
             main {
                 assertEquals("next", player.currentMediaItem?.mediaId)
@@ -190,8 +228,8 @@ class PlaybackResourceRecoveryInstrumentedTest {
     }
 
     @Test fun seekingWhileOfflineUsesOnlyTheLastPositionAfterReconnect() {
-        val connected = AtomicBoolean(false)
-        withPlayer(failures = 0, isConnected = { connected.get() }) { player, controller, source, uid ->
+        val link = AtomicReference(PlaybackLink.Offline)
+        withPlayer(failures = 0, playbackLink = link::get) { player, controller, source, uid ->
             main { controller.prepare(); controller.play() }
             await { controller.playerError != null || controller.currentMediaItemIndex > 0 }
             main {
@@ -201,7 +239,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 PlaybackController.seekTo(11_000, play = true)
             }
             await { player.currentPosition == 11_000L }
-            connected.set(true)
+            link.set(PlaybackLink.Validated)
             await { player.isPlaying }
             main {
                 assertEquals(uid, player.currentMediaItem?.mediaId)
@@ -212,13 +250,13 @@ class PlaybackResourceRecoveryInstrumentedTest {
     }
 
     @Test fun pauseWhileOfflinePreventsLateReconnectFromResuming() {
-        val connected = AtomicBoolean(false)
-        withPlayer(failures = 0, isConnected = { connected.get() }) { player, controller, source, uid ->
+        val link = AtomicReference(PlaybackLink.Offline)
+        withPlayer(failures = 0, playbackLink = link::get) { player, controller, source, uid ->
             main { controller.prepare(); controller.play() }
             await { controller.playerError != null || controller.currentMediaItemIndex > 0 }
             main { PlaybackController.toggle() }
             await { !player.playWhenReady }
-            connected.set(true)
+            link.set(PlaybackLink.Validated)
             Thread.sleep(1200)
             main {
                 assertEquals(uid, player.currentMediaItem?.mediaId)
@@ -230,8 +268,8 @@ class PlaybackResourceRecoveryInstrumentedTest {
     }
 
     @Test fun sessionStopWhileOfflinePreventsLateReconnectFromResuming() {
-        val connected = AtomicBoolean(false)
-        withPlayer(failures = 0, isConnected = connected::get, externalCommands = true) { player, controller, source, uid ->
+        val link = AtomicReference(PlaybackLink.Offline)
+        withPlayer(failures = 0, playbackLink = link::get, externalCommands = true) { player, controller, source, uid ->
             main { controller.prepare(); controller.play() }
             await { controller.playerError != null }
             main {
@@ -240,7 +278,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 controller.stop()
             }
             await { !player.playWhenReady }
-            connected.set(true)
+            link.set(PlaybackLink.Validated)
             Thread.sleep(1200)
             main {
                 assertEquals(uid, player.currentMediaItem?.mediaId)
@@ -717,7 +755,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
         preview: Boolean = false,
         catalogInterval: String = "00:00",
         resolveLocalFiles: Boolean = false,
-        isConnected: () -> Boolean = { true },
+        playbackLink: () -> PlaybackLink = { PlaybackLink.Validated },
         externalCommands: Boolean = false,
         openResource: ((TrackRegistry.Slot, Long) -> Unit)? = null,
         test: (ExoPlayer, MediaController, Resources, String) -> Unit,
@@ -725,7 +763,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
         val song = OnlineSong(JSONObject().put("source", "kw").put("songmid", "recovery-${System.nanoTime()}")
             .put("name", "Fixture").put("singer", "Fixture Artist").put("interval", catalogInterval))
         val track = UiTrack.fromOnline(song)
-        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview, isConnected, openResource)
+        val resources = Resources(track.uid, failures, repeatResource, holdFailure, preview, playbackLink, openResource)
         val fixtureSource = DataSource.Factory { resources.newSource() }
         val source = if (resolveLocalFiles) MeloraDataSourceFactory(context, fixtureSource) else fixtureSource
         val factory = ProgressiveMediaSource.Factory(source)
@@ -763,7 +801,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                 state.value = PlayerUiState(current = track, queue = listOf(track))
                 controller.addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
-                        PlaybackController.handlePlayerError(error) { isConnected() }
+                        PlaybackController.handlePlayerError(error) { playbackLink() }
                     }
                 })
                 player.repeatMode = repeatMode
@@ -803,7 +841,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
 
     private class Resources(
         val uid: String, val failures: Int, val repeatResource: Boolean, val holdFailure: Boolean,
-        val preview: Boolean, val isConnected: () -> Boolean, val openResource: ((TrackRegistry.Slot, Long) -> Unit)?,
+        val preview: Boolean, val playbackLink: () -> PlaybackLink, val openResource: ((TrackRegistry.Slot, Long) -> Unit)?,
     ) {
         val failedOpens = AtomicInteger()
         val entered = CountDownLatch(1)
@@ -839,7 +877,7 @@ class PlaybackResourceRecoveryInstrumentedTest {
                             it.beginPeriod(period)
                             it.publish(period, TrackRegistry.Resolution("320k", resourceId, fromCompleteCache = cachedClip))
                         }
-                        if (!isConnected() || attempt < failures) {
+                        if (playbackLink() == PlaybackLink.Offline || attempt < failures) {
                             entered.countDown()
                             check(release.await(5, TimeUnit.SECONDS)) { "fixture wait expired" }
                             failedOpens.incrementAndGet()

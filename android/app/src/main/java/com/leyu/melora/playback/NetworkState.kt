@@ -14,34 +14,38 @@ internal val sharedNetworkClient by lazy { okhttp3.OkHttpClient() }
 
 /** 网络类型感知：按当前链路（WiFi/移动网络）自动选择播放音质。 */
 object NetworkState {
+    internal enum class PlaybackLink { Offline, Unvalidated, Validated }
+
+    private fun activeCapabilities(context: Context): NetworkCapabilities? {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        return manager.getNetworkCapabilities(manager.activeNetwork ?: return null)
+    }
+
     fun isWifi(context: Context): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork ?: return false) ?: return false
+        val caps = activeCapabilities(context) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     fun isCellular(context: Context): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val caps = manager.getNetworkCapabilities(network) ?: return false
+        val caps = activeCapabilities(context) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
-    fun isConnected(context: Context): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val caps = manager.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+    fun isConnected(context: Context): Boolean = playbackLink(context) == PlaybackLink.Validated
+
+    /** 系统尚未验证互联网时，活跃链路仍可能访问音源。 */
+    internal fun playbackLink(context: Context): PlaybackLink {
+        val caps = activeCapabilities(context) ?: return PlaybackLink.Offline
+        return if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) PlaybackLink.Validated else PlaybackLink.Unvalidated
     }
 
     /** 后台整曲补齐仅允许系统明确标记为非计费的网络。 */
     fun isUnmetered(context: Context): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val caps = manager.getNetworkCapabilities(network) ?: return false
+        val caps = activeCapabilities(context) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
