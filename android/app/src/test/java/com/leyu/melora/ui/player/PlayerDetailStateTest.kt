@@ -2,7 +2,7 @@ package com.leyu.melora.ui.player
 
 import androidx.compose.runtime.saveable.SaverScope
 import com.leyu.melora.playback.sdk.OnlinePlaylist
-import com.leyu.melora.playback.sdk.OnlineSong
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -12,7 +12,9 @@ class PlayerDetailStateTest {
     private val saver = playerDetailSaver("kw_first", collapsed = false)
     private val scope = SaverScope { it is String }
 
-    private fun save(target: FullPlayerDetailTarget): String = with(saver) { checkNotNull(scope.save(target)) }
+    private fun save(target: FullPlayerDetailTarget): String = with(saver) {
+        checkNotNull(scope.save(target))
+    }
 
     @Test fun restoresAlbumAndArtistIdentityAndDisplayMetadata() {
         val album = SongsCollection(
@@ -34,22 +36,17 @@ class PlayerDetailStateTest {
         assertEquals(target.value.raw.toString(), restored.value.raw.toString())
     }
 
-    @Test fun savesOnlySimilarSongQueryMetadata() {
-        val target = FullPlayerDetailTarget.Similar(OnlineSong(
-            JSONObject().put("source", "local").put("songmid", "seed").put("name", "原曲")
-                .put("singer", "测试歌手").put("albumName", "原唱片").put("year", 2020).put("interval", "03:12")
-                .put("lyrics", "临时歌词").put("localUri", "content://fixture/audio/1"),
-        ))
-        val state = save(target)
-        val restored = saver.restore(state) as FullPlayerDetailTarget.Similar
-        assertEquals("local_seed", restored.value.audioUid)
-        assertEquals("测试歌手", restored.value.singer)
-        assertEquals("原唱片", restored.value.albumName)
-        assertEquals(2020, restored.value.year)
-        assertEquals("03:12", restored.value.interval)
-        assertEquals(false, restored.value.raw.has("lyrics"))
-        assertEquals(false, restored.value.raw.has("localUri"))
-        assertNull(saver.restore(state.replace("测试歌手", "未知歌手")))
+    @Test fun restoresOnlyTheFirstValidDetailFromAnOlderPath() {
+        val album = FullPlayerDetailTarget.Collection(
+            SongsCollection("专辑", "收录歌曲", "专辑", "kw", albumId = "fixture"),
+        )
+        val page = JSONObject(save(album)).apply { remove("track") }
+        val path = JSONArray().put(page).put(JSONObject().put("removed", true))
+        val state = JSONObject().put("track", "kw_first").put("pages", path)
+        assertEquals(album, saver.restore(state.toString()))
+        path.put(0, JSONObject().put("removed", true))
+        path.put(1, page)
+        assertNull(saver.restore(state.toString()))
     }
 
     @Test fun doesNotRestoreAfterSwitchingTrackOrCollapsing() {

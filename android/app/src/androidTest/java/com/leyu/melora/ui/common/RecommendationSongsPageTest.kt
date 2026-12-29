@@ -124,12 +124,11 @@ class RecommendationSongsPageTest {
 
     @Test fun exposureScopeExcludesNewSongsAndUnrelatedQueues() {
         assertEquals(
-            listOf(true, true, true, true, false, false),
+            listOf(true, true, true, false, false),
             listOf(
                 RecommendationSongs.Daily.queueId,
                 RecommendationSongs.Guess.queueId,
                 Recommender.ROAM_QUEUE_ID,
-                SIMILAR_SONGS_QUEUE_PREFIX + rows.first().audioUid,
                 RecommendationSongs.New.queueId,
                 "playlist.test.1",
             ).map(String::tracksRecommendationExposure),

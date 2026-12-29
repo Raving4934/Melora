@@ -135,17 +135,6 @@ class RecommenderPolicyTest {
         }
     }
 
-    @Test fun relatedSongsUseAlbumAndCreditsWithoutRepeatingTheAnchor() {
-        val anchor = song("1", "A", album = "专辑")
-        val pool = listOf(anchor, song("2", "A"), song("3", "A", album = "专辑"),
-            song("4", "A & B"), song("5", "B"), song("6", "X"), song("7", "A", isBook = true),
-            song("1", "A", source = "kg", album = "专辑"))
-        val related = Recommender.relatedSongs(anchor, pool)
-        assertEquals(listOf("3", "2", "4", "5"), related.map { it.songmid })
-        assertTrue(Recommender.relatedSongs(song("book", "A", true), pool).isEmpty())
-        assertTrue(Recommender.relatedSongs(song("none", ""), pool).isEmpty())
-    }
-
     @Test fun roamConsumesKnownPoolBeforeLoadingAnotherPageAndBlocksTheQueue() = runBlocking {
         val pool = (0..30).map { song("s$it", "Artist $it") }
         val excluded = Recommender.RecordingIndex(sequenceOf(pool[0]))

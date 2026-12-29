@@ -148,10 +148,6 @@ import com.leyu.melora.ui.common.LocalChromeStartBleed
 import com.leyu.melora.ui.common.LocalChromeSystemTopInset
 import com.leyu.melora.ui.common.stableSystemTopInset
 import com.leyu.melora.ui.common.DetailPageHost
-import com.leyu.melora.ui.common.LocalOpenSimilarSongs
-import com.leyu.melora.ui.common.SimilarSongsPage
-import com.leyu.melora.ui.common.SimilarSongSaver
-import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.chromeHeaderColor
 import com.leyu.melora.ui.player.ContinuousPlayerSheet
 import com.leyu.melora.ui.player.BottomBarCorner
@@ -221,22 +217,14 @@ private fun MainTabHost(
     rootTab: Int,
     pushedTab: Int?,
     bottomMode: Boolean,
-    similarSong: OnlineSong?,
-    onCloseSimilar: () -> Unit,
     content: @Composable (Int) -> Unit,
 ) {
     // 首页列表和子页都属于当前标签。切换标签首帧从顶部开始，旋转或普通返回仍保留原位。
     key(rootTab) {
-        DetailPageHost(
-            target = similarSong,
-            contentKey = OnlineSong::audioUid,
-            detail = { SimilarSongsPage(it, onBack = onCloseSimilar) },
-        ) {
-            if (rootTab == 2 || rootTab == 6) {
-                DetailPageHost(target = pushedTab, animateTransition = bottomMode, detail = content) { content(rootTab) }
-            } else {
-                content(rootTab)
-            }
+        if (rootTab == 2 || rootTab == 6) {
+            DetailPageHost(target = pushedTab, animateTransition = bottomMode, detail = content) { content(rootTab) }
+        } else {
+            content(rootTab)
         }
     }
 }
@@ -478,10 +466,8 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     var primaryScrollToTopRequest by remember(rootTab) { mutableIntStateOf(0) }
     var reselectRequest by remember(rootTab) { mutableIntStateOf(0) }
     val useBottomNavigation by MeloraSettings.useBottomNavigation.collectAsStateWithLifecycle()
-    var similarSong by rememberSaveable(stateSaver = SimilarSongSaver) { mutableStateOf<OnlineSong?>(null) }
     OnBottomTabReselect(reselectRequest) {
         pushedTab = null
-        similarSong = null
     }
 
     fun pushPage(target: Int) {
@@ -491,7 +477,6 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
     fun navigateToTab(target: Int) {
         resetRootBack()
         val next = target.coerceIn(0, tabs.lastIndex)
-        similarSong = null
         if (next == currentTab) return
         pushedTab = null
         rootTab = next
@@ -716,7 +701,6 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
             LocalPaneNavigation provides isPersistentDrawer,
             LocalChromeStartBleed provides chromeStartBleed,
             LocalChromeSystemTopInset provides systemTop,
-            LocalOpenSimilarSongs provides { song -> similarSong = song },
         ) {
             ChromeScaffold(
                 containerColor = Color.Transparent,
@@ -756,10 +740,7 @@ fun MeloraApp(modifier: Modifier = Modifier, initialTab: Int = 5) {
                     // 以扣除常驻侧栏后的可用空间计算，分屏和大字号仍保留完整操作入口。
                     val wideRoot = layout == WindowLayout.Expanded && maxWidth >= 640.dp * density.fontScale.coerceAtLeast(1f)
                     val wideCatalog = layout.wideContent && catalogPlatformsFit(maxWidth, density.fontScale)
-                    MainTabHost(
-                        rootTab, pushedTab, bottomMode, similarSong,
-                        onCloseSimilar = { similarSong = null },
-                    ) { visibleTab ->
+                    MainTabHost(rootTab, pushedTab, bottomMode) { visibleTab ->
                         Box(Modifier.fillMaxSize().onGloballyPositioned {
                             if (pendingDrawerTab == visibleTab && currentTab == visibleTab) closeDrawer()
                         }) {

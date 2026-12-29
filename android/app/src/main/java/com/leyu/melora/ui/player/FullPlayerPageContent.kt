@@ -290,7 +290,6 @@ import com.leyu.melora.ui.common.CollectionShowcaseActions
 import com.leyu.melora.ui.common.rememberSkeletonVisible
 import com.leyu.melora.ui.common.trackSkeleton
 import com.leyu.melora.ui.common.SongMoreSheet
-import com.leyu.melora.ui.common.SimilarSongsPage
 import com.leyu.melora.ui.common.UnderlinedTabLabel
 import com.leyu.melora.ui.common.sourceAliasDisplay
 import com.leyu.melora.ui.common.toUiTracks
@@ -400,7 +399,8 @@ internal fun FullPlayerPageContent(
     LaunchedEffect(immersive) { if (immersive) queuePagerState.scrollToPage(0) }
 
     // 聚合页与“我的列表”复用，跟随App主题；返回后恢复播放器自己的主题。
-    val pageIsLight = playerPageIsLight(detailTarget != null, playerColors.isDark, MeloraAppearance.isDark)
+    val hasDetail = detailTarget != null
+    val pageIsLight = playerPageIsLight(hasDetail, playerColors.isDark, MeloraAppearance.isDark)
     DetailPageHost(
         target = detailTarget,
         modifier = modifier,
@@ -408,19 +408,18 @@ internal fun FullPlayerPageContent(
         contentKey = { target -> when (target) {
             is FullPlayerDetailTarget.Collection -> "collection:${target.value.source}:${target.value.keyword}:${target.value.title}"
             is FullPlayerDetailTarget.Playlist -> "playlist:${target.value.source}:${target.value.id}"
-            is FullPlayerDetailTarget.Similar -> "similar:${target.value.audioUid}"
         } },
         detail = { target ->
+            val onBack = { onDetailChange(null) }
             when (target) {
-                is FullPlayerDetailTarget.Similar -> SimilarSongsPage(target.value, onBack = { onDetailChange(null) })
                 is FullPlayerDetailTarget.Collection -> SongsCollectionPage(
                     collection = target.value,
-                    onBack = { onDetailChange(null) },
+                    onBack = onBack,
                     standalone = true,
                 )
                 is FullPlayerDetailTarget.Playlist -> PlaylistDetailContent(
                     playlist = target.value,
-                    onBack = { onDetailChange(null) },
+                    onBack = onBack,
                     emptyHint = "该有声专辑暂无可播放音频",
                     standalone = true,
                 )
@@ -443,7 +442,7 @@ internal fun FullPlayerPageContent(
         // 只保存 selectedPage；分页索引与页数只在当前布局中有效。
         val coverPagerState = remember(pages) {
             val targetPage = when {
-                detailTarget != null -> 0
+                hasDetail -> 0
                 landscapeImmersivePager -> 1
                 else -> selectedPage
             }
@@ -494,10 +493,10 @@ internal fun FullPlayerPageContent(
         val visual = PlayerPageVisual(
             isLight = pageIsLight,
             artworkVisible = artworkVisible,
-            canShareArtwork = !immersive && detailTarget == null && coverPageVisible &&
+            canShareArtwork = !immersive && !hasDetail && coverPageVisible &&
                 (splitTwoPages || !coverPagerState.isScrollInProgress),
             // 宽屏封面区允许下拉；右侧阅读区在自己的边界消费剩余滚动。
-            blocksCollapse = detailTarget != null || (!splitTwoPages && currentPage == 2),
+            blocksCollapse = hasDetail || (!splitTwoPages && currentPage == 2),
         )
         LaunchedEffect(visual) { onPageVisualChanged(visual) }
         val stageLyricsMode = immersive && twoPanes
@@ -937,7 +936,7 @@ internal fun FullPlayerPageContent(
         val viewConfiguration = LocalViewConfiguration.current
         val verticalViewConfiguration = rememberPlayerVerticalViewConfiguration()
         val queueGestureEnabled by rememberUpdatedState(
-            queueGestureActive && !immersive && !expandedLayout && detailTarget == null &&
+            queueGestureActive && !immersive && !expandedLayout && !hasDetail &&
                 (!compactLandscape || queuePagerState.currentPage == 1 || queuePagerState.isScrollInProgress),
         )
         val queueFling = PagerDefaults.flingBehavior(queuePagerState, snapAnimationSpec = rememberPlayerPagerSnapSpec())
@@ -1433,7 +1432,6 @@ data class SongsCollection(
 internal sealed interface FullPlayerDetailTarget {
     data class Collection(val value: SongsCollection) : FullPlayerDetailTarget
     data class Playlist(val value: OnlinePlaylist) : FullPlayerDetailTarget
-    data class Similar(val value: OnlineSong) : FullPlayerDetailTarget
 }
 
 /** 将全屏页的听书专辑入口转换成共享目录需要的真实专辑实体。 */

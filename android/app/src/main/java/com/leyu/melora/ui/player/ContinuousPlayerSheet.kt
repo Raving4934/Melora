@@ -90,7 +90,6 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.common.AccentRed
 import com.leyu.melora.ui.common.enumNameSaver
 import com.leyu.melora.ui.common.LocalPageActive
-import com.leyu.melora.ui.common.LocalOpenSimilarSongs
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraCardDark
 import com.leyu.melora.ui.theme.SystemBarsAppearance
@@ -140,7 +139,8 @@ internal fun ContinuousPlayerSheet(
     var detailTarget by rememberSaveable(collapsed, stateSaver = detailSaver) {
         mutableStateOf<FullPlayerDetailTarget?>(null)
     }
-    var detailCovered by remember { mutableStateOf(detailTarget != null) }
+    val hasDetail = detailTarget != null
+    var detailCovered by remember { mutableStateOf(hasDetail) }
     val playerMotionEnabled = rememberPlayerMotionEnabled(isVisible = !detailCovered)
     val playerIsDark = !eInkMode && playerThemeMode.isDark(MeloraAppearance.isDark)
     // 迷你条属于普通页面，全屏页面主题不能改变其底色、前景和系统栏。
@@ -166,7 +166,7 @@ internal fun ContinuousPlayerSheet(
         if (verticalPagerState.settledPage == 0) queueReturnTarget = PlayerSheetAnchor.Expanded
     }
     var pageVisual by remember {
-        mutableStateOf(PlayerPageVisual(isLight = playerPageIsLight(detailTarget != null, playerIsDark, MeloraAppearance.isDark)))
+        mutableStateOf(PlayerPageVisual(isLight = playerPageIsLight(hasDetail, playerIsDark, MeloraAppearance.isDark)))
     }
     var sheetCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
@@ -416,7 +416,7 @@ internal fun ContinuousPlayerSheet(
         }
         // 详情覆盖播放器时面板仍处于展开态，常亮与护屏只属于实际可见的播放页。
         val protection = rememberPlayerScreenProtection(
-            keepAwake = keepScreenAwake && expanded && detailTarget == null && !detailCovered &&
+            keepAwake = keepScreenAwake && expanded && !hasDetail && !detailCovered &&
                 (coverPersistsAcrossQueue || verticalPagerState.currentPage == 0),
             dimWhenIdle = screenProtection && !eInkMode,
         )
@@ -506,7 +506,6 @@ internal fun ContinuousPlayerSheet(
                     CompositionLocalProvider(
                         LocalListEdgeEnabled provides false,
                         LocalForceHideStatusBar provides immersiveBars,
-                        LocalOpenSimilarSongs provides { song -> detailTarget = FullPlayerDetailTarget.Similar(song) },
                         // 静止展开时保留内部弹窗/歌词/详情的返回优先级；转场时只由外层消费。
                         LocalPageActive provides (LocalPageActive.current && expanded &&
                             backState.transition == null),

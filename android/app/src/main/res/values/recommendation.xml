@@ -6,9 +6,6 @@
     <string name="recommendation_roam_start">开始漫游</string>
     <string name="recommendation_roam_resume">继续漫游</string>
     <string name="recommendation_roam_pause">暂停漫游</string>
-    <string name="recommendation_similar_title">相似歌曲</string>
-    <string name="recommendation_similar_seed">与「%1$s」相似</string>
-    <string name="recommendation_similar_empty">暂未找到相似歌曲</string>
     <string name="recommendation_play_all">播放全部</string>
     <string name="recommendation_load_failed">暂时无法加载，请稍后重试</string>
     <string name="catalog_retry">点击重试</string>

@@ -267,7 +267,7 @@ fun OnlineSongsPage(
 
 internal fun String.tracksRecommendationExposure(): Boolean =
     this == RecommendationSongs.Daily.queueId || this == RecommendationSongs.Guess.queueId ||
-        this == Recommender.ROAM_QUEUE_ID || startsWith(SIMILAR_SONGS_QUEUE_PREFIX)
+        this == Recommender.ROAM_QUEUE_ID
 
 @Composable
 internal fun RecommendationExposure(
