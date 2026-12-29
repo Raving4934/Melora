@@ -30,7 +30,7 @@ class Mp3SeekCacheInstrumentedTest {
     }
 
     private fun open(duration: Long = 1_800_000_000L, first: Long = 128, size: Long = audio.length()) =
-        Mp3SeekCache.open(LocalStreamInfo(context, Uri.fromFile(audio), Long.MAX_VALUE, emptyMap()), size, first, duration)
+        Mp3SeekCache.open(LocalStreamInfo(context, Uri.fromFile(audio), Long.MAX_VALUE, emptyMap()) {}, size, first, duration)
 
     private fun Mp3SeekCache.Session.record(range: IntRange) = runBlocking {
         for (i in range) append(i * 1_010_000L, 128 + i * 100L, scanning = true)
@@ -42,7 +42,7 @@ class Mp3SeekCacheInstrumentedTest {
     @Test fun shortOrUnidentifiedAudioDoesNotCreateAnIndex() {
         assertNull(open(duration = 1_799_998_999))
         assertNotNull(open(duration = 1_799_999_977))
-        val changed = LocalStreamInfo(context, Uri.fromFile(audio), 1L, emptyMap())
+        val changed = LocalStreamInfo(context, Uri.fromFile(audio), 1L, emptyMap()) {}
         assertNull(Mp3SeekCache.open(changed, audio.length(), 128, 1_800_000_000L))
         assertNull(open(duration = -1))
         assertNull(open(size = audio.length() + 1))

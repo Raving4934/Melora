@@ -184,7 +184,6 @@ private class GaplessMp3Extractor(
     private var correctionUs = 0L
     private var discardUntilUs = 0L
     private var discard = false
-    private var nextRead = 0L
 
     override fun init(output: ExtractorOutput) {
         if (!local) return super.init(output)
@@ -238,27 +237,22 @@ private class GaplessMp3Extractor(
             if (!discard) super.sampleMetadata(time, flags, size, offset, cryptoData)
             if (discard && time >= discardUntilUs) {
                 discard = false
+                stream?.setMp3ScanReadAhead?.invoke(false)
                 persistent?.save()
             }
         }
     }
 
     override fun seek(position: Long, timeUs: Long) {
-        nextRead = position
         anchorUs = index?.getTimeUs(position) ?: C.TIME_UNSET
         discardUntilUs = timeUs - 100_000L
         discard = anchorUs != C.TIME_UNSET && anchorUs < discardUntilUs
+        stream?.setMp3ScanReadAhead?.invoke(discard)
         super.seek(position, timeUs)
     }
 
     // Media3 1.11.2 对部分编码器重复补偿 529 帧（androidx/media#3425），仅修改首帧探测副本。
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
-        // 建索引时按 8 KiB 预读，余下 1 KiB 时续读。复用解封装器的缓冲，不改变实际读取位置。
-        if (discard && input.position >= nextRead && input.length - input.position >= 8192) {
-            input.advancePeekPosition(8192)
-            input.resetPeekPosition()
-            nextRead = input.position + 7168
-        }
         if (!readingHeader) return super.read(input, seekPosition).also {
             if (it == RESULT_END_OF_INPUT) persistent?.save()
         }

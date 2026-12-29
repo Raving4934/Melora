@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -193,6 +194,68 @@ class LocalDecoderInstrumentedTest {
         file.writeBytes(original)
         assertArrayEquals(expected, read(range, source))
         assertArrayEquals(original.copyOfRange(44, 555), read(fallbackSpec.subrange(44, 511), fallback))
+    }
+
+    @Test fun mp3ScanReadAheadDrainsAndResetsAtSourceBoundaries() {
+        val bytes = ByteArray(128) { (it * 31).toByte() }
+        val requested = mutableListOf<Int>()
+        val data = ByteArrayDataSource(bytes)
+        val shortReads = object : DataSource by data {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (length > 0) requested += length
+                return data.read(buffer, offset, minOf(length, 11))
+            }
+        }
+        val source = LocalPlaybackDataSource(context, shortReads)
+        val received = ByteArray(20)
+        fun expectRead(position: Int, limit: Int, count: Int) {
+            assertEquals(count, source.read(received, 2, limit))
+            if (count > 0) {
+                assertArrayEquals(bytes.copyOfRange(position, position + count), received.copyOfRange(2, 2 + count))
+            }
+        }
+
+        try {
+            assertEquals(128L, source.open(DataSpec(Uri.fromFile(root.resolve("first.mp3")))))
+            val first = source.responseHeaders as LocalStreamInfo
+            first.setMp3ScanReadAhead(true)
+            expectRead(0, 0, 0)
+            assertTrue(requested.isEmpty())
+            expectRead(0, 5, 5)
+            assertTrue(requested.single() > 11)
+
+            first.setMp3ScanReadAhead(false)
+            expectRead(5, 0, 0)
+            expectRead(5, 12, 6)
+            assertEquals(1, requested.size)
+            expectRead(11, 7, 7)
+            assertEquals(7, requested.last())
+
+            first.setMp3ScanReadAhead(true)
+            expectRead(18, 3, 3)
+            source.close()
+
+            val other = DataSpec.Builder().setUri(Uri.fromFile(root.resolve("other.mp3")))
+                .setPosition(125).setLength(3).build()
+            assertEquals(3L, source.open(other))
+            first.setMp3ScanReadAhead(true)
+            expectRead(125, 1, 1)
+            assertEquals(1, requested.last())
+            (source.responseHeaders as LocalStreamInfo).setMp3ScanReadAhead(true)
+            expectRead(126, 15, 2)
+            assertTrue(requested.last() > 15)
+            expectRead(128, 4, C.RESULT_END_OF_INPUT)
+            expectRead(128, 0, 0)
+            source.close()
+
+            source.open(DataSpec(Uri.parse("https://example.invalid/audio.mp3")))
+            assertFalse(source.responseHeaders is LocalStreamInfo)
+            first.setMp3ScanReadAhead(true)
+            expectRead(0, 4, 4)
+            assertEquals(4, requested.last())
+        } finally {
+            source.close()
+        }
     }
 
     @Test fun opusSeekAfterReadingToEndKeepsTheLastPageAligned() {
