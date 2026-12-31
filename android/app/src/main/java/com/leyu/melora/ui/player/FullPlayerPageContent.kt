@@ -1648,10 +1648,11 @@ internal fun SongsCollectionPage(
 
     val skeleton = rememberSkeletonVisible(collection, loading)
     val initialLoading = loading || skeleton
+    val canContinue = !initialLoading && error == null && hasMore
     val footerKey = "collection-load-more:${songs.size}"
     val pagination = Modifier.loadMoreOnScroll(
         listState = listState,
-        enabled = !initialLoading && error == null && hasMore,
+        enabled = canContinue,
         loading = loadingMore,
         contentCount = songs.size,
         footerKey = footerKey,
@@ -1777,11 +1778,23 @@ internal fun SongsCollectionPage(
                     error != null -> item(key = "error") {
                         ErrorState(error!!, onRetry = { load(request.page) }, modifier = Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier))
                     }
-                    snapshot.isEmpty() -> item(key = "empty") {
-                        EmptyState(
-                            if (hasMore) "本次没有找到相关歌曲" else "没有找到相关歌曲",
-                            Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier),
-                        )
+                    snapshot.isEmpty() -> item(key = if (hasMore) footerKey else "empty") {
+                        val area = Modifier.fillParentMaxHeight(.65f).then(bodyHazeModifier)
+                        if (!hasMore) {
+                            EmptyState("没有找到相关歌曲", area)
+                        } else {
+                            // 搜索或屏蔽过滤后仍有下一批。保留上滑手势，点击只作用于居中的提示行。
+                            val prompt = "暂未找到相关歌曲，点击继续查找"
+                            LoadMoreFooter(
+                                loading = loadingMore,
+                                modifier = area.wrapContentHeight(),
+                                label = if (loadMoreFailed) "查找失败，点击重试" else prompt,
+                                loadingLabel = "正在查找…",
+                                reservationLabel = prompt,
+                                onClickLabel = if (loadMoreFailed) "重试" else "继续查找",
+                                onLoadMore = { nextPage?.let(::load) },
+                            )
+                        }
                     }
                     else -> {
                         itemsIndexed(snapshot, key = { index, song -> "${song.audioUid}:$index" }) { index, song ->
@@ -1810,7 +1823,7 @@ internal fun SongsCollectionPage(
                         }
                     }
                 }
-                if (!initialLoading && error == null && hasMore) {
+                if (canContinue && snapshot.isNotEmpty()) {
                     item(key = footerKey) {
                         val retryLabel = "加载更多失败，点击重试"
                         LoadMoreFooter(

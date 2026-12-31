@@ -109,6 +109,92 @@ class PlayerCollectionGestureTest {
         assertNormalPlayerCanStillCollapse()
     }
 
+    private fun showArtistSearch(fetch: (Int) -> SongPage) {
+        cacheArtist()
+        val collection = artistCollection(null, artist)
+        compose.setContent {
+            CompositionLocalProvider(LocalSongListState provides shared) {
+                MeloraTheme {
+                    SongsCollectionPage(collection, onBack = {}, loadPage = { _, _, _, page -> fetch(page) })
+                }
+            }
+        }
+    }
+
+    @Test fun emptyArtistWithStaleTotalHasNoPagination() {
+        val requested = mutableListOf<Int>()
+        showArtistSearch { page ->
+            requested += page
+            SongPage(emptyList(), page = page, total = 120, allPage = 4)
+        }
+        compose.awaitStable(compose.onNodeWithText("没有找到相关歌曲"))
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
+        compose.onNodeWithText("继续查找", substring = true).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(1), requested) }
+    }
+
+    @Test fun filteredArtistHasOnlySearchContinuationUntilAMatchAppears() {
+        val requested = mutableListOf<Int>()
+        fun song(singer: String) = OnlineSong(JSONObject()
+            .put("source", "kw").put("songmid", "fixture-artist").put("name", "匹配作品")
+            .put("singer", singer).put("img", "file:///android_asset/gesture-fixture.png"))
+        showArtistSearch { page ->
+            requested += page
+            val rows = when (page) {
+                1, 3 -> listOf(song("其他歌手"))
+                2 -> emptyList() // 原始页全部被屏蔽。
+                4 -> if (requested.size == 4) throw IOException("查找超时") else listOf(song(artist))
+                else -> error("未知页码 $page")
+            }
+            SongPage(rows, page = page, total = 0, allPage = 4, rawCount = 1)
+        }
+        compose.awaitStable(compose.onNodeWithText("找到相关歌曲", substring = true))
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(1, 2, 3), requested) }
+        val more = compose.onNode(hasText("继续查找", substring = true) and hasClickAction())
+        more.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).performClick()
+        val retry = compose.onNodeWithText("查找失败，点击重试")
+        compose.awaitStable(retry)
+        retry.performClick()
+        compose.awaitStable(compose.onNodeWithText("匹配作品"))
+        more.assertDoesNotExist()
+        compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(1, 2, 3, 4, 4), requested) }
+    }
+
+    @Test fun filteredArtistCanSwipeToAnEmptyEndAcrossAppearances() {
+        val requested = mutableListOf<Int>()
+        val previousTheme = MeloraSettings.themeMode.value
+        val previousInk = MeloraSettings.eInkMode.value
+        try {
+            showArtistSearch { page ->
+                requested += page
+                SongPage(emptyList(), page = page, total = 0, allPage = 4, rawCount = 1)
+            }
+            val more = compose.onNode(hasText("继续查找", substring = true) and hasClickAction())
+            for ((theme, ink) in listOf(ThemeMode.Light to false, ThemeMode.Dark to false, ThemeMode.Light to true)) {
+                compose.runOnIdle {
+                    MeloraSettings.themeMode.value = theme
+                    MeloraSettings.eInkMode.value = ink
+                }
+                compose.waitUntil(3_000) {
+                    MeloraAppearance.isEInk == ink && MeloraAppearance.isDark == (theme == ThemeMode.Dark)
+                }
+                compose.awaitStable(more)
+                compose.onNodeWithText("上滑加载更多").assertDoesNotExist()
+            }
+            compose.runOnIdle { assertEquals(listOf(1, 2, 3), requested) }
+            compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+            compose.awaitStable(compose.onNodeWithText("没有找到相关歌曲"))
+            more.assertDoesNotExist()
+            compose.runOnIdle { assertEquals(listOf(1, 2, 3, 4), requested) }
+        } finally {
+            MeloraSettings.themeMode.value = previousTheme
+            MeloraSettings.eInkMode.value = previousInk
+        }
+    }
+
     @Test fun albumNextPageCanRetryByTapOrSwipeAndPassAFilteredPage() {
         cacheCatalogProfile("catalog.album.$album|$artist")
         val collection = SongsCollection(
