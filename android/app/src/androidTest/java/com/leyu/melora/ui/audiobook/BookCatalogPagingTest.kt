@@ -27,6 +27,7 @@ import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.swipeDownFromContent
 import com.leyu.melora.ui.common.MAX_FILTERED_PAGE_SKIPS
 import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -223,9 +224,10 @@ class BookCatalogPagingTest {
             assertEquals(1, number)
             page(2, 3, hasMore = false, total = 2)
         }
-        compose.awaitStable(compose.onNodeWithText("测试作品 1"))
+        val old = compose.onNodeWithText("测试作品 1")
+        compose.awaitStable(old)
         compose.runOnIdle { assertEquals(emptyList<Int>(), calls.toList()) }
-        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(durationMillis = 600) }
+        compose.swipeDownFromContent(compose.onNode(hasScrollToIndexAction()), old)
         compose.waitUntil(5_000) { OnlineCache.peek<BookCatalogSnapshot>(key)?.total == 2 }
         compose.awaitStable(compose.onNodeWithText("测试作品 2"))
         compose.onNodeWithText("测试作品 1").assertDoesNotExist()
@@ -244,7 +246,7 @@ class BookCatalogPagingTest {
         val old = compose.onNodeWithText("测试作品 1")
         val list = compose.onNode(hasScrollToIndexAction())
         compose.awaitStable(old)
-        list.performTouchInput { swipeDown(durationMillis = 600) }
+        compose.swipeDownFromContent(list, old)
         compose.awaitStable(compose.onNodeWithText("上滑加载更多"))
         old.assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(1, 2), calls.toList()) }
@@ -271,7 +273,7 @@ class BookCatalogPagingTest {
             assertEquals(1, OnlineCache.peek<BookCatalogSnapshot>(key)?.page)
             recovered = true
         }
-        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(durationMillis = 600) }
+        compose.swipeDownFromContent(compose.onNode(hasScrollToIndexAction()), compose.onNodeWithText("测试作品 1"))
         compose.waitUntil(5_000) { OnlineCache.peek<BookCatalogSnapshot>(key)?.page == 2 }
         compose.runOnIdle { assertEquals(listOf(1, 2, 1, 2), calls.toList()) }
     }

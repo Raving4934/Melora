@@ -13,6 +13,8 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -45,6 +47,21 @@ internal fun ComposeTestRule.awaitStable(node: SemanticsNodeInteraction): Rect {
 internal fun ComposeTestRule.boundsInSameFrame(vararg nodes: SemanticsNodeInteraction): List<Rect> {
     val semantics = nodes.map { it.fetchSemanticsNode() }
     return runOnIdle { semantics.map { it.boundsInRoot } }
+}
+
+/** 列表可延伸到悬浮标题栏背后，按下点应取可见正文，不能取列表上沿。 */
+internal fun ComposeTestRule.swipeDownFromContent(
+    list: SemanticsNodeInteraction,
+    content: SemanticsNodeInteraction,
+    durationMillis: Long = 600,
+) {
+    val (viewport, item) = boundsInSameFrame(list, content.assertIsDisplayed())
+    val start = item.center - viewport.topLeft
+    list.performTouchInput {
+        val endY = height * .9f
+        check(start.y < endY) { "正文起点 $start 无法向下滑到 $endY" }
+        swipe(start, start.copy(y = endY), durationMillis)
+    }
 }
 
 /** 抽屉在独立窗口中布局，直接约束并校验实际 Dialog 的视口。 */

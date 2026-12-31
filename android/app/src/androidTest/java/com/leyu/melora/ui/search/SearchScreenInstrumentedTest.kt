@@ -38,7 +38,6 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
-import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
@@ -58,6 +57,7 @@ import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.ui.awaitStable
+import com.leyu.melora.ui.swipeDownFromContent
 import com.leyu.melora.ui.common.LocalChromeSystemTopInset
 import com.leyu.melora.ui.common.SongListStateProvider
 import com.leyu.melora.ui.theme.MeloraTheme
@@ -427,7 +427,7 @@ class SearchScreenInstrumentedTest {
             compose.mainClock.advanceTimeBy(1_000)
             retry.assertIsDisplayed()
 
-            resultsList().performTouchInput { swipeDown(durationMillis = 250) }
+            compose.swipeDownFromContent(resultsList(), retry, durationMillis = 250)
             retry.assertIsDisplayed()
             resultsList().performTouchInput { swipeUp(durationMillis = 250) }
             compose.awaitStable(compose.onNodeWithText("第二页恢复后的歌曲"))

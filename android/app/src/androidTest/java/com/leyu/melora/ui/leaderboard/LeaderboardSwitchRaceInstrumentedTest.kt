@@ -9,8 +9,6 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeDown
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
@@ -20,6 +18,7 @@ import com.leyu.melora.playback.sdk.MusicSdkEngine
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.SlotLoadBalancer
 import com.leyu.melora.ui.common.SongListStateProvider
+import com.leyu.melora.ui.swipeDownFromContent
 import com.leyu.melora.ui.theme.MeloraTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -151,7 +150,11 @@ class LeaderboardSwitchRaceInstrumentedTest {
 
         show()
         // 实际生产 PullRefreshContainer：下拉后才发起 A 的 boards 网络请求。
-        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        compose.swipeDownFromContent(
+            compose.onNode(hasScrollToIndexAction()),
+            compose.onNodeWithTag("leaderboard-featured-A1", useUnmergedTree = true),
+            durationMillis = 200,
+        )
         // 新请求由重组后的LaunchedEffect启动，等待时必须推进Compose测试时钟。
         compose.waitUntil(5_000) { localFixture.refreshedAReached.count == 0L }
         assertTrue("A refresh must remain pending before platform switch", !localFixture.releaseA.await(0, TimeUnit.MILLISECONDS))
