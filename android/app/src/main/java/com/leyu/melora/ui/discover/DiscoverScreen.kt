@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,17 +56,21 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.playback.UserLibrary
+import com.leyu.melora.playback.sdk.FeaturedPlaylistsSnapshot
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
+import com.leyu.melora.playback.sdk.catalogMessage
 import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.ChromeScaffold
 import com.leyu.melora.ui.common.DetailPageHost
+import com.leyu.melora.ui.common.DuotoneIcons
 import com.leyu.melora.ui.common.ErrorState
 import com.leyu.melora.ui.common.FastScrollToTopEffect
+import com.leyu.melora.ui.common.MediaActionSheet
 import com.leyu.melora.ui.common.MeloraIcons
 import com.leyu.melora.ui.common.OnHomeListReselect
 import com.leyu.melora.ui.common.OnlineSongsPage
@@ -73,6 +78,7 @@ import com.leyu.melora.ui.common.PlaylistDetailContent
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.RecommendationSongs
 import com.leyu.melora.ui.common.ShelfGutter
+import com.leyu.melora.ui.common.SheetAction
 import com.leyu.melora.ui.common.SkeletonCrossfade
 import com.leyu.melora.ui.common.chromeContentPadding
 import com.leyu.melora.ui.common.enumNameSaver
@@ -93,8 +99,11 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-private enum class DiscoverShortcutPage { Million, Roam }
+private enum class DiscoverShortcutPage { Million, Roam, Featured }
+private enum class FeaturedRequest { Load, Refresh, More, Hide }
 
 @Composable
 internal fun RoamSongsPage(
@@ -150,7 +159,9 @@ fun DiscoverScreen(
     onSearch: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val featuredListState = rememberLazyListState()
     FastScrollToTopEffect(scrollToTopRequest, listState)
     val scrollToTop = rememberFastScrollToTop(listState)
 
@@ -161,20 +172,25 @@ fun DiscoverScreen(
     var dailySongs by remember { mutableStateOf(RecommendationSongs.Daily.peek()) }
     var guessSongs by remember { mutableStateOf(RecommendationSongs.Guess.peek()) }
     var newSongs by remember { mutableStateOf(RecommendationSongs.New.peek()) }
-    var playlists by remember { mutableStateOf(Recommender.peekDiscoverPlaylists().orEmpty()) }
+    var featured by remember { mutableStateOf(Recommender.peekDiscoverPlaylists()) }
+    val playlists = featured?.items.orEmpty().take(Recommender.CARD_LIMIT)
+    var featuredRequest by remember { mutableStateOf<FeaturedRequest?>(null) }
+    val featuredUpdates = remember { Mutex() }
+    var featuredError by remember { mutableStateOf<String?>(null) }
+    var featuredRetryMore by remember { mutableStateOf(false) }
+    var playlistActions by remember { mutableStateOf<OnlinePlaylist?>(null) }
     var audiobooks by remember { mutableStateOf(Recommender.peekDiscoverAudiobooks().orEmpty()) }
     var dailyLoading by remember { mutableStateOf(dailySongs.isEmpty()) }
     var guessLoading by remember { mutableStateOf(guessSongs.isEmpty()) }
     var dailyFailed by remember { mutableStateOf(false) }
     var guessFailed by remember { mutableStateOf(false) }
-    var playlistsLoading by remember { mutableStateOf(playlists.isEmpty()) }
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
     val visibleBooks = remember(audiobooks, exclusions) {
         KwBookAvailability.visible(audiobooks, exclusions).take(Recommender.CARD_LIMIT)
     }
     var audiobooksLoading by remember { mutableStateOf(audiobooks.isEmpty()) }
     var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { target ->
-        playlists.findPlaylistDetail(target) ?: visibleBooks.findPlaylistDetail(target)
+        featured?.items?.findPlaylistDetail(target) ?: visibleBooks.findPlaylistDetail(target)
             ?: OnlineCache.peek<MillionPlaylistsSnapshot>(MILLION_PLAYLISTS_CACHE_KEY)?.items?.findPlaylistDetail(target)
     }) { mutableStateOf<OnlinePlaylist?>(null) }
     var openedSongsPage by rememberSaveable(stateSaver = enumNameSaver<RecommendationSongs?>(RecommendationSongs.entries)) {
@@ -227,6 +243,50 @@ fun DiscoverScreen(
         }
     }
     val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
+    val playlistLoadError = stringResource(R.string.featured_playlists_empty)
+    val playlistRetryMessage = stringResource(R.string.featured_playlists_update_failed)
+
+    // 首页刷新和二级页的翻页、换一批及反馈按顺序提交同一份列表。
+    suspend fun updateFeatured(
+        request: FeaturedRequest,
+        load: suspend (FeaturedPlaylistsSnapshot?) -> FeaturedPlaylistsSnapshot?,
+    ) {
+        featuredUpdates.withLock {
+            featuredRequest = request
+            featuredError = null
+            try {
+                runCatchingCancellable { load(featured) }.onSuccess { next ->
+                    if (next != null) {
+                        featured = next
+                        featuredRetryMore = false
+                    }
+                }.onFailure { failure ->
+                    when {
+                        request == FeaturedRequest.More -> featuredRetryMore = true
+                        featured?.items.isNullOrEmpty() -> featuredError = failure.catalogMessage(playlistLoadError)
+                        request != FeaturedRequest.Load ->
+                            PlaybackController.postMessage(context, failure.catalogMessage(playlistRetryMessage))
+                    }
+                }
+            } finally {
+                featuredRequest = null
+            }
+        }
+    }
+
+    suspend fun loadFeatured(force: Boolean, newRefresh: Boolean = false) {
+        updateFeatured(if (force) FeaturedRequest.Refresh else FeaturedRequest.Load) {
+            if (newRefresh) Recommender.beginDiscoveryRefresh()
+            Recommender.discoverPlaylists(context, refresh = force, onCached = { cached ->
+                if (featured == null) featured = cached
+            }).takeIf { it.items.isNotEmpty() || featured?.items.isNullOrEmpty() }
+        }
+    }
+
+    fun showPlaylistActions(playlist: OnlinePlaylist) {
+        if (featuredRequest == null) playlistActions = playlist
+    }
+
     // 推荐位例外：无论单曲封面开关如何，始终加载卡片封面。
     val dailySong = dailySongs.firstOrNull()
     val guessSong = guessSongs.firstOrNull()
@@ -286,15 +346,7 @@ fun DiscoverScreen(
                     runCatchingCancellable { loadSongs(RecommendationSongs.New, force) }
                 }
                 launch {
-                    playlistsLoading = playlists.isEmpty()
-                    fun show(list: List<OnlinePlaylist>) {
-                        if (list.isNotEmpty() && refreshTick == round) playlists = list
-                    }
-                    try {
-                        runCatchingCancellable {
-                            Recommender.discoverPlaylists(context, refresh = force, onCached = ::show)
-                        }.onSuccess(::show)
-                    } finally { if (refreshTick == round) playlistsLoading = false }
+                    loadFeatured(force)
                 }
                 launch {
                     audiobooksLoading = audiobooks.isEmpty()
@@ -397,6 +449,40 @@ fun DiscoverScreen(
                         DiscoverShortcutPage.Roam -> RoamSongsPage(onBack = { shortcutPage = null }) { pages ->
                             Recommender.roam(context, pages = pages)
                         }
+                        DiscoverShortcutPage.Featured -> DiscoverPlaylistsPage(
+                            title = stringResource(R.string.featured_playlists_title),
+                            entries = featured?.items,
+                            emptyMessage = playlistLoadError,
+                            error = featuredError,
+                            loading = featuredRequest != null,
+                            refreshing = featuredRequest == FeaturedRequest.Refresh,
+                            retryMore = featuredRetryMore,
+                            listState = featuredListState,
+                            onBack = { shortcutPage = null },
+                            onOpen = { openedPlaylist = it },
+                            onActions = ::showPlaylistActions,
+                            onRefresh = { force ->
+                                if (featuredRequest == null) scope.launch { loadFeatured(force, newRefresh = force) }
+                            },
+                            onShuffle = {
+                                if (featuredRequest == null) scope.launch {
+                                    updateFeatured(FeaturedRequest.Refresh) { current ->
+                                        current?.let {
+                                            val next = Recommender.shuffleDiscoverPlaylists(context, it)
+                                            if (next.items != it.items) featuredListState.requestScrollToItem(0)
+                                            next
+                                        }
+                                    }
+                                }
+                            },
+                            onLoadMore = if (featured?.hasMore == true) ({
+                                if (featuredRequest == null) scope.launch {
+                                    updateFeatured(FeaturedRequest.More) { current ->
+                                        current?.takeIf { it.hasMore }?.let { Recommender.moreDiscoverPlaylists(context, it) }
+                                    }
+                                }
+                            }) else null,
+                        )
                     }
                 },
             ) {
@@ -490,7 +576,7 @@ fun DiscoverScreen(
                                         }
                                     }
 
-                                    // 推荐精选歌单
+                                    // 精选歌单
                                     item {
                                         Column {
                                             Row(
@@ -499,7 +585,7 @@ fun DiscoverScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                             ) {
                                                 Text(
-                                                    text = "推荐精选歌单",
+                                                    text = stringResource(R.string.featured_playlists_title),
                                                     fontSize = 17.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     color = TextMain,
@@ -508,10 +594,10 @@ fun DiscoverScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(6.dp))
-                                                        .pageLink { onNavigateToTab(3) }
+                                                        .pageLink { shortcutPage = DiscoverShortcutPage.Featured }
                                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                                 ) {
-                                                    Text("查看更多", fontSize = 12.sp, color = TextSub)
+                                                    Text(stringResource(R.string.featured_playlists_more), fontSize = 12.sp, color = TextSub)
                                                     Icon(
                                                         MeloraIcons.ChevronRight,
                                                         contentDescription = null,
@@ -524,15 +610,17 @@ fun DiscoverScreen(
                                             Spacer(Modifier.height(12.dp))
 
                                             SkeletonCrossfade(
-                                                loading = playlists.isEmpty() && playlistsLoading && !refreshing,
+                                                loading = featured == null && featuredError == null && !refreshing,
                                                 skeleton = { DiscoverPlaylistRow(null, columns) {} },
                                             ) {
                                                 if (playlists.isEmpty()) {
                                                     Box(Modifier.padding(horizontal = ShelfGutter)) {
-                                                        ErrorState("暂未获取精选歌单", onRetry = refresh, retrying = refreshing)
+                                                        ErrorState(playlistLoadError, onRetry = refresh, retrying = refreshing)
                                                     }
                                                 } else {
-                                                    DiscoverPlaylistRow(playlists, columns) { openedPlaylist = it }
+                                                    DiscoverPlaylistRow(playlists, columns, onActions = ::showPlaylistActions) {
+                                                        openedPlaylist = it
+                                                    }
                                                 }
                                             }
                                         }
@@ -583,6 +671,26 @@ fun DiscoverScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    playlistActions?.let { selected ->
+        MediaActionSheet(
+            title = selected.name,
+            subtitle = selected.author,
+            cover = selected.img,
+            fallback = DuotoneIcons.Playlist,
+            onDismiss = { playlistActions = null },
+        ) { close ->
+            SheetAction(MeloraIcons.Minus, stringResource(R.string.featured_playlist_hide)) {
+                close {
+                    playlistActions = null
+                    scope.launch {
+                        updateFeatured(FeaturedRequest.Hide) { current ->
+                            current?.let { Recommender.hideDiscoverPlaylist(context, it, selected) }
                         }
                     }
                 }

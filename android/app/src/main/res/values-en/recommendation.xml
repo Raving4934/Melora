@@ -11,4 +11,12 @@
     <string name="catalog_retry">Retry</string>
     <string name="catalog_retrying">Retrying…</string>
     <string name="recommendation_section">Discover</string>
+    <string name="featured_playlists_title">Featured playlists</string>
+    <string name="featured_playlists_more">See more</string>
+    <string name="featured_playlists_shuffle">Shuffle</string>
+    <string name="featured_playlists_empty">No featured playlists available yet</string>
+    <string name="recommendation_playlists_loading">Loading playlists…</string>
+    <string name="featured_playlists_update_failed">Could not update featured playlists. Try again shortly.</string>
+    <string name="featured_playlist_actions">Playlist actions</string>
+    <string name="featured_playlist_hide">Not interested</string>
 </resources>

@@ -33,7 +33,7 @@ object Recommender {
     private const val BASE_TTL_MS = 15 * 60 * 1000L
     private const val DISCOVER_GUESS_KEY = "discover.home.guess"
     internal const val DISCOVER_NEW_SONGS_KEY = "discover.home.new"
-    private const val DISCOVER_PLAYLISTS_KEY = "discover.home.playlists"
+    internal const val DISCOVER_PLAYLISTS_KEY = "discover.home.featured.v1"
     private const val DISCOVER_BOOKS_KEY = "discover.home.books"
     private val guessFallbackBoards = listOf("93", "17", "16")
     private val knownRecordings = KnownRecordings()
@@ -257,25 +257,121 @@ object Recommender {
         }
     }
 
-    fun peekDiscoverPlaylists(): List<OnlinePlaylist>? = OnlineCache.peek(DISCOVER_PLAYLISTS_KEY)
+    internal fun peekDiscoverPlaylists(): FeaturedPlaylistsSnapshot? = OnlineCache.peek(DISCOVER_PLAYLISTS_KEY)
 
-    /** 发现页精选歌单：收藏歌单和最近歌手形成偏好，跨平台热门数据补足。 */
-    suspend fun discoverPlaylists(
+    private fun playlistPreferences(context: Context) =
+        context.getSharedPreferences("discover_playlists", Context.MODE_PRIVATE)
+
+    private fun hiddenPlaylists(context: Context) = playlistPreferences(context).getStringSet("hidden", null).orEmpty()
+
+    internal suspend fun discoverPlaylists(
         context: Context,
         refresh: Boolean = false,
-        onCached: (List<OnlinePlaylist>) -> Unit = {},
-    ): List<OnlinePlaylist> = OnlineCache.refreshPage(
-        context, DISCOVER_PLAYLISTS_KEY, DISCOVER_PLAYLIST_TTL_MS, playlistListCodec,
-        force = refresh, onCached = onCached,
-    ) {
-        val seeds = (
-            favoritePlaylistSeeds(3) +
-                artistSeeds(emptyList(), UserLibrary.recents.value, 0, 3).take(2)
-            ).filter(String::isNotBlank).distinct().take(4)
-        val sources = listOf("kw", "kg", "tx")
-        fillCollectionCards(discoverPlaylistsBySeeds(context, sources, seeds, refresh), books = false) {
-            discoverHotPlaylists(context, sources, refresh)
+        onCached: (FeaturedPlaylistsSnapshot) -> Unit = {},
+    ): FeaturedPlaylistsSnapshot {
+        // 先应用本机负反馈，避免旧磁盘快照在首帧闪回被隐藏的歌单。
+        val hidden = withContext(Dispatchers.IO) { hiddenPlaylists(context) }
+        OnlineCache.hydrate(context, DISCOVER_PLAYLISTS_KEY, featuredPlaylistsCodec)?.let { cached ->
+            val filtered = cached.without(hidden)
+            if (filtered !== cached) OnlineCache.replaceIfSame(DISCOVER_PLAYLISTS_KEY, cached, filtered)
         }
+        val day = today()
+        return OnlineCache.refreshPage(
+            context, DISCOVER_PLAYLISTS_KEY, DISCOVER_PLAYLIST_TTL_MS, featuredPlaylistsCodec,
+            force = refresh, onCached = onCached, acceptCached = { it.day == day && it.items.isNotEmpty() },
+        ) {
+            val previous = peekDiscoverPlaylists()
+            val profile = playlistInterests(day)
+            val seen = previous?.items.orEmpty().take(CARD_LIMIT).mapTo(hashSetOf()) { it.featuredId }
+            val next = loadFeatured(context, profile, profile.queries(day), emptyList(), seen, refresh)
+            check(next.items.isNotEmpty()) { "暂未获取精选歌单" }
+            next
+        }
+    }
+
+    private fun playlistInterests(day: Long): PlaylistInterests {
+        val titles = UserLibrary.favoritePlaylists.value.filterNot(OnlinePlaylist::isBookAlbum).take(20).map { it.name } +
+            UserLibrary.playlists.value.take(12).map { it.name } +
+            UserLibrary.recentContainers.value.filter { it.kind == "playlist" }.take(6).map { it.name }
+        // 原始播放历史含秒切曲目；短期兴趣只用已结算的有效行为。
+        return PlaylistInterests(
+            artistSeeds(UserLibrary.favorites.value, emptyList(), 3, 0, day, libraryAffinities(), MusicProfile(daily = true)),
+            artistSeeds(emptyList(), emptyList(), 0, 0, profile = MusicProfile(daily = false)),
+            titles, UserLibrary.searchHistory.value,
+        )
+    }
+
+    private suspend fun loadFeatured(
+        context: Context, profile: PlaylistInterests, queries: List<FeaturedQuery>,
+        previous: List<OnlinePlaylist>, seen: Set<String>, refresh: Boolean,
+    ): FeaturedPlaylistsSnapshot {
+        val excluded = UserLibrary.favoritePlaylists.value.mapTo(hashSetOf()) { it.featuredId } + hiddenPlaylists(context)
+        return profile.fetchWindow(queries, previous, excluded, seen) { (source, term, page) ->
+            refreshShared(baseKey("featured", source, term, page), BASE_TTL_MS, refresh) {
+                if (term.isEmpty()) {
+                    val sort = if (source == "mg") "recommend" else "hot"
+                    OnlineRepository.playlists(context, source, sort, "", page, background = true)
+                } else OnlineRepository.songlistSearch(context, source, term, page, background = true)
+            }
+        }
+    }
+
+    internal suspend fun PlaylistInterests.fetchWindow(
+        queries: List<FeaturedQuery>, previous: List<OnlinePlaylist>, excluded: Set<String>,
+        seen: Set<String>, fetch: suspend (FeaturedQuery) -> PlaylistPage,
+    ): FeaturedPlaylistsSnapshot {
+        val loaded = previous.mapTo(hashSetOf()) { it.featuredId }
+        var pending = queries
+        // 整页都被屏蔽时再查一页，避免自动翻页在异常源上无限请求。
+        repeat(2) {
+            val replies = parallel(pending) { query ->
+                val response = fetch(query)
+                check(response.page == query.page)
+                listOf(query to response)
+            }.flatten()
+            check(replies.isNotEmpty()) { "暂未获取精选歌单" }
+            pending = replies.mapNotNull { (query, response) ->
+                query.advance(response, response.list.count { it.featuredId !in loaded })
+            }
+            val pool = rank(replies.map { it.first to it.second.list }, excluded, previous, seen)
+            if (pool.isNotEmpty() || pending.isEmpty()) {
+                return FeaturedPlaylistsSnapshot(previous, 0, true, pool, pending).nextWindow()
+            }
+            replies.forEach { (_, response) -> response.list.mapTo(loaded) { it.featuredId } }
+        }
+        return FeaturedPlaylistsSnapshot(previous, 1, false)
+    }
+
+    internal suspend fun moreDiscoverPlaylists(context: Context, previous: FeaturedPlaylistsSnapshot) =
+        withContext(Dispatchers.IO) {
+            if (!previous.hasMore) return@withContext previous
+            val next = if (previous.reserve.isNotEmpty()) previous.nextWindow() else {
+                loadFeatured(context, playlistInterests(previous.day), previous.queries,
+                    previous.items, emptySet(), false).copy(page = previous.page + 1, day = previous.day)
+            }
+            updateFeaturedWindow(previous, next)
+        }
+
+    private fun updateFeaturedWindow(previous: FeaturedPlaylistsSnapshot, next: FeaturedPlaylistsSnapshot) =
+        if (OnlineCache.replaceIfSame(DISCOVER_PLAYLISTS_KEY, previous, next)) next
+        else peekDiscoverPlaylists() ?: next
+
+    internal suspend fun shuffleDiscoverPlaylists(context: Context, previous: FeaturedPlaylistsSnapshot): FeaturedPlaylistsSnapshot {
+        if (previous.items.size + previous.reserve.size <= CARD_LIMIT) {
+            beginDiscoveryRefresh()
+            return discoverPlaylists(context, refresh = true)
+        }
+        // 换批只改变本次浏览顺序，不能续期网络缓存或把全部翻页数据写回磁盘。
+        return updateFeaturedWindow(previous, previous.rotate())
+    }
+
+    internal suspend fun hideDiscoverPlaylist(
+        context: Context, previous: FeaturedPlaylistsSnapshot, playlist: OnlinePlaylist,
+    ) = withContext(Dispatchers.IO) {
+        val hidden = hiddenPlaylists(context) + playlist.featuredId
+        playlistPreferences(context).edit().putStringSet("hidden", hidden).apply()
+        val current = peekDiscoverPlaylists() ?: previous
+        updateFeaturedWindow(current, current.without(hidden))
     }
 
     fun peekDiscoverAudiobooks(): List<OnlinePlaylist>? = OnlineCache.peek(DISCOVER_BOOKS_KEY)
@@ -345,20 +441,6 @@ object Recommender {
         val groups = parallel(validSources(sources)) { source ->
             OnlineRepository.playlists(context, source, "hot", "", page, background = true).list
                 .filterNot(OnlinePlaylist::isBookAlbum)
-        }
-        return roundRobinDistinct(groups, CARD_LIMIT, ::collectionCardKey)
-    }
-
-    /** 发现页精选专用热门歌单基础请求；搜索页不复用推荐域缓存。 */
-    private suspend fun discoverHotPlaylists(
-        context: Context,
-        sources: List<String>,
-        refresh: Boolean,
-    ): List<OnlinePlaylist> {
-        val groups = parallel(validSources(sources)) { source ->
-            refreshShared(baseKey("playlists", source, "hot", "", 1), BASE_TTL_MS, refresh) {
-                OnlineRepository.playlists(context, source, "hot", "", 1, background = true).list
-            }.filterNot(OnlinePlaylist::isBookAlbum)
         }
         return roundRobinDistinct(groups, CARD_LIMIT, ::collectionCardKey)
     }
@@ -461,7 +543,13 @@ object Recommender {
         refresh: Boolean,
         load: suspend () -> T,
     ): T {
-        val cacheResult: (T) -> Boolean = { it !is SongPage || it.list.isNotEmpty() }
+        val cacheResult: (T) -> Boolean = {
+            when (it) {
+                is SongPage -> it.list.isNotEmpty()
+                is PlaylistPage -> it.rawCount > 0
+                else -> true
+            }
+        }
         if (!refresh) return OnlineCache.refresh(key, ttlMs, cacheResult = cacheResult, load = load)
         val generation = synchronized(refreshLock) { discoveryRefreshGeneration }
         if (generation == null) return OnlineCache.refresh(key, -1L, cacheResult = cacheResult, load = load)
@@ -498,21 +586,6 @@ object Recommender {
         val requests = seeds.mapIndexed { index, seed -> sources[index % sources.size] to seed }
         return parallel(requests) { (source, seed) ->
             OnlineRepository.songlistSearch(context, source, seed, 1, background = true).list
-        }.flatten()
-    }
-
-    private suspend fun discoverPlaylistsBySeeds(
-        context: Context,
-        sources: List<String>,
-        seeds: List<String>,
-        refresh: Boolean,
-    ): List<OnlinePlaylist> {
-        if (seeds.isEmpty()) return emptyList()
-        val requests = seeds.mapIndexed { index, seed -> sources[index % sources.size] to seed }
-        return parallel(requests) { (source, seed) ->
-            refreshShared(baseKey("playlist-search", source, seed, 1), BASE_TTL_MS, refresh) {
-                OnlineRepository.songlistSearch(context, source, seed, 1, background = true).list
-            }
         }.flatten()
     }
 
@@ -696,22 +769,23 @@ object Recommender {
     private fun collectionCardKey(item: OnlinePlaylist): String =
         if (item.isBookAlbum) item.id else "${item.source}_${item.id}"
 
+    private fun libraryAffinities() = buildList {
+        UserLibrary.favoriteArtists.value.take(20).forEach { add(it.name to 2.0) }
+        UserLibrary.favoriteAlbums.value.take(20).forEach { add(it.artist to 0.75) }
+        UserLibrary.playlists.value.asSequence().take(6)
+            .flatMap { playlist -> playlist.songs.asSequence().filterNot(OnlineSong::isBookChapter).take(12) }
+            .distinctBy(OnlineSong::uid)
+            .forEach { add(it.singer to 0.15) }
+    }
+
     private fun discoveryArtistSeeds(favoriteWeight: Int, recentWeight: Int, day: Long, profile: MusicProfile): List<String> {
-        val affinities = buildList {
-            UserLibrary.favoriteArtists.value.take(20).forEach { add(it.name to 2.0) }
-            UserLibrary.favoriteAlbums.value.take(20).forEach { add(it.artist to 0.75) }
-            UserLibrary.playlists.value.asSequence().take(6)
-                .flatMap { playlist -> playlist.songs.asSequence().filterNot(OnlineSong::isBookChapter).take(12) }
-                .distinctBy(OnlineSong::uid)
-                .forEach { add(it.singer to 0.15) }
-        }
         return artistSeeds(
             UserLibrary.favorites.value,
             UserLibrary.recents.value,
             favoriteWeight,
             recentWeight,
             day,
-            affinities,
+            libraryAffinities(),
             profile,
         )
     }

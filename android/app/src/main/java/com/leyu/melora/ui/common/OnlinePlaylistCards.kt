@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.R
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
@@ -55,6 +57,7 @@ internal fun LazyListScope.playlistGridItems(
     spacing: Dp = 12.dp,
     enabled: Boolean = true,
     placeholder: Color = CardWhite,
+    onActions: ((OnlinePlaylist) -> Unit)? = null,
     onOpen: (OnlinePlaylist) -> Unit,
 ) {
     items(
@@ -64,7 +67,10 @@ internal fun LazyListScope.playlistGridItems(
     ) { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
             row.forEach { playlist ->
-                OnlinePlaylistCard(playlist, { onOpen(playlist) }, Modifier.weight(1f), enabled, placeholder)
+                OnlinePlaylistCard(
+                    playlist, { onOpen(playlist) }, Modifier.weight(1f), enabled, placeholder,
+                    onActions = onActions?.let { action -> { action(playlist) } },
+                )
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
@@ -113,6 +119,7 @@ fun OnlinePlaylistCard(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     placeholder: Color = CardWhite,
+    onActions: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isBook = playlist.isBookAlbum
@@ -134,7 +141,12 @@ fun OnlinePlaylistCard(
         border = MeloraAppearance.cardBorder,
         modifier = modifier.fillMaxWidth().aspectRatio(1f),
     ) {
-        Box(Modifier.fillMaxSize().pageLink(enabled = enabled, onClick = onClick)) {
+        Box(Modifier.fillMaxSize().pageLink(
+            enabled = enabled,
+            onClick = onClick,
+            onLongClick = onActions,
+            onLongClickLabel = if (onActions != null) stringResource(R.string.featured_playlist_actions) else null,
+        )) {
             SongArtwork(
                 image, Modifier.fillMaxSize(), cornerRadius = 18, kind = playlist.coverKind,
                 crossfade = !sharedFade,

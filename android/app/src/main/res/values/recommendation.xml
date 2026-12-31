@@ -11,4 +11,12 @@
     <string name="catalog_retry">点击重试</string>
     <string name="catalog_retrying">正在重试…</string>
     <string name="recommendation_section">发现</string>
+    <string name="featured_playlists_title">精选歌单</string>
+    <string name="featured_playlists_more">查看更多</string>
+    <string name="featured_playlists_shuffle">换一批</string>
+    <string name="featured_playlists_empty">暂未获取精选歌单</string>
+    <string name="recommendation_playlists_loading">正在加载歌单…</string>
+    <string name="featured_playlists_update_failed">暂时无法更新精选歌单，请稍后重试</string>
+    <string name="featured_playlist_actions">歌单操作</string>
+    <string name="featured_playlist_hide">不感兴趣</string>
 </resources>

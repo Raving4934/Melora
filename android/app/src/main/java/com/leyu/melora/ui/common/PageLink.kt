@@ -1,7 +1,9 @@
 package com.leyu.melora.ui.common
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -21,16 +23,26 @@ import com.leyu.melora.ui.theme.MeloraAppearance
 internal fun Modifier.pageLink(
     enabled: Boolean = true,
     onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier {
-    if (MeloraAppearance.isEInk) {
-        return clickable(enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
+    val ink = MeloraAppearance.isEInk
+    val interactions = if (ink) null else remember { MutableInteractionSource() }
+    val indication = if (ink) LocalIndication.current else null
+    val action = if (onLongClick == null) {
+        clickable(
+            interactionSource = interactions, indication = indication,
+            enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick,
+        )
+    } else {
+        combinedClickable(
+            interactionSource = interactions, indication = indication,
+            enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick,
+            onLongClickLabel = onLongClickLabel, onLongClick = onLongClick,
+        )
     }
-    val interactions = remember { MutableInteractionSource() }
-    return clickable(
-        interactionSource = interactions, indication = null,
-        enabled = enabled, role = Role.Button, onClickLabel = onClickLabel, onClick = onClick,
-    ).contentPressFeedback(interactions)
+    return if (interactions == null) action else action.contentPressFeedback(interactions)
 }
 
 /** 与无涟漪的点击或选择控件共用交互源，只改变内容透明度，保留键盘焦点。 */

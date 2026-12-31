@@ -1,5 +1,6 @@
 package com.leyu.melora.ui
 
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
@@ -31,6 +32,7 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.CachedPlaylistPage
+import com.leyu.melora.playback.sdk.FeaturedPlaylistsSnapshot
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineCache
@@ -88,7 +90,7 @@ class DetailRouteRestorationInstrumentedTest {
     private val playlist = OnlinePlaylist(JSONObject()
         .put("source", "kw").put("id", id).put("name", "详情示例歌单").put("total", 1)
         .put("play_num", 1_500_000L))
-
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val verticalList get() = compose.onNode(
         hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
     )
@@ -235,12 +237,123 @@ class DetailRouteRestorationInstrumentedTest {
         seedDiscover()
         seedPlaylist()
         show { DiscoverScreen() }
-        val shelf = compose.onNodeWithTag("discover-playlists")
-        if (!shelf.isDisplayed()) {
-            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("discover-playlists"))
-        }
+        revealDiscoverContent(hasTestTag("discover-playlists"))
         openText(playlist.name)
         restoreAndAssertSong()
+    }
+
+    @Test fun discoverMoreSharesFeaturedPlaylistsAndRestoresBothLevels() {
+        val items = featuredPlaylists()
+        val tabs = mutableListOf<Int>()
+        val title = context.getString(R.string.featured_playlists_title)
+        val more = context.getString(R.string.featured_playlists_more)
+        val shuffle = context.getString(R.string.featured_playlists_shuffle)
+        seedDiscover()
+        put(Recommender.DISCOVER_PLAYLISTS_KEY, FeaturedPlaylistsSnapshot(items, page = 1, hasMore = false))
+        seedPlaylist()
+        show { DiscoverScreen(onNavigateToTab = { tabs += it }) }
+
+        val shelf = compose.onNodeWithTag("discover-playlists")
+        val moreAction = hasText(more) and hasClickAction()
+        revealDiscoverContent(moreAction)
+        val moreButton = compose.onNode(moreAction)
+        val homePosition = compose.awaitStable(moreButton)
+        for (item in items.take(6)) {
+            val card = compose.onNode(hasText(item.name) and hasAnyAncestor(hasTestTag("discover-playlists")))
+            if (!card.isDisplayed()) shelf.performScrollToNode(hasText(item.name))
+            card.assertIsDisplayed()
+        }
+        compose.onNodeWithText(playlist.name).assertDoesNotExist()
+        moreButton.performClick()
+
+        val shuffleButton = compose.onNodeWithText(shuffle)
+        compose.awaitStable(shuffleButton)
+        compose.onNodeWithText(title).assertIsDisplayed()
+        shelf.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(tabs.isEmpty()) }
+        for (item in items.take(7)) {
+            val card = compose.onNode(hasText(item.name) and hasClickAction())
+            if (!card.isDisplayed()) verticalList.performScrollToNode(hasText(item.name))
+            card.assertIsDisplayed()
+        }
+        val nextCard = compose.onNode(hasText(playlist.name) and hasClickAction())
+        val morePosition = compose.awaitStable(nextCard)
+        nextCard.performClick()
+        restoreAndAssertSong()
+        goBack()
+        compose.awaitStable(shuffleButton)
+        assertEquals(morePosition.top, compose.awaitStable(nextCard).top, 1f)
+        goBack()
+        assertEquals(homePosition.top, compose.awaitStable(moreButton).top, 1f)
+        compose.onNodeWithText(shuffle).assertDoesNotExist()
+        revealDiscoverContent(hasText("歌单广场"))
+        openText("歌单广场")
+        compose.runOnIdle { assertEquals(listOf(3), tabs) }
+    }
+
+    @Test fun discoverShuffleSharesTheNewHomeShelfInEInkMode() {
+        val ink = MeloraSettings.eInkMode.value
+        val items = featuredPlaylists()
+        try {
+            MeloraSettings.eInkMode.value = true
+            seedDiscover()
+            val snapshot = FeaturedPlaylistsSnapshot(items.take(6), 1, true, items.drop(6))
+            put(Recommender.DISCOVER_PLAYLISTS_KEY, snapshot)
+            val loaded = runBlocking { Recommender.moreDiscoverPlaylists(context, snapshot) }
+            assertEquals(items, loaded.items)
+            assertFalse(loaded.hasMore)
+            show { DiscoverScreen() }
+            val more = context.getString(R.string.featured_playlists_more)
+            revealDiscoverContent(hasText(more) and hasClickAction())
+            openText(more)
+            openText(context.getString(R.string.featured_playlists_shuffle))
+            compose.waitUntil(5_000) { Recommender.peekDiscoverPlaylists()?.items?.firstOrNull() == playlist }
+            goBack()
+            compose.awaitStable(compose.onNodeWithText(more))
+            compose.onNode(hasText(playlist.name) and hasAnyAncestor(hasTestTag("discover-playlists"))).assertIsDisplayed()
+            compose.onNodeWithText(items.first().name).assertDoesNotExist()
+        } finally {
+            MeloraSettings.eInkMode.value = ink
+        }
+    }
+
+    @Test fun discoverMoreHidesThePlaylistAndRefillsTheHomeShelf() {
+        val items = featuredPlaylists()
+        val first = items.first()
+        val prefs = context.getSharedPreferences("discover_playlists", Context.MODE_PRIVATE)
+        val previousHidden = prefs.getStringSet("hidden", null)?.toSet()
+        try {
+            seedDiscover()
+            put(Recommender.DISCOVER_PLAYLISTS_KEY, FeaturedPlaylistsSnapshot(items, page = 1, hasMore = false))
+            show { DiscoverScreen() }
+            val more = context.getString(R.string.featured_playlists_more)
+            revealDiscoverContent(hasText(more) and hasClickAction())
+            openText(more)
+            val card = compose.onNode(hasText(first.name) and hasClickAction())
+            compose.awaitStable(card)
+            card.performSemanticsAction(SemanticsActions.OnLongClick)
+            val hide = context.getString(R.string.featured_playlist_hide)
+            openText(hide)
+            compose.waitUntil(5_000) {
+                Recommender.peekDiscoverPlaylists()?.items?.none { it.id == first.id && it.source == first.source } == true
+            }
+            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.featured_playlists_shuffle)))
+            compose.onNodeWithText(hide).assertDoesNotExist()
+            card.assertDoesNotExist()
+            assertTrue("${first.source}:${first.id}" in prefs.getStringSet("hidden", emptySet()).orEmpty())
+
+            goBack()
+            compose.awaitStable(compose.onNodeWithText(more))
+            val shelf = compose.onNodeWithTag("discover-playlists")
+            val replacement = compose.onNode(hasText(playlist.name) and hasAnyAncestor(hasTestTag("discover-playlists")))
+            if (!replacement.isDisplayed()) shelf.performScrollToNode(hasText(playlist.name))
+            replacement.assertIsDisplayed()
+            compose.onNodeWithText(first.name).assertDoesNotExist()
+        } finally {
+            val edit = prefs.edit()
+            if (previousHidden == null) edit.remove("hidden") else edit.putStringSet("hidden", previousHidden)
+            assertTrue(edit.commit())
+        }
     }
 
     @Test fun discoverAudiobooksRefillSixSlotsAfterFilteringAnUnavailableBook() {
@@ -382,9 +495,14 @@ class DetailRouteRestorationInstrumentedTest {
         put(dailyRecommendationCacheKey(LocalDate.now().toEpochDay()), listOf(song))
         put("discover.home.guess", listOf(song))
         put(Recommender.DISCOVER_NEW_SONGS_KEY, listOf(song))
-        put("discover.home.playlists", listOf(playlist))
+        put(Recommender.DISCOVER_PLAYLISTS_KEY, FeaturedPlaylistsSnapshot(listOf(playlist), page = 1, hasMore = false))
         put("discover.home.books", listOf(OnlinePlaylist(JSONObject()
             .put("source", "kw").put("id", "book_album_881").put("name", "示例小说").put("kind", "book"))))
+    }
+
+    private fun featuredPlaylists(): List<OnlinePlaylist> = List(12) { index ->
+        if (index == 6) playlist else OnlinePlaylist(JSONObject(playlist.raw.toString())
+            .put("id", "$id-$index").put("name", "精选歌单样本 ${index + 1}"))
     }
 
     private fun seedPlaylist() {

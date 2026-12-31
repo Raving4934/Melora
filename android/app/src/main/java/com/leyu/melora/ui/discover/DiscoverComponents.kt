@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -39,12 +41,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.leyu.melora.R
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
 import com.leyu.melora.playback.sdk.catalogMessage
@@ -69,6 +73,7 @@ import com.leyu.melora.ui.common.LoadMoreFooter
 import com.leyu.melora.ui.common.loadMoreOnScroll
 import com.leyu.melora.ui.common.LoadingState
 import com.leyu.melora.ui.common.LocalChromeTopInset
+import com.leyu.melora.ui.common.LocalPageActive
 import com.leyu.melora.ui.common.PageBackHandler as BackHandler
 import com.leyu.melora.ui.common.PullRefreshContainer
 import com.leyu.melora.ui.common.ShimmerBox
@@ -122,34 +127,34 @@ internal fun discoverPlaylistColumns(width: Dp, fontScale: Float, expanded: Bool
 internal fun DiscoverPlaylistRow(
     playlists: List<OnlinePlaylist>?,
     columns: Int,
+    onActions: ((OnlinePlaylist) -> Unit)? = null,
     onOpen: (OnlinePlaylist) -> Unit,
 ) {
     CatalogShelfRow(playlists, columns, Modifier.testTag("discover-playlists")) { playlist, cell ->
-        DiscoverPlaylistCard(playlist, cell, onOpen)
-    }
-}
-
-@Composable
-private fun DiscoverPlaylistCard(playlist: OnlinePlaylist?, modifier: Modifier, onOpen: (OnlinePlaylist) -> Unit) {
-    val context = LocalContext.current
-    val click = if (playlist == null) Modifier else Modifier.pageLink { onOpen(playlist) }
-    Column(modifier.then(click), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
-            if (playlist == null) {
-                ShimmerBox(Modifier.fillMaxSize(), cornerRadius = 12.dp)
-            } else {
-                SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 12, kind = playlist.coverKind)
-                CoverPlayButton(
-                    queueId = collectionQueueId(playlist.source, playlist.id, playlist.isBookAlbum),
-                    onPlay = { playOnlinePlaylist(context, playlist) },
-                )
-            }
-        }
-        Text(
-            playlist?.name.orEmpty(), fontSize = 13.sp, lineHeight = 19.sp,
-            fontWeight = FontWeight.Medium, color = TextMain,
-            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        val context = LocalContext.current
+        val click = if (playlist == null) Modifier else Modifier.pageLink(
+            onClick = { onOpen(playlist) },
+            onLongClick = onActions?.let { action -> { action(playlist) } },
+            onLongClickLabel = if (onActions != null) stringResource(R.string.featured_playlist_actions) else null,
         )
+        Column(cell.then(click), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))) {
+                if (playlist == null) {
+                    ShimmerBox(Modifier.fillMaxSize(), cornerRadius = 12.dp)
+                } else {
+                    SongArtwork(playlist.img, Modifier.fillMaxSize(), cornerRadius = 12, kind = playlist.coverKind)
+                    CoverPlayButton(
+                        queueId = collectionQueueId(playlist.source, playlist.id, playlist.isBookAlbum),
+                        onPlay = { playOnlinePlaylist(context, playlist) },
+                    )
+                }
+            }
+            Text(
+                playlist?.name.orEmpty(), fontSize = 13.sp, lineHeight = 19.sp,
+                fontWeight = FontWeight.Medium, color = TextMain,
+                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -300,17 +305,12 @@ internal fun MillionPlaylistsPage(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    val scrollToTop = rememberFastScrollToTop(listState)
-    val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
-    BackHandler(onBack = onBack)
     var snapshot by remember {
         mutableStateOf(OnlineCache.peek<MillionPlaylistsSnapshot>(MILLION_PLAYLISTS_CACHE_KEY))
     }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val items = snapshot?.items.orEmpty()
     val hasMore = snapshot?.hasMore == true
 
     fun load(targetPage: Int, force: Boolean = false) {
@@ -357,9 +357,48 @@ internal fun MillionPlaylistsPage(
     LaunchedEffect(Unit) {
         load(1)
     }
+    DiscoverPlaylistsPage(
+        title = "百万热播",
+        subtitle = "真实播放量 ≥ 100 万的平台歌单",
+        entries = snapshot?.items,
+        emptyMessage = "暂时没有百万播放量级歌单",
+        error = error,
+        loading = loading,
+        refreshing = refreshing,
+        onBack = onBack,
+        onOpen = onOpen,
+        onRefresh = { force -> load(1, force) },
+        onLoadMore = if (hasMore) ({ load(checkNotNull(snapshot).page + 1) }) else null,
+    )
+}
+
+@Composable
+internal fun DiscoverPlaylistsPage(
+    title: String,
+    entries: List<OnlinePlaylist>?,
+    emptyMessage: String,
+    error: String?,
+    loading: Boolean,
+    refreshing: Boolean,
+    onBack: () -> Unit,
+    onOpen: (OnlinePlaylist) -> Unit,
+    onRefresh: (Boolean) -> Unit,
+    onLoadMore: (() -> Unit)?,
+    subtitle: String? = null,
+    onShuffle: (() -> Unit)? = null,
+    onActions: ((OnlinePlaylist) -> Unit)? = null,
+    retryMore: Boolean = false,
+    listState: LazyListState = rememberLazyListState(),
+) {
+    val scrollToTop = rememberFastScrollToTop(listState)
+    val pullEnabled by MeloraSettings.pullToRefresh.collectAsStateWithLifecycle()
+    val active = LocalPageActive.current
+    BackHandler(onBack = onBack)
+    val items = entries.orEmpty()
+    val hasMore = onLoadMore != null
     // 不让短请求在推页途中闪出整屏骨架；慢请求才出现反馈，不延迟网络与内容交付。
     var showLoading by remember { mutableStateOf(false) }
-    val waitingForFirstPage = snapshot == null && error == null
+    val waitingForFirstPage = entries == null && error == null
     LaunchedEffect(waitingForFirstPage) {
         showLoading = false
         if (waitingForFirstPage) {
@@ -368,9 +407,9 @@ internal fun MillionPlaylistsPage(
         }
     }
     val contentAlpha = animateFloatAsState(
-        targetValue = if (snapshot == null) 0f else 1f,
+        targetValue = if (entries == null) 0f else 1f,
         animationSpec = tween(180),
-        label = "millionFirstContent",
+        label = "discoverPlaylistsContent",
     )
 
     ChromeScaffold(
@@ -394,8 +433,26 @@ internal fun MillionPlaylistsPage(
                         .titleScrollToTop(scrollToTop),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    ChromeTitle("百万热播")
-                    Text("真实播放量 ≥ 100 万的平台歌单", fontSize = 11.sp, color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ChromeTitle(title)
+                    if (subtitle != null) {
+                        Text(subtitle, fontSize = 11.sp, color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (onShuffle != null) {
+                    val enabled = !loading && items.isNotEmpty()
+                    Box(
+                        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .pageLink(enabled = enabled, onClick = onShuffle)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(R.string.featured_playlists_shuffle),
+                            fontSize = 13.sp, color = if (enabled) BrandBlue else TextSub,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         },
@@ -406,40 +463,37 @@ internal fun MillionPlaylistsPage(
                 .padding(horizontal = 16.dp),
         ) {
             val columns = responsiveGridColumns(maxWidth)
+            val emptyBody = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current)
             when {
                 waitingForFirstPage -> if (showLoading) LoadingState(
-                    text = "正在加载歌单…",
-                    modifier = Modifier.fillMaxSize().padding(top = LocalChromeTopInset.current),
+                    text = stringResource(R.string.recommendation_playlists_loading),
+                    modifier = emptyBody,
                 )
-                error != null && items.isEmpty() -> ErrorState(
-                    error!!,
-                    onRetry = { load(1) },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = LocalChromeTopInset.current),
+                items.isEmpty() && !hasMore && (error != null || onShuffle != null) -> ErrorState(
+                    error ?: emptyMessage,
+                    onRetry = { onRefresh(onShuffle != null) },
+                    retrying = loading,
+                    modifier = emptyBody,
                 )
-                items.isEmpty() -> EmptyState(
-                    "暂时没有百万播放量级歌单",
-                    Modifier
-                        .fillMaxSize()
-                        .padding(top = LocalChromeTopInset.current),
-                )
+                items.isEmpty() && !hasMore -> EmptyState(emptyMessage, emptyBody)
                 else -> {
                     val footerKey = "more:${items.size}"
                     val pagination = Modifier.loadMoreOnScroll(
                         listState = listState,
-                        enabled = hasMore,
+                        enabled = active && hasMore,
                         loading = loading,
                         contentCount = items.size,
                         footerKey = footerKey,
-                        onLoadMore = { load(checkNotNull(snapshot).page + 1) },
+                        fillViewport = items.isEmpty(),
+                        retryOnly = retryMore,
+                        onLoadMore = { onLoadMore?.invoke() },
                     )
                     PullRefreshContainer(
                         scrollState = listState,
                         enabled = pullEnabled,
                         refreshing = refreshing,
-                        canPull = !loading && items.isNotEmpty(),
-                        onRefresh = { load(1, force = true) },
+                        canPull = active && !loading,
+                        onRefresh = { onRefresh(true) },
                     ) {
                         LazyColumn(
                             overscrollEffect = rememberListEdgeEffect(hasMore = hasMore || loading),
@@ -448,10 +502,17 @@ internal fun MillionPlaylistsPage(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = chromeContentPadding(PaddingValues(bottom = 24.dp)),
                         ) {
-                            playlistGridItems(items, columns, onOpen = onOpen)
-                            if (hasMore) {
+                            playlistGridItems(items, columns, onActions = onActions, onOpen = onOpen)
+                            if (items.isEmpty()) {
+                                item(key = "empty") { EmptyState(emptyMessage) }
+                            }
+                            if (onLoadMore != null) {
                                 item(key = footerKey) {
-                                    LoadMoreFooter(loading) { load(checkNotNull(snapshot).page + 1) }
+                                    val more = "上滑加载更多"
+                                    LoadMoreFooter(
+                                        loading, label = if (retryMore) stringResource(R.string.catalog_retry) else more,
+                                        reservationLabel = more, onLoadMore = onLoadMore,
+                                    )
                                 }
                             }
                         }
