@@ -169,7 +169,9 @@ fun DiscoverScreen(
     var guessFailed by remember { mutableStateOf(false) }
     var playlistsLoading by remember { mutableStateOf(playlists.isEmpty()) }
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
-    val visibleBooks = remember(audiobooks, exclusions) { KwBookAvailability.visible(audiobooks, exclusions) }
+    val visibleBooks = remember(audiobooks, exclusions) {
+        KwBookAvailability.visible(audiobooks, exclusions).take(Recommender.CARD_LIMIT)
+    }
     var audiobooksLoading by remember { mutableStateOf(audiobooks.isEmpty()) }
     var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { target ->
         playlists.findPlaylistDetail(target) ?: visibleBooks.findPlaylistDetail(target)

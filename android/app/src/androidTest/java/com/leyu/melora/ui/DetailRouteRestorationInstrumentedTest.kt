@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -29,6 +31,8 @@ import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.CachedPlaylistPage
+import com.leyu.melora.playback.sdk.KwBookAvailability
+import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
@@ -52,6 +56,7 @@ import com.leyu.melora.ui.search.searchIntentKey
 import com.leyu.melora.ui.search.searchRecommendationKey
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.time.LocalDate
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -83,6 +88,10 @@ class DetailRouteRestorationInstrumentedTest {
     private val playlist = OnlinePlaylist(JSONObject()
         .put("source", "kw").put("id", id).put("name", "详情示例歌单").put("total", 1)
         .put("play_num", 1_500_000L))
+
+    private val verticalList get() = compose.onNode(
+        hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
+    )
 
     @After fun cleanup() {
         if (mounted.value) {
@@ -234,6 +243,31 @@ class DetailRouteRestorationInstrumentedTest {
         restoreAndAssertSong()
     }
 
+    @Test fun discoverAudiobooksRefillSixSlotsAfterFilteringAnUnavailableBook() {
+        val books = List(8) { index ->
+            OnlinePlaylist(JSONObject().put("id", "book_album_$id-$index")
+                .put("kind", "book").put("source", "kw").put("name", "听书候选 ${index + 1}"))
+        }
+        seedDiscover()
+        put("discover.home.books", books)
+        try {
+            runBlocking {
+                val failure = runCatching {
+                    KwBookAvailability.load("$id-0") { throw KwBookUnavailableException(restricted = false) }
+                }.exceptionOrNull()
+                assertTrue(failure is KwBookUnavailableException)
+            }
+            show { DiscoverScreen() }
+            revealDiscoverContent(hasText("精选听书专区"))
+            compose.awaitStable(compose.onNodeWithText("精选听书专区"))
+            for (book in books.drop(1).take(6)) compose.onNodeWithText(book.name).assertExists()
+            compose.onNodeWithText(books.first().name).assertDoesNotExist()
+            compose.onNodeWithText(books.last().name).assertDoesNotExist()
+        } finally {
+            KwBookAvailability.clear()
+        }
+    }
+
     @Test fun discoverMillionPlaylistRestoresBothLevelsInOrder() {
         seedDiscover()
         seedPlaylist()
@@ -376,6 +410,10 @@ class DetailRouteRestorationInstrumentedTest {
         val node = compose.onNode(hasText(label) and hasClickAction())
         compose.awaitStable(node)
         node.performSemanticsAction(SemanticsActions.OnClick)
+    }
+
+    private fun revealDiscoverContent(matcher: SemanticsMatcher) {
+        if (!compose.onNode(matcher).isDisplayed()) verticalList.performScrollToNode(matcher)
     }
 
     private fun goBack() {

@@ -1,6 +1,7 @@
 package com.leyu.melora.playback.sdk
 
 import android.content.Context
+import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.UserLibrary
 import java.lang.ref.WeakReference
@@ -24,7 +25,7 @@ import kotlinx.coroutines.withContext
  */
 object Recommender {
     private const val SONG_LIMIT = 30
-    private const val CARD_LIMIT = 6
+    internal const val CARD_LIMIT = 6
     private const val PERSONALIZED_ARTIST_LIMIT = 4
     private const val DISCOVER_SONG_TTL_MS = 60 * 60_000L
     private const val DISCOVER_PLAYLIST_TTL_MS = 3 * 60 * 60_000L
@@ -289,22 +290,27 @@ object Recommender {
         force = refresh, onCached = onCached,
     ) {
         coroutineScope {
+            val profile = BookRecommendations(readProgress = { source, id ->
+                BookListeningProgress.readAlbum(context, source, id)
+            })
+            val seen = KwBookAvailability.visible(peekDiscoverAudiobooks().orEmpty())
+                .take(CARD_LIMIT).mapTo(hashSetOf()) { it.id }
             val affinity = async {
-                parallel(bookAlbumSeeds(2)) { seed ->
+                parallel(profile.seeds) { seed ->
                     refreshShared(baseKey("book-search", seed, 1), BASE_TTL_MS, refresh) {
                         KwBookApi.search(seed, 1).items
                     }
-                }.flatten()
+                }
             }
             val ranked = async {
                 refreshShared(baseKey("book-rank", "13", "27", 1), BASE_TTL_MS, refresh) {
                     recoverOr(emptyList()) { KwBookApi.rank("13", "27", 1).items }
                 }
             }
-            fillCollectionCards(affinity.await() + ranked.await(), books = true) {
-                val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context, refresh) }
-                sections.flatMap { it.items.take(3) } + sections.flatMap { it.items.drop(3) }
-            }
+            val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context, refresh) }
+            // 临时不可用的作品只在展示时过滤，避免将短期屏蔽固化到长时间缓存。
+            profile.select(affinity.await(), ranked.await(), sections.map { it.items }, seen,
+                limit = CARD_LIMIT * 3 + KwBookAvailability.exclusions.value.size)
         }
     }
 
