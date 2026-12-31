@@ -94,7 +94,7 @@ internal class BookPlaybackQueue(
     private val trackFor: (String) -> UiTrack?,
     private val itemFor: (UiTrack) -> MediaItem,
     private val loadPage: BookContinuationLoader,
-    private val changed: (List<OnlineSong>) -> Unit,
+    private val changed: () -> Unit,
     private val reportError: (String) -> Unit,
 ) {
     var album: BookAlbumRef? = null
@@ -204,7 +204,7 @@ internal class BookPlaybackQueue(
                 val tracks = additions.map(UiTrack::fromOnline)
                 TrackRegistry.registerAll(tracks)
                 player.addMediaItems(tracks.map(itemFor))
-                changed(additions)
+                changed()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

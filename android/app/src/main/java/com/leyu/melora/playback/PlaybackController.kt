@@ -139,18 +139,15 @@ object PlaybackController {
         private val selectedUid: String,
         private val selectedInsertion: Long,
         private val sourceUids: List<String>,
+        private val book: BookAlbumRef?,
     ) {
-        private var continuedChapterUids: MutableSet<String>? = null
         private var lastUnrelatedUid: String? = null
 
-        fun addChapters(chapters: List<OnlineSong>) {
-            val known = continuedChapterUids ?: hashSetOf<String>().also { continuedChapterUids = it }
-            chapters.mapTo(known, OnlineSong::audioUid)
-        }
-
-        fun includes(uid: String, insertion: Long): Boolean {
+        fun includes(uid: String, insertion: Long, song: OnlineSong?): Boolean {
             if (insertion != 0L && insertion != selectedInsertion) return false
-            if (uid == selectedUid || continuedChapterUids?.contains(uid) == true) return true
+            if (uid == selectedUid) return true
+            // 缓存命中或复用队列时，目录可能早于点播确认追加。按实际起播章节所属的书判断。
+            if (book != null && song?.bookAlbumRef() == book) return true
             if (uid == lastUnrelatedUid) return false
             if (uid in sourceUids) return true
             lastUnrelatedUid = uid
@@ -358,9 +355,7 @@ object PlaybackController {
         bookQueue = BookPlaybackQueue(
             player, scope, TrackRegistry::get, ::buildItem,
             ::loadBookWindow,
-            changed = { chapters ->
-                pendingContainerHistory?.takeIf { it.container.queueId == bookQueue?.album?.queueId }
-                    ?.addChapters(chapters)
+            changed = {
                 saveQueue(force = true)
                 publish()
             },
@@ -839,27 +834,28 @@ object PlaybackController {
         if (container == null || !player.isConnected) return
         val item = player.currentMediaItem?.takeIf { it.mediaId == audioUid } ?: return
         val sourceUids = collectionSource?.knownUids?.takeIf { currentQueueId == container.queueId }.orEmpty()
-        pendingContainerHistory = PendingContainerHistory(container, audioUid, item.manualInsertion, sourceUids)
+        val book = bookQueue?.album?.takeIf { it.queueId == container.queueId }
+        pendingContainerHistory = PendingContainerHistory(container, audioUid, item.manualInsertion, sourceUids, book)
         recordPlayingContainer(player, item)
     }
 
-    private fun recordPlayingContainer(player: Player, item: MediaItem?) {
+    private fun recordPlayingContainer(player: Player, item: MediaItem?, song: OnlineSong? = null) {
         val pending = pendingContainerHistory ?: return
         if (item == null) {
             pendingContainerHistory = null
             return
         }
         // 手动切曲与失败后自动跳过都可在同一来源起播；队列中手工附加的曲目不属于该来源。
-        if (player.playerError != null || !player.isPlaying || !pending.includes(item.mediaId, item.manualInsertion)) return
+        if (player.playerError != null || !player.isPlaying || !pending.includes(item.mediaId, item.manualInsertion, song)) return
         pendingContainerHistory = null
         UserLibrary.enqueueWrite { UserLibrary.markContainerPlayed(pending.container) }
     }
 
     private fun updateRecentPlayback(player: Player) {
         val item = player.currentMediaItem
-        recordPlayingContainer(player, item)
         val track = item?.mediaId?.let(TrackRegistry::get)
         val song = OnlineSong.from(track?.raw)
+        recordPlayingContainer(player, item, song)
         val event = recentPlaybackTracker.update(
             uid = track?.audioUid.takeIf { song != null },
             isPlaying = player.isPlaying,

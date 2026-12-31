@@ -648,13 +648,49 @@ class BookPlaybackInstrumentedTest {
     }
 
     @Test fun autoAdvanceToCatalogContinuationRecordsBook() {
-        withBufferingContainer(corruptFirst = true, audiobook = true) { _, player, controller, next, container, release ->
+        verifyCatalogContinuation(reselect = false)
+    }
+
+    @Test fun alreadyAppendedChaptersStillBelongToBookWhenSelectionIsConfirmed() {
+        verifyCatalogContinuation(reselect = true)
+    }
+
+    private fun verifyCatalogContinuation(reselect: Boolean) {
+        withBufferingContainer(corruptFirst = true, audiobook = true) { context, player, controller, next, container, release ->
             await { controller.mediaItemCount > 1 && controller.getMediaItemAt(1).mediaId == next.audioUid }
+            if (reselect) main {
+                // 让目录追加确定先于本次点播来源确认，不靠调度速度碰运气。
+                val first = checkNotNull(controller.currentMediaItem?.let(TrackRegistry::get))
+                PlaybackController.playTrack(context, first, container)
+                assertEquals(next.audioUid, controller.getMediaItemAt(1).mediaId)
+                assertTrue(UserLibrary.recentContainers.value.isEmpty())
+            }
             release()
             await {
-                player.currentMediaItem?.mediaId == next.audioUid && player.isPlaying &&
-                    UserLibrary.recentContainers.value.singleOrNull()?.id == container.id
+                player.currentMediaItem?.mediaId == next.audioUid && player.isPlaying && controller.isPlaying
             }
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            assertEquals(
+                "续集实际起播后应记录且只记录这本书", listOf(container.id),
+                UserLibrary.recentContainers.value.map { it.id },
+            )
+        }
+    }
+
+    @Test fun manuallyReaddedChapterDoesNotInheritBookHistory() {
+        withBufferingContainer(corruptFirst = true, audiobook = true) { _, player, controller, next, _, release ->
+            await { controller.mediaItemCount > 1 && controller.getMediaItemAt(1).mediaId == next.audioUid }
+            main { PlaybackController.removeFromQueue(1) }
+            await {
+                player.mediaItemCount > 1 && controller.mediaItemCount == player.mediaItemCount &&
+                    player.getMediaItemAt(1).mediaId != next.audioUid && controller.getMediaItemAt(1).mediaId != next.audioUid
+            }
+            main { assertNotNull(PlaybackController.applyQueueNext(player, next.audioUid)) }
+            await { controller.getMediaItemAt(1).mediaId == next.audioUid }
+            release()
+            await { player.currentMediaItem?.mediaId == next.audioUid && player.isPlaying && controller.isPlaying }
+            runBlocking { UserLibrary.enqueueWrite {}.await() }
+            assertTrue(UserLibrary.recentContainers.value.isEmpty())
         }
     }
 
