@@ -40,7 +40,8 @@ class FeaturedPlaylistsTest {
 
     @Test fun deduplicatesEditionsAndRejectsForeignHiddenOrPreviouslyDisplayedCards() {
         val page = listOf(card(1), card(2), card(3, "民谣第2期"), card(4, "民谣第3期"),
-            card(5, source = "tx"), card(6).apply { raw.put("kind", "book") }, card(7), card(7))
+            card(5, source = "tx"), card(6).apply { raw.put("kind", "book") }, card(7), card(7),
+            card(8, "民谣歌单第4期"), card(9, "民谣歌单 第 5 期"))
         val result = interests.rank(listOf(FeaturedQuery("kw") to page), setOf("kw:2"), listOf(card(1)), emptySet())
         assertEquals(listOf("3", "7"), result.map { it.id })
     }
@@ -62,14 +63,26 @@ class FeaturedPlaylistsTest {
     @Test fun filteredPageAdvancesOnceAndSourceFailureDoesNotDiscardResults() = runBlocking {
         val queries = listOf(FeaturedQuery("tx"), FeaturedQuery("kw"))
         val calls = mutableListOf<Int>()
+        var failures = 0
         val page = interests.fetchWindow(queries, emptyList(), setOf("kw:1"), emptySet()) {
-            if (it.source == "tx") error("source offline")
+            if (it.source == "tx") {
+                failures++
+                error("source offline")
+            }
             calls += it.page
             PlaylistPage(listOf(card(it.page)), 2, it.page, 1)
         }
         assertEquals(listOf(1, 2), calls)
         assertEquals("2", page.items.single().id)
-        assertFalse(page.hasMore)
+        assertEquals(1, failures)
+        assertTrue(page.hasMore)
+        val restored = requireNotNull(featuredPlaylistsCodec.decode(featuredPlaylistsCodec.encode(page)))
+        assertEquals(listOf(queries.first()), restored.queries)
+        val recovered = interests.fetchWindow(restored.queries, restored.items, emptySet(), emptySet()) {
+            PlaylistPage(listOf(card(3, source = it.source)), 1, it.page, 1)
+        }
+        assertEquals(listOf("kw:2", "tx:3"), recovered.items.map { it.featuredId })
+        assertFalse(recovered.hasMore)
         val repeated = interests.fetchWindow(queries.takeLast(1), page.items, emptySet(), emptySet()) {
             PlaylistPage(page.items, 999, it.page, 1, hasMore = true)
         }
@@ -78,6 +91,45 @@ class FeaturedPlaylistsTest {
             interests.fetchWindow(queries, emptyList(), emptySet(), emptySet()) { throw CancellationException() }
         }.exceptionOrNull()
         assertTrue(cancelled is CancellationException)
+    }
+
+    @Test fun twoFilteredPagesPauseAtTheNextRawPageWithoutLosingTheTail() = runBlocking {
+        val calls = mutableListOf<Int>()
+        val previous = List(20) { card(it, "音乐类别${it}号") }
+        fun page(q: FeaturedQuery): PlaylistPage {
+            calls += q.page
+            val rows = List(20) {
+                card(q.page * 20 + it, if (q.page < 4) "音乐类别${it}号第${q.page}期" else "新主题$it")
+            }
+            return PlaylistPage(rows, 80, q.page, pageSize = 20, hasMore = q.page < 4)
+        }
+        val start = listOf(FeaturedQuery("kw", page = 2, total = 80))
+        val paused = interests.fetchWindow(start, previous, emptySet(), emptySet(), ::page)
+        assertEquals(listOf(2, 3), calls)
+        assertEquals(previous, paused.items)
+        assertTrue(paused.hasMore)
+        assertEquals(4, paused.queries.single().page)
+        val last = interests.fetchWindow(paused.queries, paused.items, emptySet(), emptySet(), ::page)
+        assertEquals(listOf(2, 3, 4), calls)
+        assertEquals(40, last.items.size)
+        assertFalse(last.hasMore)
+        assertTrue(last.queries.isEmpty())
+    }
+
+    @Test fun failedContinuationKeepsOnlyUnfinishedSourcesAtTheirActualPage() = runBlocking {
+        val start = listOf(FeaturedQuery("kw", page = 2), FeaturedQuery("tx", page = 3))
+        val previous = listOf(card(1))
+        val paused = interests.fetchWindow(start, previous, setOf("kw:2"), emptySet()) {
+            if (it.source == "tx" || it.page == 3) error("offline")
+            PlaylistPage(listOf(card(2)), 4, it.page, 1)
+        }
+        assertTrue(paused.hasMore)
+        assertEquals(previous, paused.items)
+        assertEquals(setOf(FeaturedQuery("kw", page = 3, total = 4), start.last()), paused.queries.toSet())
+        val failure = runCatching {
+            interests.fetchWindow(paused.queries, previous, emptySet(), emptySet()) { error("offline") }
+        }
+        assertTrue(failure.isFailure)
     }
 
     @Test fun firstWindowRoundTripsAndRotationAndHidingPreserveAllRemainingCards() {

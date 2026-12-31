@@ -1,6 +1,6 @@
 package com.leyu.melora.playback.sdk
 
-import com.leyu.melora.playback.BookResumePoint
+import com.leyu.melora.playback.UserLibrary
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -16,28 +16,37 @@ class BookRecommendationsTest {
         val recommendations = recommendations(
             recents = history,
             shelves = listOf(saved),
-            readProgress = { _, id -> if (id == "2") BookResumePoint(accidental, 30_000L, 600_000L, false) else null },
         )
 
         assertEquals(listOf("张三", "李四"), recommendations.seeds)
     }
 
     @Test
-    fun `a real resume point can represent interest and reads are bounded per book`() {
-        val meaningful = chapter(1, 3, "长山", "李四")
-        val rest = (2..30).map { chapter(it, 1, "陌生作品$it", "王五") }
-        val reads = mutableListOf<String>()
-        val recommendations = recommendations(
-            recents = listOf(meaningful, chapter(1, 2, "长山", "李四")) + rest,
-            readProgress = { source, id ->
-                assertEquals("kw", source)
-                reads += id
-                if (id == "1") BookResumePoint(meaningful, 240_000L, 600_000L, false) else null
-            },
+    fun `an opened book or late chapter only counts if there is listening evidence`() {
+        val opened = UserLibrary.RecentContainer(
+            kind = "book", id = "book_album_2", name = "偶然点开", img = null, source = "kw",
+            queueId = "playlist.kw.book_album_2", updatedAt = 1L, artist = "王五",
         )
+        val lateChapter = chapter(1, 95, "长山", "李四")
+        assertTrue(recommendations(recents = listOf(lateChapter), recentBooks = listOf(opened)).seeds.isEmpty())
 
-        assertEquals(listOf("李四"), recommendations.seeds)
-        assertEquals((1..10).map(Int::toString), reads)
+        val listened = lateChapter.copy(raw = JSONObject(lateChapter.raw.toString()).put("bookListened", true))
+        assertEquals(
+            listOf("李四"),
+            recommendations(recents = listOf(listened), recentBooks = listOf(opened)).seeds,
+        )
+    }
+
+    @Test
+    fun `repeated copies of the same listened chapter do not increase affinity`() {
+        val heard = chapter(1, 1, "长山", "李四").apply { raw.put("bookListened", true) }
+        val favorite = chapter(2, 2, "故乡", "王五")
+        val secondChapter = chapter(1, 2, "长山", "李四").apply { raw.put("bookListened", true) }
+
+        val single = recommendations(recents = listOf(heard, heard), favorites = listOf(favorite))
+        assertEquals(listOf("王五", "李四"), single.seeds)
+        val multiple = recommendations(recents = listOf(heard, secondChapter), favorites = listOf(favorite))
+        assertEquals(listOf("李四", "王五"), multiple.seeds)
     }
 
     @Test
@@ -74,16 +83,15 @@ class BookRecommendationsTest {
         val recommendations = recommendations()
 
         assertTrue(recommendations.seeds.isEmpty())
-        assertEquals(
-            listOf(first, diverse, hot, other),
-            recommendations.select(
-                searches = emptyList(),
-                ranked = listOf(first, edition, hot),
-                sections = listOf(listOf(differentTitleSameAlbum, diverse), listOf(edition, other)),
-                seen = emptySet(),
-                limit = 6,
-            ),
+        val candidates = recommendations.select(
+            searches = emptyList(),
+            ranked = listOf(first, edition, hot),
+            sections = listOf(listOf(differentTitleSameAlbum, diverse), listOf(edition, other)),
+            seen = emptySet(),
+            limit = 6,
         )
+        assertEquals(listOf(first, diverse, hot, other, edition), candidates)
+        assertEquals(listOf(first, diverse, hot, other), visibleDiscoverBooks(candidates, emptyMap()))
     }
 
     @Test
@@ -96,15 +104,35 @@ class BookRecommendationsTest {
 
         assertEquals(
             listOf(next, fresh, seen),
-            recommendations.select(emptyList(), listOf(seen, next), listOf(listOf(variant, fresh)), setOf(seen.id), 6),
+            visibleDiscoverBooks(
+                recommendations.select(emptyList(), listOf(seen, next), listOf(listOf(variant, fresh)), setOf(seen.id), 6),
+                emptyMap(),
+            ),
         )
+    }
+
+    @Test
+    fun `available edition refills the six cards and the original returns when its block expires`() {
+        val original = book(1, "看海")
+        val variant = book(2, "看海（广播剧）")
+        val others = (3..7).map { book(it, "作品$it") }
+        val candidates = recommendations().select(
+            searches = emptyList(), ranked = listOf(original, variant) + others, sections = emptyList(),
+            seen = emptySet(), limit = 18,
+        )
+        assertEquals(listOf(original) + others + variant, candidates)
+        val excluded = mapOf("1" to KwBookAvailability.Block(restricted = false, until = 10_000L))
+
+        assertEquals(others + variant, visibleDiscoverBooks(candidates, excluded, now = 9_999L))
+        assertEquals(listOf(original) + others, visibleDiscoverBooks(candidates, excluded, now = 10_000L))
     }
 
     private fun recommendations(
         recents: List<OnlineSong> = emptyList(),
         shelves: List<OnlinePlaylist> = emptyList(),
-        readProgress: (String, String) -> BookResumePoint? = { _, _ -> null },
-    ) = BookRecommendations(recents, shelves, favorites = emptyList(), recentBooks = emptyList(), readProgress = readProgress)
+        favorites: List<OnlineSong> = emptyList(),
+        recentBooks: List<UserLibrary.RecentContainer> = emptyList(),
+    ) = BookRecommendations(recents, shelves, favorites, recentBooks)
 
     private fun book(id: Int, title: String, creator: String = ""): OnlinePlaylist =
         OnlinePlaylist(JSONObject().put("kind", "book").put("source", "kw")

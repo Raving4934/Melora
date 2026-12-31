@@ -1,10 +1,9 @@
 package com.leyu.melora.playback.sdk
 
 import com.leyu.melora.playback.BookAlbumRef
-import com.leyu.melora.playback.BookResumePoint
 import com.leyu.melora.playback.UserLibrary
-import com.leyu.melora.playback.bookAlbumProgressPercent
 import com.leyu.melora.playback.bookAlbumRef
+import com.leyu.melora.playback.bookChapterListened
 
 /** 发现页只按可确认的听书行为和平台栏目排序。 */
 internal class BookRecommendations(
@@ -12,7 +11,6 @@ internal class BookRecommendations(
     shelves: List<OnlinePlaylist> = UserLibrary.favoritePlaylists.value,
     favorites: List<OnlineSong> = UserLibrary.favorites.value,
     recentBooks: List<UserLibrary.RecentContainer> = UserLibrary.recentContainers.value,
-    readProgress: (String, String) -> BookResumePoint? = { _, _ -> null },
 ) {
     private data class Book(val album: BookAlbumRef?, val title: String) {
         val work = bookWorkKey(title)
@@ -34,25 +32,22 @@ internal class BookRecommendations(
             .map { Interest(Book(bookAlbumRef(it.source, it.id), it.name), it.author, 5) }.toList() +
             favorites.asSequence().filter(OnlineSong::isBookChapter)
                 .map { Interest(Book(it.bookAlbumRef(), it.albumName), it.singer, 3) }.toList()
-        val byBook = recents.asSequence().filter(OnlineSong::isBookChapter).distinctBy(OnlineSong::uid)
+        val byBook = recents.asSequence().filter(OnlineSong::isBookChapter).distinctBy(OnlineSong::audioUid)
             .groupBy { Book(it.bookAlbumRef(), it.albumName).key }
         val history = (byBook.values.map { chapters ->
             val chapter = chapters.first()
-            Interest(Book(chapter.bookAlbumRef(), chapter.albumName), chapter.singer, 0)
+            val listened = chapters.count(OnlineSong::bookChapterListened)
+            val weight = when {
+                listened >= 2 -> 4
+                listened == 1 -> 2
+                chapters.size >= 2 -> 1
+                else -> 0
+            }
+            Interest(Book(chapter.bookAlbumRef(), chapter.albumName), chapter.singer, weight)
         } + recentBooks.asSequence().filter { it.kind == "book" }.map {
             Interest(Book(bookAlbumRef(it.source, it.id), it.name), it.artist, 0)
         }).distinctBy { it.book.key }
-        val interests = collected + history.mapIndexed { index, item ->
-            val resume = if (index < PROGRESS_LIMIT) item.book.album?.let { readProgress(it.source, it.id) } else null
-            val weight = when {
-                // 直接点开靠后章节不能视为听完此前章节。
-                resume != null && (resume.completed || resume.positionMs >= TWO_MINUTES_MS) ->
-                    if ((bookAlbumProgressPercent(resume) ?: 0) >= 30) 4 else 2
-                (byBook[item.book.key]?.size ?: 0) >= 2 -> 1
-                else -> 0
-            }
-            item.copy(credit = item.credit.ifBlank { resume?.song?.singer.orEmpty() }, weight = weight)
-        }
+        val interests = collected + history
         knownAlbums = interests.mapNotNullTo(hashSetOf()) { it.book.album }
         knownWorks = interests.mapNotNullTo(hashSetOf()) { it.book.work.takeIf(String::isNotEmpty) }
         val preferred = interests.filter { it.weight > 0 }
@@ -92,7 +87,7 @@ internal class BookRecommendations(
             if (album in knownAlbums || book.work in knownWorks) null else Candidate(item, album, book.work)
         }
         fun roundRobin(groups: List<List<Candidate>>) =
-            roundRobinDistinct(groups, groups.sumOf { it.size }) { it.work.ifBlank { it.album.queueId } }
+            roundRobinDistinct(groups, groups.sumOf { it.size }, Candidate::album)
 
         // 只根据用户确实喜欢的作品所在栏目推荐同栏作品。
         val (related, exploration) = sections.partition { items ->
@@ -117,7 +112,8 @@ internal class BookRecommendations(
 
         val albums = hashSetOf<BookAlbumRef>()
         val works = hashSetOf<String>()
-        return buildList {
+        val editions = mutableListOf<OnlinePlaylist>()
+        val ordered = buildList {
             for (previouslySeen in listOf(false, true)) {
                 val (sameSection, hot, search, discover) = pools.map { groups ->
                     roundRobin(groups.map { group ->
@@ -131,9 +127,11 @@ internal class BookRecommendations(
                     for (candidates in order) {
                         while (candidates.hasNext()) {
                             val (item, album, work) = candidates.next()
-                            if (album in albums || work.isNotEmpty() && work in works) continue
-                            albums += album
-                            works += work
+                            if (!albums.add(album)) continue
+                            if (work.isNotEmpty() && !works.add(work)) {
+                                editions += item
+                                continue
+                            }
                             add(item)
                             if (size == limit) return@buildList
                             break
@@ -142,16 +140,12 @@ internal class BookRecommendations(
                 } while (size > count)
             }
         }
+        // 优先缓存不同作品。名额有余时保留其他版本，短期屏蔽首选版本后仍能补位。
+        return ordered + editions.take(limit - ordered.size)
     }
 
     private companion object {
-        const val PROGRESS_LIMIT = 10
-        const val TWO_MINUTES_MS = 120_000L
-        val version = """(?:多人有声剧|有声小说|有声剧|广播剧|多人版|完整版|精品版|演播版|典藏版|完结版|已完结|全本)"""
-        val suffix = Regex("""(?:\s*[·|｜:：—-]\s*$version|\s*[(（【\[]\s*$version\s*[)）】\]])+$""")
         val role = Regex("""\s*[(（【\[]\s*(?:作者|主播|演播)\s*[)）】\]]$""")
-
-        fun bookWorkKey(title: String): String = SourceResolver.recordingTextKey(title.trim().replace(suffix, ""))
 
         fun bookCredits(credit: String): List<String> = SourceResolver.splitArtists(credit)
             .map { it.trim().replace(role, "") }
@@ -160,4 +154,23 @@ internal class BookRecommendations(
                 key.isNotEmpty() && key !in SourceResolver.unknownArtists && key !in setOf("未知作者", "未知主播")
             }
     }
+}
+
+private const val BOOK_VERSION = """(?:多人有声剧|有声小说|有声剧|广播剧|多人版|完整版|精品版|演播版|典藏版|完结版|已完结|全本)"""
+private val bookVersionSuffix = Regex("""(?:\s*[·|｜:：—-]\s*$BOOK_VERSION|\s*[(（【\[]\s*$BOOK_VERSION\s*[)）】\]])+$""")
+private fun bookWorkKey(title: String): String = SourceResolver.recordingTextKey(title.trim().replace(bookVersionSuffix, ""))
+
+internal fun visibleDiscoverBooks(
+    items: List<OnlinePlaylist>,
+    exclusions: Map<String, KwBookAvailability.Block> = KwBookAvailability.exclusions.value,
+    now: Long = System.currentTimeMillis(),
+): List<OnlinePlaylist> {
+    val albums = hashSetOf<BookAlbumRef>()
+    val works = hashSetOf<String>()
+    return KwBookAvailability.visible(items, exclusions, now = now).asSequence().filter { item ->
+        if (!item.isBookAlbum) return@filter false
+        val album = bookAlbumRef(item.source, item.id) ?: return@filter false
+        val work = bookWorkKey(item.name)
+        albums.add(album) && (work.isBlank() || works.add(work))
+    }.take(Recommender.CARD_LIMIT).toList()
 }

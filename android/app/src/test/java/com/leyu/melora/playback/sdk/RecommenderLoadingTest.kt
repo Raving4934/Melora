@@ -2,6 +2,7 @@ package com.leyu.melora.playback.sdk
 
 import android.content.Context
 import android.content.ContextWrapper
+import com.leyu.melora.playback.sdk.Recommender.mixBookCandidates
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -15,11 +16,13 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +36,120 @@ class RecommenderLoadingTest {
     @After
     fun cleanup() {
         OnlineCache.clear(testCachePrefix)
+    }
+
+    private fun book(id: Int, title: String = "作品$id", author: String = "") = OnlinePlaylist(
+        JSONObject().put("id", "book_album_$id").put("name", title).put("source", "kw").put("author", author),
+    )
+
+    @Test
+    fun `one complete section releases both stalled chart and search`() = runBlocking {
+        val profile = BookRecommendations(emptyList(), emptyList(), emptyList(), emptyList())
+        val books = (1..6).map { book(it) }
+        val chart = CompletableDeferred<List<OnlinePlaylist>>()
+        val search = CompletableDeferred<List<OnlinePlaylist>>()
+        val sections = CompletableDeferred<List<KwBookApi.BookSection>>()
+        val result = async(start = CoroutineStart.UNDISPATCHED) {
+            profile.mixBookCandidates(listOf(search), chart, sections, emptySet())
+        }
+        sections.complete(listOf(KwBookApi.BookSection("id", "专区", books)))
+        assertEquals(books, visibleDiscoverBooks(withTimeout(3_000) { result.await() }))
+        assertTrue(chart.isCancelled && search.isCancelled)
+    }
+
+    @Test
+    fun `timely search joins the chart even when another seed and the sections stall`() = runBlocking {
+        val profile = BookRecommendations(emptyList(), listOf(book(9, author = "甲主播")), emptyList(), emptyList())
+        val ranked = (1..6).map { book(it) }
+        val preferred = book(7, author = "甲主播")
+        val missing = CompletableDeferred<List<OnlinePlaylist>>()
+        val search = CompletableDeferred<List<OnlinePlaylist>>()
+        val sections = CompletableDeferred<List<KwBookApi.BookSection>>()
+        val result = async(start = CoroutineStart.UNDISPATCHED) {
+            profile.mixBookCandidates(listOf(missing, search), CompletableDeferred(ranked), sections, emptySet())
+        }
+        search.complete(listOf(preferred))
+        val visible = visibleDiscoverBooks(withTimeout(3_000) { result.await() })
+        assertEquals(listOf(ranked.first(), preferred) + ranked.drop(1).take(4), visible)
+        assertTrue(missing.isCancelled && sections.isCancelled)
+    }
+
+    @Test
+    fun `book searches retain preference order regardless of response order`() = runBlocking {
+        val profile = BookRecommendations(emptyList(), emptyList(), emptyList(), emptyList())
+        val first = CompletableDeferred<List<OnlinePlaylist>>()
+        val second = CompletableDeferred<List<OnlinePlaylist>>()
+        val books = (1..6).map { book(it) }
+        val result = async(start = CoroutineStart.UNDISPATCHED) {
+            profile.mixBookCandidates(
+                listOf(first, second), CompletableDeferred(emptyList()), CompletableDeferred(emptyList()), emptySet(),
+            )
+        }
+        second.complete(books.drop(3))
+        first.complete(books.take(3))
+        assertEquals(listOf(books[0], books[3], books[1], books[4], books[2], books[5]), result.await())
+    }
+
+    @Test
+    fun `blocked and duplicate editions cannot start the deadline before the sixth work arrives`() = runBlocking {
+        val profile = BookRecommendations(emptyList(), emptyList(), emptyList(), emptyList())
+        val books = (1..6).map { book(it) }
+        val ranked = books.take(5) + book(7, "作品1（广播剧）") + book(8)
+        val sections = CompletableDeferred<List<KwBookApi.BookSection>>()
+        try {
+            val failure = runCatching { KwBookAvailability.load("8") { throw KwBookUnavailableException(false) } }
+            assertTrue(failure.exceptionOrNull() is KwBookUnavailableException)
+            val result = async(start = CoroutineStart.UNDISPATCHED) {
+                profile.mixBookCandidates(emptyList(), CompletableDeferred(ranked), sections, emptySet())
+            }
+            assertNull(withTimeoutOrNull(650) { result.await() })
+            sections.complete(listOf(KwBookApi.BookSection("id", "专区", listOf(books.last()))))
+            assertEquals(books.toSet(), visibleDiscoverBooks(result.await()).toSet())
+        } finally {
+            KwBookAvailability.clear()
+        }
+    }
+
+    @Test
+    fun `slow sections use the previous shelf when a chart is sufficient`() = runBlocking {
+        val profile = BookRecommendations(emptyList(), emptyList(), emptyList(), emptyList())
+        val sections = CompletableDeferred<List<KwBookApi.BookSection>>()
+        val cached = book(7)
+        try {
+            OnlineCache.put(KwBookApi.HOME_SECTIONS_KEY, listOf(KwBookApi.BookSection("id", "专区", listOf(cached))))
+            val result = withTimeout(3_000) {
+                profile.mixBookCandidates(emptyList(), CompletableDeferred((1..6).map { book(it) }), sections, emptySet())
+            }
+            assertTrue(cached in visibleDiscoverBooks(result))
+            assertTrue(sections.isCancelled)
+        } finally {
+            OnlineCache.clear(KwBookApi.HOME_SECTIONS_KEY)
+        }
+    }
+
+    @Test
+    fun `expired book refresh releases the base request only after its last observer leaves`() = runBlocking {
+        Recommender.beginDiscoveryRefresh()
+        val started = CompletableDeferred<Job>()
+        val refresh = async {
+            Recommender.refreshShared<List<String>>(testCachePrefix, 60_000, true, cancelWhenUnobserved = true) {
+                started.complete(currentCoroutineContext().job)
+                awaitCancellation()
+            }
+        }
+        val request = withTimeout(3_000) { started.await() }
+        val reader = async(start = CoroutineStart.UNDISPATCHED) {
+            Recommender.refreshShared(testCachePrefix, 60_000, false, cancelWhenUnobserved = true) { listOf("duplicate") }
+        }
+        refresh.cancelAndJoin()
+        assertTrue(request.isActive)
+        assertFalse(reader.isCompleted)
+        reader.cancelAndJoin()
+        withTimeout(3_000) { request.join() }
+        assertTrue(request.isCancelled)
+        assertEquals(listOf("fresh"), Recommender.refreshShared(testCachePrefix, 60_000, true, cancelWhenUnobserved = true) {
+            listOf("fresh")
+        })
     }
 
     @Test

@@ -10,6 +10,8 @@
     <string name="recommendation_load_failed">Could not load songs. Try again shortly.</string>
     <string name="catalog_retry">Retry</string>
     <string name="catalog_retrying">Retrying…</string>
+    <string name="catalog_load_more">Swipe up to load more</string>
+    <string name="catalog_loading_more">Loading…</string>
     <string name="recommendation_section">Discover</string>
     <string name="featured_playlists_title">Featured playlists</string>
     <string name="featured_playlists_more">See more</string>

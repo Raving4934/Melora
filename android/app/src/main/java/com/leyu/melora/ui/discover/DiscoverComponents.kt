@@ -408,7 +408,7 @@ internal fun DiscoverPlaylistsPage(
     }
     val contentAlpha = animateFloatAsState(
         targetValue = if (entries == null) 0f else 1f,
-        animationSpec = tween(180),
+        animationSpec = tween(if (MeloraAppearance.isEInk) 0 else 180),
         label = "discoverPlaylistsContent",
     )
 
@@ -508,9 +508,10 @@ internal fun DiscoverPlaylistsPage(
                             }
                             if (onLoadMore != null) {
                                 item(key = footerKey) {
-                                    val more = "上滑加载更多"
+                                    val more = stringResource(R.string.catalog_load_more)
                                     LoadMoreFooter(
                                         loading, label = if (retryMore) stringResource(R.string.catalog_retry) else more,
+                                        loadingLabel = stringResource(R.string.catalog_loading_more),
                                         reservationLabel = more, onLoadMore = onLoadMore,
                                     )
                                 }

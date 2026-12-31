@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -25,6 +26,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.R
@@ -33,12 +36,14 @@ import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.BoardItem
 import com.leyu.melora.playback.sdk.CachedPlaylistPage
 import com.leyu.melora.playback.sdk.FeaturedPlaylistsSnapshot
+import com.leyu.melora.playback.sdk.FeaturedQuery
 import com.leyu.melora.playback.sdk.KwBookAvailability
 import com.leyu.melora.playback.sdk.KwBookUnavailableException
 import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineRepository
 import com.leyu.melora.playback.sdk.OnlineSong
+import com.leyu.melora.playback.sdk.PlaylistPage
 import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.playback.sdk.SongPage
 import com.leyu.melora.playback.sdk.dailyRecommendationCacheKey
@@ -58,7 +63,12 @@ import com.leyu.melora.ui.search.searchIntentKey
 import com.leyu.melora.ui.search.searchRecommendationKey
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.time.LocalDate
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -317,27 +327,70 @@ class DetailRouteRestorationInstrumentedTest {
         }
     }
 
-    @Test fun discoverMoreHidesThePlaylistAndRefillsTheHomeShelf() {
+    @Test fun discoverMoreResumesAfterTwoFilteredPagesAndStopsAtTheLastOne() {
+        seedDiscover()
+        val query = FeaturedQuery("kw", keyword = id, page = 2, total = 4)
+        put(Recommender.DISCOVER_PLAYLISTS_KEY, FeaturedPlaylistsSnapshot(
+            listOf(playlist), page = 1, hasMore = true, queries = listOf(query),
+        ))
+        val last = "末页新歌单"
+        for (page in 2..4) {
+            val name = if (page == 4) last else "${playlist.name}第${page}期"
+            val row = OnlinePlaylist(JSONObject(playlist.raw.toString()).put("id", "$id-$page").put("name", name))
+            put("recommend.base.featured.kw\u001f$id\u001f$page", PlaylistPage(listOf(row), 4, page, pageSize = 1))
+        }
+        show { DiscoverScreen() }
+        val more = context.getString(R.string.featured_playlists_more)
+        val footer = context.getString(R.string.catalog_load_more)
+        val retry = context.getString(R.string.catalog_retry)
+        revealDiscoverContent(hasText(more) and hasClickAction())
+        openText(more)
+        openText(footer)
+        compose.awaitStable(compose.onNodeWithText(retry))
+        assertEquals(4, Recommender.peekDiscoverPlaylists()?.queries?.single()?.page)
+        verticalList.performTouchInput { swipeUp() }
+        compose.awaitStable(compose.onNodeWithText(last))
+        compose.onNodeWithText(footer).assertDoesNotExist()
+        compose.onNodeWithText(retry).assertDoesNotExist()
+        assertFalse(requireNotNull(Recommender.peekDiscoverPlaylists()).hasMore)
+    }
+
+    @Test fun discoverMoreCanHideWhileRefreshingAndRefillsTheHomeShelf() {
         val items = featuredPlaylists()
         val first = items.first()
         val prefs = context.getSharedPreferences("discover_playlists", Context.MODE_PRIVATE)
         val previousHidden = prefs.getStringSet("hidden", null)?.toSet()
+        val key = Recommender.DISCOVER_PLAYLISTS_KEY
+        val refreshed = FeaturedPlaylistsSnapshot(items, page = 1, hasMore = false)
+        val release = CompletableDeferred<Unit>()
+        seedDiscover()
+        put(key, refreshed.copy(day = refreshed.day - 1))
+        val refresh = CoroutineScope(Dispatchers.Default).async {
+            OnlineCache.refresh(key, -1L) {
+                release.await()
+                refreshed
+            }
+        }
         try {
-            seedDiscover()
-            put(Recommender.DISCOVER_PLAYLISTS_KEY, FeaturedPlaylistsSnapshot(items, page = 1, hasMore = false))
+            compose.waitUntil(5_000) { OnlineCache.pendingRefresh<FeaturedPlaylistsSnapshot>(key) != null }
             show { DiscoverScreen() }
             val more = context.getString(R.string.featured_playlists_more)
             revealDiscoverContent(hasText(more) and hasClickAction())
             openText(more)
             val card = compose.onNode(hasText(first.name) and hasClickAction())
             compose.awaitStable(card)
+            val shuffle = compose.onNodeWithText(context.getString(R.string.featured_playlists_shuffle))
+            shuffle.assertIsNotEnabled()
             card.performSemanticsAction(SemanticsActions.OnLongClick)
             val hide = context.getString(R.string.featured_playlist_hide)
             openText(hide)
+            assertFalse(refresh.isCompleted)
+            release.complete(Unit)
             compose.waitUntil(5_000) {
                 Recommender.peekDiscoverPlaylists()?.items?.none { it.id == first.id && it.source == first.source } == true
             }
-            compose.awaitStable(compose.onNodeWithText(context.getString(R.string.featured_playlists_shuffle)))
+            compose.awaitStable(shuffle)
+            shuffle.assertIsEnabled()
             compose.onNodeWithText(hide).assertDoesNotExist()
             card.assertDoesNotExist()
             assertTrue("${first.source}:${first.id}" in prefs.getStringSet("hidden", emptySet()).orEmpty())
@@ -350,9 +403,20 @@ class DetailRouteRestorationInstrumentedTest {
             replacement.assertIsDisplayed()
             compose.onNodeWithText(first.name).assertDoesNotExist()
         } finally {
-            val edit = prefs.edit()
-            if (previousHidden == null) edit.remove("hidden") else edit.putStringSet("hidden", previousHidden)
-            assertTrue(edit.commit())
+            try {
+                // 先卸载页面，避免断言失败时排队的隐藏操作在恢复偏好后执行。
+                if (mounted.value) compose.runOnIdle { mounted.value = false }
+                compose.waitForIdle()
+            } finally {
+                release.complete(Unit)
+                try {
+                    runBlocking { withTimeout(5_000) { refresh.join() } }
+                } finally {
+                    val edit = prefs.edit()
+                    if (previousHidden == null) edit.remove("hidden") else edit.putStringSet("hidden", previousHidden)
+                    assertTrue(edit.commit())
+                }
+            }
         }
     }
 

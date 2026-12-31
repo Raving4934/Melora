@@ -142,6 +142,32 @@ class UserLibraryRecentProgramInstrumentedTest {
     }
 
     @Test
+    fun bookListeningMilestoneKeepsOrderSurvivesReplayAndDoesNotRestoreClearedHistory() {
+        val earlier = chapter("kw", "heard-earlier", "heard-book")
+        val latest = chapter("kw", "heard-latest", "heard-book")
+        UserLibrary.markPlayed(earlier)
+        UserLibrary.markPlayed(latest)
+        val before = UserLibrary.recents.value.map { it.audioUid to it.raw.getLong("playedAt") }
+
+        UserLibrary.markBookListened(earlier)
+        UserLibrary.reloadAfterRestore()
+        assertEquals(before, UserLibrary.recents.value.map { it.audioUid to it.raw.getLong("playedAt") })
+        assertFalse(UserLibrary.recents.value.first().bookChapterListened)
+        assertTrue(UserLibrary.recents.value.last().bookChapterListened)
+
+        UserLibrary.markPlayed(earlier)
+        val previousHistoryEntry = UserLibrary.recents.value.first()
+        assertEquals(earlier.audioUid, previousHistoryEntry.audioUid)
+        assertTrue(previousHistoryEntry.bookChapterListened)
+
+        assertTrue(UserLibrary.clearRecents(RecentCategory.PROGRAMS))
+        UserLibrary.markBookListened(earlier)
+        assertTrue(UserLibrary.recents.value.isEmpty())
+        UserLibrary.markPlayed(previousHistoryEntry)
+        assertFalse(UserLibrary.recents.value.single().bookChapterListened)
+    }
+
+    @Test
     fun recentContainerIdentityIncludesSourceAndSameSourceReplayMovesToFront() {
         // kw/tx 的榜单配置都存在原始 bangid=16，但属于不同平台命名空间。
         val kw = boardContainer("16", "kw", "酷我热歌榜")

@@ -10,6 +10,8 @@
     <string name="recommendation_load_failed">暂时无法加载，请稍后重试</string>
     <string name="catalog_retry">点击重试</string>
     <string name="catalog_retrying">正在重试…</string>
+    <string name="catalog_load_more">上滑加载更多</string>
+    <string name="catalog_loading_more">正在加载…</string>
     <string name="recommendation_section">发现</string>
     <string name="featured_playlists_title">精选歌单</string>
     <string name="featured_playlists_more">查看更多</string>

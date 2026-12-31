@@ -426,15 +426,33 @@ object UserLibrary {
         kotlin.math.abs(after.size - before.size)
     }
 
-    fun markPlayed(song: OnlineSong) = record {
+    fun markPlayed(song: OnlineSong, bookListened: Boolean = false) = record {
         val identity = song.audioUid
         // 目录可能返回裸编号，仍沿用已同步的本章槽位，避免重播变成「删除旧行并新增同号行」。
         val previous = if (song.isBookChapter) recents.firstOrNull { it.audioUid == identity } else null
         val recent = OnlineSong(JSONObject(song.raw.toString()).apply {
             put("playedAt", playbackTimestamp())
             if (previous != null && previous.uid != song.uid) put("songmid", previous.songmid)
+            // 来源曲目可能来自已删除的历史记录，只沿用当前库中仍存在的实听标记。
+            if (song.isBookChapter && (bookListened || previous?.bookChapterListened == true)) {
+                put(BOOK_LISTENED, true)
+            } else {
+                remove(BOOK_LISTENED)
+            }
         })
         recents = (listOf(recent) + recents.filterNot { it.audioUid == identity }).retainHistory(MAX_RECENTS, OnlineSong::source)
+        true
+    }
+
+    /** 给已存在的章节补记实听，保持其排序和播放时间。 */
+    internal fun markBookListened(song: OnlineSong) = record {
+        if (!song.isBookChapter) return@record false
+        val identity = song.audioUid
+        val index = recents.indexOfFirst { it.isBookChapter && it.audioUid == identity }
+        if (index < 0 || recents[index].bookChapterListened) return@record false
+        recents = recents.toMutableList().apply {
+            this[index] = OnlineSong(JSONObject(this[index].raw.toString()).put(BOOK_LISTENED, true))
+        }
         true
     }
 
@@ -734,6 +752,11 @@ object UserLibrary {
         }
     }
 }
+
+private const val BOOK_LISTENED = "bookListened"
+
+internal val OnlineSong.bookChapterListened: Boolean
+    get() = isBookChapter && raw.optBoolean(BOOK_LISTENED)
 
 internal fun UserLibrary.FavoriteAlbum.toJson(): JSONObject = JSONObject()
     .put("name", name).put("artist", artist).put("source", source).put("img", img.orEmpty()).put("albumId", albumId)

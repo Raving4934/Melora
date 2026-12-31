@@ -76,7 +76,8 @@ internal val featuredPlaylistsCodec = PageCodec<FeaturedPlaylistsSnapshot>(
             val row = rows.optJSONArray(i) ?: return@decode null
             val source = row.optString(0)
             val page = row.optInt(2)
-            if (source !in PlatformSource.musicIds || page !in 2 until Int.MAX_VALUE) return@decode null
+            // 部分平台首页暂时失败时，保留第 1 页供下一次加载重试。
+            if (source !in PlatformSource.musicIds || page !in 1 until Int.MAX_VALUE) return@decode null
             FeaturedQuery(source, row.optString(1), page, row.optInt(3))
         }
         FeaturedPlaylistsSnapshot(pool.take(size), 1, size < pool.size || queries.isNotEmpty(),
@@ -162,7 +163,7 @@ internal class PlaylistInterests(
 
     private companion object {
         val theme = Regex("华语|粤语|国语|欧美|日语|韩语|摇滚|流行|民谣|古典|爵士|说唱|电音|轻音乐|纯音乐|乡村|古风|国风|独立音乐|R&B|嘻哈|蓝调|怀旧|经典老歌|[7890]0年代|深夜|睡前|通勤|开车|运动|学习|治愈|放松", RegexOption.IGNORE_CASE)
-        val edition = Regex("""(?:第?\d+[期辑集]|vol\.?\s*\d+|完整版|精选集|合集|歌单)\s*$""", RegexOption.IGNORE_CASE)
+        val edition = Regex("""(?:(?:(?:第\s*)?\d+\s*[期辑集]|vol\.?\s*\d+|完整版|精选集|合集|歌单)\s*)+$""", RegexOption.IGNORE_CASE)
         fun titleKey(name: String) = SourceResolver.recordingTextKey(name.trim().replace(edition, ""))
             .ifBlank { SourceResolver.recordingTextKey(name) }
     }

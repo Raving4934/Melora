@@ -63,6 +63,7 @@ import com.leyu.melora.playback.sdk.OnlineCache
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.playback.sdk.Recommender
 import com.leyu.melora.playback.sdk.catalogMessage
+import com.leyu.melora.playback.sdk.visibleDiscoverBooks
 import com.leyu.melora.ui.common.pageLink
 import com.leyu.melora.ui.common.chromeTitleHeight
 import com.leyu.melora.ui.common.ChromeScaffold
@@ -186,7 +187,7 @@ fun DiscoverScreen(
     var guessFailed by remember { mutableStateOf(false) }
     val exclusions by KwBookAvailability.exclusions.collectAsStateWithLifecycle()
     val visibleBooks = remember(audiobooks, exclusions) {
-        KwBookAvailability.visible(audiobooks, exclusions).take(Recommender.CARD_LIMIT)
+        visibleDiscoverBooks(audiobooks, exclusions)
     }
     var audiobooksLoading by remember { mutableStateOf(audiobooks.isEmpty()) }
     var openedPlaylist by rememberSaveable(stateSaver = playlistDetailSaver { target ->
@@ -257,8 +258,10 @@ fun DiscoverScreen(
             try {
                 runCatchingCancellable { load(featured) }.onSuccess { next ->
                     if (next != null) {
+                        // 连续筛空只暂停自动翻页，允许上滑或点页脚从已推进的游标继续。
+                        featuredRetryMore = next.hasMore && (next.items.isEmpty() ||
+                            request == FeaturedRequest.More && next.items.size == featured?.items?.size)
                         featured = next
-                        featuredRetryMore = false
                     }
                 }.onFailure { failure ->
                     when {
@@ -283,8 +286,17 @@ fun DiscoverScreen(
         }
     }
 
+    fun loadMoreFeatured() {
+        if (featuredRequest == null) scope.launch {
+            updateFeatured(FeaturedRequest.More) { current ->
+                current?.takeIf { it.hasMore }?.let { Recommender.moreDiscoverPlaylists(context, it) }
+            }
+        }
+    }
+
     fun showPlaylistActions(playlist: OnlinePlaylist) {
-        if (featuredRequest == null) playlistActions = playlist
+        // 刷新时旧卡片仍可操作。确认隐藏后由 featuredUpdates 串行应用到最新列表。
+        playlistActions = playlist
     }
 
     // 推荐位例外：无论单曲封面开关如何，始终加载卡片封面。
@@ -321,6 +333,7 @@ fun DiscoverScreen(
 
     // 每块独立启动/显示；猜你喜欢的每日池去重依赖由推荐域处理，不在页面串行等待。
     LaunchedEffect(refreshTick) {
+        KwBookAvailability.prune()
         val round = refreshTick
         val force = refreshing
         if (force) Recommender.beginDiscoveryRefresh()
@@ -475,13 +488,7 @@ fun DiscoverScreen(
                                     }
                                 }
                             },
-                            onLoadMore = if (featured?.hasMore == true) ({
-                                if (featuredRequest == null) scope.launch {
-                                    updateFeatured(FeaturedRequest.More) { current ->
-                                        current?.takeIf { it.hasMore }?.let { Recommender.moreDiscoverPlaylists(context, it) }
-                                    }
-                                }
-                            }) else null,
+                            onLoadMore = if (featured?.hasMore == true) ::loadMoreFeatured else null,
                         )
                     }
                 },
@@ -615,7 +622,11 @@ fun DiscoverScreen(
                                             ) {
                                                 if (playlists.isEmpty()) {
                                                     Box(Modifier.padding(horizontal = ShelfGutter)) {
-                                                        ErrorState(playlistLoadError, onRetry = refresh, retrying = refreshing)
+                                                        ErrorState(
+                                                            playlistLoadError,
+                                                            onRetry = if (featured?.hasMore == true) ::loadMoreFeatured else refresh,
+                                                            retrying = refreshing || featuredRequest != null,
+                                                        )
                                                     }
                                                 } else {
                                                     DiscoverPlaylistRow(playlists, columns, onActions = ::showPlaylistActions) {

@@ -1,7 +1,6 @@
 package com.leyu.melora.playback.sdk
 
 import android.content.Context
-import com.leyu.melora.playback.BookListeningProgress
 import com.leyu.melora.playback.PlatformSource
 import com.leyu.melora.playback.UserLibrary
 import java.lang.ref.WeakReference
@@ -10,12 +9,15 @@ import java.util.Locale
 import kotlin.math.pow
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select as awaitFirst
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 推荐域唯一入口。
@@ -30,6 +32,7 @@ object Recommender {
     private const val DISCOVER_SONG_TTL_MS = 60 * 60_000L
     private const val DISCOVER_PLAYLIST_TTL_MS = 3 * 60 * 60_000L
     private const val DISCOVER_BOOK_TTL_MS = 6 * 60 * 60_000L
+    private const val BOOK_MIX_GRACE_MS = 400L
     private const val BASE_TTL_MS = 15 * 60 * 1000L
     private const val DISCOVER_GUESS_KEY = "discover.home.guess"
     internal const val DISCOVER_NEW_SONGS_KEY = "discover.home.new"
@@ -279,12 +282,14 @@ object Recommender {
         return OnlineCache.refreshPage(
             context, DISCOVER_PLAYLISTS_KEY, DISCOVER_PLAYLIST_TTL_MS, featuredPlaylistsCodec,
             force = refresh, onCached = onCached, acceptCached = { it.day == day && it.items.isNotEmpty() },
+            cacheResult = { it.items.isNotEmpty() },
         ) {
             val previous = peekDiscoverPlaylists()
             val profile = playlistInterests(day)
             val seen = previous?.items.orEmpty().take(CARD_LIMIT).mapTo(hashSetOf()) { it.featuredId }
             val next = loadFeatured(context, profile, profile.queries(day), emptyList(), seen, refresh)
-            check(next.items.isNotEmpty()) { "暂未获取精选歌单" }
+            // 冷启动连续筛空时仍能从当前游标继续，但不以空结果覆盖旧推荐。
+            check(next.items.isNotEmpty() || (previous?.items.isNullOrEmpty() && next.hasMore))
             next
         }
     }
@@ -322,24 +327,25 @@ object Recommender {
     ): FeaturedPlaylistsSnapshot {
         val loaded = previous.mapTo(hashSetOf()) { it.featuredId }
         var pending = queries
-        // 整页都被屏蔽时再查一页，避免自动翻页在异常源上无限请求。
-        repeat(2) {
+        val failed = mutableListOf<FeaturedQuery>()
+        var pool = emptyList<OnlinePlaylist>()
+        // 每个来源最多自动跨过一页。失败来源留在原页，下一次手势再重试。
+        for (round in 0..1) {
             val replies = parallel(pending) { query ->
                 val response = fetch(query)
                 check(response.page == query.page)
                 listOf(query to response)
             }.flatten()
-            check(replies.isNotEmpty()) { "暂未获取精选歌单" }
+            check(round > 0 || replies.isNotEmpty())
+            pending.filterTo(failed) { query -> replies.none { it.first == query } }
             pending = replies.mapNotNull { (query, response) ->
                 query.advance(response, response.list.count { it.featuredId !in loaded })
             }
-            val pool = rank(replies.map { it.first to it.second.list }, excluded, previous, seen)
-            if (pool.isNotEmpty() || pending.isEmpty()) {
-                return FeaturedPlaylistsSnapshot(previous, 0, true, pool, pending).nextWindow()
-            }
-            replies.forEach { (_, response) -> response.list.mapTo(loaded) { it.featuredId } }
+            pool = rank(replies.map { it.first to it.second.list }, excluded, previous, seen)
+            if (pool.isNotEmpty() || pending.isEmpty()) break
+            if (round == 0) replies.forEach { (_, response) -> response.list.mapTo(loaded) { it.featuredId } }
         }
-        return FeaturedPlaylistsSnapshot(previous, 1, false)
+        return FeaturedPlaylistsSnapshot(previous, 0, true, pool, pending + failed).nextWindow()
     }
 
     internal suspend fun moreDiscoverPlaylists(context: Context, previous: FeaturedPlaylistsSnapshot) =
@@ -376,7 +382,7 @@ object Recommender {
 
     fun peekDiscoverAudiobooks(): List<OnlinePlaylist>? = OnlineCache.peek(DISCOVER_BOOKS_KEY)
 
-    /** 发现页精选听书：收听偏好与榜单合并，唯一候选不足时由专区补足。 */
+    /** 各偏好、榜单和专区独立返回，按既定配额一次性展示。 */
     suspend fun discoverAudiobooks(
         context: Context,
         refresh: Boolean = false,
@@ -386,27 +392,51 @@ object Recommender {
         force = refresh, onCached = onCached,
     ) {
         coroutineScope {
-            val profile = BookRecommendations(readProgress = { source, id ->
-                BookListeningProgress.readAlbum(context, source, id)
-            })
-            val seen = KwBookAvailability.visible(peekDiscoverAudiobooks().orEmpty())
-                .take(CARD_LIMIT).mapTo(hashSetOf()) { it.id }
-            val affinity = async {
-                parallel(profile.seeds) { seed ->
-                    refreshShared(baseKey("book-search", seed, 1), BASE_TTL_MS, refresh) {
-                        KwBookApi.search(seed, 1).items
-                    }
+            val profile = BookRecommendations()
+            val seen = visibleDiscoverBooks(peekDiscoverAudiobooks().orEmpty()).mapTo(hashSetOf()) { it.id }
+            fun lookup(key: String, load: suspend () -> List<OnlinePlaylist>) = async {
+                recoverOr(emptyList()) {
+                    refreshShared(key, BASE_TTL_MS, refresh, cancelWhenUnobserved = true, load = load)
                 }
             }
-            val ranked = async {
-                refreshShared(baseKey("book-rank", "13", "27", 1), BASE_TTL_MS, refresh) {
-                    recoverOr(emptyList()) { KwBookApi.rank("13", "27", 1).items }
-                }
+            val searches = profile.seeds.map { seed ->
+                lookup(baseKey("book-search", seed, 1)) { KwBookApi.search(seed, 1).items }
             }
-            val sections = recoverOr(emptyList()) { KwBookApi.homeSections(context, refresh) }
-            // 临时不可用的作品只在展示时过滤，避免将短期屏蔽固化到长时间缓存。
-            profile.select(affinity.await(), ranked.await(), sections.map { it.items }, seen,
-                limit = CARD_LIMIT * 3 + KwBookAvailability.exclusions.value.size)
+            val ranked = lookup(baseKey("book-rank", "13", "27", 1)) { KwBookApi.rank("13", "27", 1).items }
+            val sections = async { recoverOr(emptyList()) { KwBookApi.homeSections(context, refresh) } }
+            profile.mixBookCandidates(searches, ranked, sections, seen)
+        }
+    }
+
+    internal suspend fun BookRecommendations.mixBookCandidates(
+        searches: List<Deferred<List<OnlinePlaylist>>>,
+        ranked: Deferred<List<OnlinePlaylist>>,
+        sections: Deferred<List<KwBookApi.BookSection>>,
+        seen: Set<String>,
+    ): List<OnlinePlaylist> {
+        val requests = searches + listOf(ranked, sections)
+        suspend fun <T> Deferred<T>.ready() = if (isCompleted) await() else null
+        suspend fun mix(useCache: Boolean = false): List<OnlinePlaylist> {
+            val rows = sections.ready() ?: if (useCache) {
+                OnlineCache.peek<List<KwBookApi.BookSection>>(KwBookApi.HOME_SECTIONS_KEY)
+            } else null
+            return select(
+                searches.mapNotNull { it.ready() }, ranked.ready().orEmpty(), rows.orEmpty().map { it.items },
+                seen, CARD_LIMIT * 3 + KwBookAvailability.exclusions.value.size,
+            )
+        }
+
+        while (true) {
+            val pending = requests.filterNot { it.isCompleted }
+            if (pending.isEmpty()) return mix()
+            // 从首次凑齐六本可展示的不同作品起计时。后续回包不重置期限，也不改变偏好顺序。
+            if (pending.size < requests.size && visibleDiscoverBooks(mix()).size == CARD_LIMIT) {
+                withTimeoutOrNull(BOOK_MIX_GRACE_MS) { pending.awaitAll() }
+                val result = mix(useCache = true)
+                pending.forEach { it.cancel() }
+                return result
+            }
+            awaitFirst<Unit> { pending.forEach { request -> request.onAwait { } } }
         }
     }
 
@@ -541,6 +571,7 @@ object Recommender {
         key: String,
         ttlMs: Long,
         refresh: Boolean,
+        cancelWhenUnobserved: Boolean = false,
         load: suspend () -> T,
     ): T {
         val cacheResult: (T) -> Boolean = {
@@ -550,14 +581,18 @@ object Recommender {
                 else -> true
             }
         }
-        if (!refresh) return OnlineCache.refresh(key, ttlMs, cacheResult = cacheResult, load = load)
+        suspend fun base(ttl: Long) = OnlineCache.refresh(
+            key, ttl, cancelWhenUnobserved = cancelWhenUnobserved, cacheResult = cacheResult, load = load,
+        )
+        if (!refresh) return base(ttlMs)
         val generation = synchronized(refreshLock) { discoveryRefreshGeneration }
-        if (generation == null) return OnlineCache.refresh(key, -1L, cacheResult = cacheResult, load = load)
+        if (generation == null) return base(-1L)
 
         val generationKey = "$key.refresh.$generation"
-        val pending = OnlineCache.pendingRefresh<T>(key)
-        return OnlineCache.refresh(generationKey, ttlMs, cacheResult = cacheResult) {
-            pending?.await() ?: OnlineCache.refresh(key, -1L, cacheResult = cacheResult, load = load)
+        // 可撤销请求必须在基础层登记等待者，直接 await 已有任务会漏计，导致其他页面被误取消。
+        val pending = if (cancelWhenUnobserved) null else OnlineCache.pendingRefresh<T>(key)
+        return OnlineCache.refresh(generationKey, ttlMs, cancelWhenUnobserved = cancelWhenUnobserved, cacheResult = cacheResult) {
+            pending?.await() ?: base(-1L)
         }
     }
 

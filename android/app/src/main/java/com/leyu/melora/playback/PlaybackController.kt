@@ -860,14 +860,20 @@ object PlaybackController {
         recordPlayingContainer(player, item)
         val track = item?.mediaId?.let(TrackRegistry::get)
         val song = OnlineSong.from(track?.raw)
-        val shouldRecord = recentPlaybackTracker.update(
+        val event = recentPlaybackTracker.update(
             uid = track?.audioUid.takeIf { song != null },
             isPlaying = player.isPlaying,
             isBookChapter = song?.isBookChapter == true,
             nowMs = SystemClock.elapsedRealtime(),
         )
-        if (shouldRecord && song != null && track != null) {
-            UserLibrary.enqueueWrite { UserLibrary.markPlayed(song) }
+        if (event != null && song != null && track != null) {
+            UserLibrary.enqueueWrite {
+                when (event) {
+                    RecentPlaybackTracker.Event.Played -> UserLibrary.markPlayed(song)
+                    RecentPlaybackTracker.Event.PlayedAndListened -> UserLibrary.markPlayed(song, bookListened = true)
+                    RecentPlaybackTracker.Event.Listened -> UserLibrary.markBookListened(song)
+                }
+            }
             if (!song.isBookChapter) {
                 val resource = TrackRegistry.cacheResourceFor(track.audioUid, item.localConfiguration?.uri)
                 val context = appContext
@@ -2533,30 +2539,38 @@ internal class RecentPlaybackTracker(
     private val musicThresholdMs: Long = 5_000,
     private val bookThresholdMs: Long = 10_000,
 ) {
+    enum class Event { Played, PlayedAndListened, Listened }
+
     private var activeUid: String? = null
     private var accumulatedMs = 0L
     private var lastPlayingAtMs: Long? = null
     private var recorded = false
+    private var bookListened = false
 
-    fun update(uid: String?, isPlaying: Boolean, isBookChapter: Boolean, nowMs: Long): Boolean {
+    fun update(uid: String?, isPlaying: Boolean, isBookChapter: Boolean, nowMs: Long): Event? {
         if (uid != activeUid) {
             activeUid = uid
             accumulatedMs = 0
             lastPlayingAtMs = null
             recorded = false
+            bookListened = false
         }
         if (uid == null || !isPlaying) {
             lastPlayingAtMs = null
-            return false
+            return null
         }
         val previous = lastPlayingAtMs
         lastPlayingAtMs = nowMs
-        if (recorded || previous == null) return false
+        if (previous == null || bookListened || (recorded && !isBookChapter)) return null
         accumulatedMs += (nowMs - previous).coerceAtLeast(0)
+        // 只累加实际播放期间的时间，快进和恢复断点不增加实听时长。
+        bookListened = isBookChapter && accumulatedMs >= 120_000L
         val threshold = if (isBookChapter) bookThresholdMs else musicThresholdMs
-        if (accumulatedMs < threshold) return false
-        recorded = true
-        return true
+        if (!recorded && accumulatedMs >= threshold) {
+            recorded = true
+            return if (bookListened) Event.PlayedAndListened else Event.Played
+        }
+        return Event.Listened.takeIf { bookListened }
     }
 }
 
