@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -137,6 +138,10 @@ internal fun chromeHeaderBlurred(): Boolean = LocalChromeBlurEnabled.current
 @Composable
 internal fun chromeHeaderColor(): Color =
     if (chromeHeaderBlurred()) Color.Transparent else MeloraAppearance.canvas
+
+// 让覆盖列表的整栏参与命中，留白也能挡住下层行。无需消费事件，保留子按钮和标题双击。
+private fun Modifier.headerHitTarget(overlay: Boolean): Modifier =
+    if (overlay) pointerInput(Unit) {} else this
 
 /** 为浮在模糊顶栏内的圆角胶囊提供均匀高半径磨砂玻璃底（不受顶栏底部淡出遮罩影响）。 */
 @Composable
@@ -316,6 +321,7 @@ internal fun ChromeScaffold(
                     Spacer(Modifier.height(headerTop))
                     Box(
                         Modifier.fillMaxWidth()
+                            .headerHitTarget(!delegatesHeader)
                             .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                     ) {
                         if (!delegatesHeader) ChromeMaterial(
@@ -509,7 +515,7 @@ internal fun ChromeFloatingBar(
         if (pinned) geometry.update(owner, topOffset, topOffset + layoutHeight, depth, source = null, hasSecondaryRow = true) else geometry.remove(owner)
     }
     Box(
-        modifier = modifier.height(height),
+        modifier = modifier.height(height).headerHitTarget(pinned),
     ) {
         ChromeMaterial(activeSource, enabled && pinned, topOffset, geometry, owner, hasSecondaryRow = pinned, knownBottom = topOffset + layoutHeight)
         Box(Modifier.matchParentSize().clipToBounds()) {
