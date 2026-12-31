@@ -45,7 +45,6 @@ import com.leyu.melora.ui.common.rememberBookAlbumSubtitle
 import com.leyu.melora.ui.common.rememberBookAlbumSummary
 import com.leyu.melora.ui.common.rememberBookResumePoint
 import com.leyu.melora.ui.common.chapterHistorySubtitle
-import com.leyu.melora.ui.common.chapterHistoryStatus
 import com.leyu.melora.ui.common.rememberSheetDismiss
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1788,23 +1787,28 @@ internal fun recentPlaybackEntries(
         .sortedByDescending(RecentPlaybackEntry::timestamp)
 }
 
-internal enum class RecentPlaybackDay(val label: String) {
-    Today("今天"),
-    Yesterday("昨天"),
-    Earlier("更早"),
-}
-
-internal fun recentPlaybackDay(date: LocalDate?, today: LocalDate): RecentPlaybackDay =
-    when {
-        date == null -> RecentPlaybackDay.Earlier
-        date >= today -> RecentPlaybackDay.Today
-        date == today.minusDays(1) -> RecentPlaybackDay.Yesterday
-        else -> RecentPlaybackDay.Earlier
-    }
-
 private val recentPlaybackTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
 private val recentPlaybackDateFormat = DateTimeFormatter.ofPattern("M月d日")
 private val recentPlaybackYearDateFormat = DateTimeFormatter.ofPattern("uuuu年M月d日")
+
+/** 以本地自然日为分组键，保留播放顺序。设备时钟超前的记录仍归入今天。 */
+internal fun recentPlaybackDays(
+    entries: List<RecentPlaybackEntry>,
+    zone: ZoneId,
+    today: LocalDate,
+): Map<LocalDate?, List<RecentPlaybackEntry>> = entries.groupBy { entry ->
+    entry.timestamp.takeIf { it > 0L }?.let {
+        Instant.ofEpochMilli(it).atZone(zone).toLocalDate().coerceAtMost(today)
+    }
+}
+
+internal fun recentPlaybackDayLabel(date: LocalDate?, today: LocalDate): String = when {
+    date == null -> "时间未知"
+    date == today -> "今天"
+    date == today.minusDays(1) -> "昨天"
+    date.year == today.year -> date.format(recentPlaybackDateFormat)
+    else -> date.format(recentPlaybackYearDateFormat)
+}
 
 @Composable
 internal fun RecentsPage(
@@ -1834,15 +1838,6 @@ internal fun RecentsPage(
     val canClear = visible.isNotEmpty() || (category.clearsMusicSignals && hasMusicSignals)
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
-    val datedEntries = remember<List<Pair<RecentPlaybackDay?, List<RecentPlaybackEntry>>>>(visible, zone, today, category) {
-        if (category == RecentCategory.ALL) {
-            visible.groupBy { entry ->
-                val date = entry.timestamp.takeIf { it > 0L }?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-                recentPlaybackDay(date, today)
-            }.toList()
-        } else listOf(null to visible)
-    }
-
     val header: @Composable () -> Unit = {
         LibraryTitleBar(
             title = "最近播放",
@@ -1868,6 +1863,12 @@ internal fun RecentsPage(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val panel = usesWideCollectionDetail(maxWidth, maxHeight, fontScale)
+        val tablet = currentWindowLayout().wideContent
+        val groupByDay = category == RecentCategory.ALL || panel
+        val datedEntries = remember(visible, zone, today, groupByDay) {
+            if (groupByDay) recentPlaybackDays(visible, zone, today)
+            else mapOf(null to visible)
+        }
         ChromeScaffold(
             expectedTopBarHeight = 0.dp.takeIf { panel },
             topBar = {
@@ -1899,10 +1900,8 @@ internal fun RecentsPage(
                     )
                 } else key(tab) {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
-                        // 放大字号时优先保留标题宽度，进度回到副标题。
-                        val columns = panel && maxWidth >= 680.dp * fontScale
-                        val time = maxWidth >= 350.dp * fontScale && (category == RecentCategory.ALL || panel)
-                        val splitProgressWidth = (maxWidth * 0.16f).coerceIn(104.dp * fontScale, 176.dp * fontScale)
+                        // 封面和操作区按固定宽度保留，仅标题与时分随文字大小增加预算。
+                        val time = groupByDay && maxWidth >= 180.dp + 120.dp * fontScale
                         LazyColumn(
                             overscrollEffect = rememberListEdgeEffect(),
                             state = listState,
@@ -1927,35 +1926,24 @@ internal fun RecentsPage(
                                 }
                             }
                             datedEntries.forEach { (day, group) ->
-                                day?.let {
-                                    item(key = "day:$it", contentType = "section") {
-                                        Column {
-                                            if (panel && it != datedEntries.first().first) {
-                                                HorizontalDivider(
-                                                    Modifier.padding(top = 8.dp),
-                                                    thickness = 0.6.dp, color = DividerSoft,
-                                                )
-                                            }
-                                            Text(
-                                                it.label,
-                                                modifier = Modifier.padding(
-                                                    start = if (panel) 12.dp else 4.dp, top = 10.dp, bottom = 8.dp,
-                                                ).semantics { heading() },
-                                                color = TextSub,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
+                                if (groupByDay) {
+                                    item(key = "day:$day", contentType = "section") {
+                                        Text(
+                                            recentPlaybackDayLabel(day, today),
+                                            modifier = Modifier.padding(
+                                                start = if (panel) 12.dp else 4.dp,
+                                                top = if (panel && day == datedEntries.keys.first()) 6.dp else 10.dp,
+                                                bottom = if (panel) 2.dp else 8.dp,
+                                            ).semantics { heading() },
+                                            color = TextSub,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
                                     }
                                 }
                                 itemsIndexed(group, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.category }) { index, entry ->
                                     val timeCell: (@Composable () -> Unit)? = if (time) {
-                                        { RecentPlaybackTime(entry.timestamp, today, zone, columns, fontScale) }
-                                    } else null
-                                    val details: (@Composable (String, Int?) -> Unit)? = if (columns) {
-                                        { status, percent ->
-                                            RecentPlaybackDetails(entry, status, percent, splitProgressWidth, fontScale)
-                                        }
+                                        { RecentPlaybackTime(entry.timestamp, zone, fontScale) }
                                     } else null
                                     val ink = MeloraAppearance.isEInk
                                     val rowModifier = (if (panel) Modifier.fillMaxWidth()
@@ -1969,18 +1957,14 @@ internal fun RecentsPage(
                                         when (entry) {
                                             is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) {
                                                 val progress = rememberBookResumePoint(entry.song, chapterOnly = true)
-                                                val album = entry.song.albumName.ifBlank { entry.song.singer }
                                                 BookProgramRow(
                                                     song = entry.song,
                                                     title = chapterTitle(entry.song),
-                                                    subtitle = if (columns) album else chapterHistorySubtitle(progress),
+                                                    subtitle = chapterHistorySubtitle(progress, fallback = if (panel) entry.song.singer else ""),
                                                     modifier = Modifier.clickable { onPlayChapter(entry.song) },
                                                     onMore = { onMoreSong(entry.song) },
                                                     trailing = {
-                                                        if (details != null) {
-                                                            details(chapterHistoryStatus(progress), null)
-                                                            RecentPlaybackResume { onPlayChapter(entry.song) }
-                                                        }
+                                                        if (panel) RecentPlaybackResume { onPlayChapter(entry.song) }
                                                         timeCell?.invoke()
                                                     },
                                                 )
@@ -1992,22 +1976,14 @@ internal fun RecentsPage(
                                                     onMore = { onMoreSong(entry.song) },
                                                     onClick = { PlaybackController.playTrack(context, UiTrack.fromOnline(entry.song)) },
                                                     beforeMore = timeCell,
-                                                    beforeQuickActions = details?.let { showDetails ->
-                                                        {
-                                                            val seconds = entry.song.intervalSeconds
-                                                            showDetails(
-                                                                if (seconds > 0) LocalSong.formatDuration(seconds.toLong()) else "—",
-                                                                null,
-                                                            )
-                                                        }
-                                                    },
+                                                    compactActions = tablet,
                                                 )
                                             }
                                             is RecentPlaybackEntry.Collection -> RecentContainerRow(
                                                 container = entry.container,
                                                 onOpen = onOpenContainer,
                                                 timeCell = timeCell,
-                                                details = details,
+                                                panel = panel,
                                                 onResumeBook = onResumeBook,
                                             )
                                         }
@@ -2043,56 +2019,34 @@ internal fun RecentsPage(
 @Composable
 private fun RecentPlaybackTime(
     timestamp: Long,
-    today: LocalDate,
     zone: ZoneId,
-    wide: Boolean,
     fontScale: Float,
 ) {
-    val date = remember(timestamp, today, zone, wide) {
+    val time = remember(timestamp, zone) {
         timestamp.takeIf { it > 0L }?.let {
-            val time = Instant.ofEpochMilli(it).atZone(zone)
-            when {
-                recentPlaybackDay(time.toLocalDate(), today) != RecentPlaybackDay.Earlier ->
-                    time.format(recentPlaybackTimeFormat)
-                wide && time.year != today.year -> time.format(recentPlaybackYearDateFormat)
-                else -> time.format(recentPlaybackDateFormat)
-            }
+            Instant.ofEpochMilli(it).atZone(zone).format(recentPlaybackTimeFormat)
         }.orEmpty()
     }
     Text(
-        date, Modifier.width((if (wide) 84.dp else 54.dp) * fontScale).padding(end = 4.dp)
+        time, Modifier.padding(start = 8.dp, end = 4.dp).widthIn(min = 34.dp * fontScale)
             .testTag("recent-time-cell"),
-        color = TextSub, fontSize = 12.sp, maxLines = 1,
+        color = TextSub, fontSize = 12.sp, maxLines = 1, softWrap = false,
         style = TextStyle(fontFeatureSettings = "tnum"),
-        textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.End,
     )
 }
 
 @Composable
-private fun RecentPlaybackDetails(
-    entry: RecentPlaybackEntry,
-    status: String,
-    percent: Int?,
-    progressWidth: Dp,
-    fontScale: Float,
-) {
-    val type = when (entry) {
-        is RecentPlaybackEntry.Track -> if (entry.song.isBookChapter) "节目" else "单曲"
-        is RecentPlaybackEntry.Collection -> containerLabel(entry.container.kind)
-    }
-    Text(
-        type, Modifier.width(65.dp * fontScale).padding(end = 6.dp).testTag("recent-type-cell"),
-        color = TextSub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-    )
+private fun RecentBookProgress(percent: Int) {
     Row(
-        Modifier.width(progressWidth).padding(end = 10.dp),
+        Modifier.padding(start = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (percent != null && !MeloraAppearance.isEInk) {
+        if (!MeloraAppearance.isEInk) {
             LinearProgressIndicator(
                 progress = { percent / 100f },
-                modifier = Modifier.weight(1f).height(3.dp),
+                modifier = Modifier.width(64.dp).height(3.dp),
                 color = BrandBlue,
                 trackColor = MeloraAppearance.divider,
                 gapSize = 0.dp,
@@ -2100,23 +2054,17 @@ private fun RecentPlaybackDetails(
             )
         }
         Text(
-            status, fontSize = 12.sp, maxLines = 1, color = TextSub,
+            "进度 $percent%", fontSize = 12.sp, maxLines = 1, color = TextSub,
             style = TextStyle(fontFeatureSettings = "tnum"),
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** 音乐的收藏、下一首按钮占两个槽位，节目与整书共用靠右的一个。 */
 @Composable
-private fun RecentPlaybackResume(onClick: (() -> Unit)? = null) {
-    Spacer(Modifier.width(SongActionWidth))
-    if (onClick == null) {
-        Spacer(Modifier.width(SongActionWidth))
-    } else {
-        IconButton(onClick = onClick, modifier = Modifier.size(SongActionWidth)) {
-            Icon(Icons.Rounded.PlayArrow, "继续收听", tint = TextSub, modifier = Modifier.size(18.dp))
-        }
+private fun RecentPlaybackResume(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(SongActionWidth)) {
+        Icon(Icons.Rounded.PlayArrow, "继续收听", tint = TextSub, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -2126,18 +2074,17 @@ private fun RecentContainerRow(
     container: UserLibrary.RecentContainer,
     onOpen: (UserLibrary.RecentContainer) -> Unit,
     timeCell: (@Composable () -> Unit)?,
-    details: (@Composable (String, Int?) -> Unit)?,
+    panel: Boolean,
     onResumeBook: ((OnlineSong) -> Unit)?,
 ) {
     val book = if (container.kind == "book") {
         rememberBookAlbumSummary(container.source, container.id, container.artist)
     } else null
     val meta = when {
-        book != null && details != null -> listOfNotNull(
+        book != null && panel -> listOfNotNull(
             book.creator, book.chapter?.let { chapterTitle(it) },
         ).joinToString(" · ")
         book != null -> book.subtitle
-        details != null -> container.artist.ifBlank { containerLabel(container.kind) }
         else -> listOf(containerLabel(container.kind), container.artist).filter(String::isNotBlank).joinToString(" · ")
     }
     PlaylistListRow(
@@ -2147,11 +2094,13 @@ private fun RecentContainerRow(
         coverKind = container.coverKind,
         fallback = if (book != null) DuotoneIcons.Headphones else DuotoneIcons.Playlist,
         modifier = Modifier.pageLink { onOpen(container) },
-        trailing = if (timeCell != null || details != null) ({
-            if (details != null) {
-                details(book?.percent?.let { "进度 $it%" }.orEmpty(), book?.percent)
-                val chapter = book?.chapter
-                RecentPlaybackResume(if (chapter != null && onResumeBook != null) ({ onResumeBook(chapter) }) else null)
+        trailing = if (timeCell != null || panel) ({
+            if (panel && book != null) {
+                book.percent?.let { RecentBookProgress(it) }
+                val chapter = book.chapter
+                if (chapter != null && onResumeBook != null) {
+                    RecentPlaybackResume { onResumeBook(chapter) }
+                }
             }
             timeCell?.invoke()
             Box(Modifier.size(SongActionWidth), contentAlignment = Alignment.Center) {

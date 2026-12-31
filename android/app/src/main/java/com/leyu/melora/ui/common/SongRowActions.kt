@@ -70,7 +70,7 @@ internal fun SongRowActions(
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null,
     beforeMore: (@Composable () -> Unit)? = null,
-    beforeQuickActions: (@Composable () -> Unit)? = null,
+    compactActions: Boolean = false,
     actionsEnabled: () -> Boolean = { true },
     song: () -> OnlineSong,
 ) {
@@ -78,7 +78,6 @@ internal fun SongRowActions(
     val guardedMore = onMore?.let { action -> { if (actionsEnabled()) action() } }
     val compact: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            beforeQuickActions?.invoke()
             if (isFavorite && !selectionMode) {
                 Icon(
                     MeloraIcons.HeartFilled, null, Modifier.padding(end = 6.dp).size(14.dp),
@@ -88,12 +87,17 @@ internal fun SongRowActions(
             beforeMore?.invoke()
             if (onMore != null || selectionMode) SongRowSelectionAction(
                 selectionMode, selected, guardedMore, onToggle,
-                modifier = if (beforeMore == null) Modifier else Modifier.width(SongActionWidth),
+                modifier = when {
+                    compactActions -> Modifier.size(SongActionWidth)
+                    beforeMore != null -> Modifier.width(SongActionWidth)
+                    else -> Modifier
+                },
                 enabled = enabled,
             )
         }
     }
-    if (onMore == null || (compactWithDuration && local == null && !isWideSongListWindow())) {
+    // 收起快捷操作时走完整抽屉，宽屏弹出菜单只包含行尾按钮之外的操作。
+    if (compactActions || onMore == null || (compactWithDuration && local == null && !isWideSongListWindow())) {
         compact()
         return
     }
@@ -106,8 +110,7 @@ internal fun SongRowActions(
         var open by remember(item.audioUid, local?.uri, selectionMode, usePopup, enabled) { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!selectionMode) {
-                beforeQuickActions?.invoke()
-                if (durationWidth > 0.dp && beforeQuickActions == null) {
+                if (durationWidth > 0.dp) {
                     val duration = remember(item.interval) {
                         val seconds = item.intervalSeconds
                         if (seconds > 0) LocalSong.formatDuration(seconds.toLong()) else "—"

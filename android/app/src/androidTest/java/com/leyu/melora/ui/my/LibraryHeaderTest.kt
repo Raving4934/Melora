@@ -16,20 +16,31 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.playback.BookListeningProgress
+import com.leyu.melora.playback.MeloraSettings
+import com.leyu.melora.playback.QualityBadgeMode
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sdk.OnlineSong
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 import com.leyu.melora.ui.common.SongListStateProvider
+import com.leyu.melora.ui.common.SongMoreSheet
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
+import java.time.LocalDate
+import java.time.ZoneId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -172,31 +183,167 @@ class LibraryHeaderTest {
         compose.onNodeWithText("标题栏测试歌曲").assertIsDisplayed()
     }
 
+    @Test fun olderRecentsShareDateHeadingsAndKeepTheFullClockOnLongRows() {
+        val zone = ZoneId.systemDefault()
+        val date = LocalDate.of(LocalDate.now(zone).year - 1, 12, 29)
+        fun record(id: String, day: LocalDate, hour: Int) = UserLibrary.RecentContainer(
+            "playlist", id, "长标题歌单 $id · 这是一条用于验证时分不会被挤压的播放记录", null, "kw", "playlist.$id",
+            day.atTime(hour, 58).atZone(zone).toInstant().toEpochMilli(),
+        )
+        val records = listOf(record("1", date, 23), record("2", date, 20), record("3", date.minusDays(1), 9))
+        val heading = "${date.year}年12月29日"
+        val previousTheme = MeloraSettings.themeMode.value
+        val previousInk = MeloraSettings.eInkMode.value
+        val previousMode = MeloraAppearance.mode
+        try {
+            show { RecentsPage(emptyList(), records, {}, {}, {}, {}) }
+            for ((size, mode, ink) in listOf(
+                Triple(phone, ThemeMode.Light, false),
+                Triple(Viewport(844, 390), ThemeMode.Dark, false),
+                Triple(Viewport(320, 640), ThemeMode.Light, true),
+                Triple(largeTextSplit, ThemeMode.Light, false),
+                Triple(Viewport(1050, 710, fontScale = 1.5f), ThemeMode.Light, true),
+                Triple(portraitTablet, ThemeMode.Dark, false),
+            )) {
+                compose.runOnIdle {
+                    viewport.value = size
+                    MeloraSettings.themeMode.value = mode
+                    MeloraSettings.eInkMode.value = ink
+                }
+                compose.waitUntil(3_000) {
+                    MeloraAppearance.isDark == (mode == ThemeMode.Dark) && MeloraAppearance.isEInk == ink
+                }
+                val clock = compose.onNodeWithText("23:58", useUnmergedTree = true)
+                compose.awaitStable(clock)
+                val header = compose.onNodeWithText(heading)
+                header.assertIsDisplayed()
+                for (node in listOf(header, clock)) {
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                    val layout = layouts.single()
+                    // 右对齐文字的段落可能比组件宽，按实际行宽和可见末字检查裁切。
+                    val label = layout.layoutInput.text.text
+                    val lineWidth = layout.getLineRight(0) - layout.getLineLeft(0)
+                    val message = "$size $label 实际行宽 $lineWidth，布局 ${layout.size}"
+                    assertEquals(message, 1, layout.lineCount)
+                    assertEquals(message, label.length, layout.getLineEnd(0, visibleEnd = true))
+                    assertTrue(message, !layout.didOverflowHeight && !layout.isLineEllipsized(0))
+                    assertTrue(message, lineWidth <= layout.size.width + 1f)
+                }
+            }
+            compose.onNodeWithText("歌单专辑 3").performClick()
+            compose.awaitStable(compose.onNodeWithText(heading))
+            compose.onNodeWithText("20:58").assertIsDisplayed()
+            compose.onNodeWithText("${date.year}年12月28日").assertIsDisplayed()
+            compose.onNodeWithText("09:58").assertIsDisplayed()
+            compose.runOnIdle { viewport.value = phone }
+            compose.awaitStable("recent-tabs")
+            compose.onNodeWithText(heading).assertDoesNotExist()
+            compose.onNodeWithText("23:58").assertDoesNotExist()
+        } finally {
+            compose.runOnIdle {
+                MeloraSettings.themeMode.value = previousTheme
+                MeloraSettings.eInkMode.value = previousInk
+                MeloraAppearance.mode = previousMode
+            }
+        }
+    }
+
     @Test fun recentTabletKeepsMixedRecordColumnsAlignedAcrossOrientations() {
-        val now = System.currentTimeMillis()
-        val recent = OnlineSong(JSONObject(song.raw.toString()).put("playedAt", now))
+        val covers = MeloraSettings.showSongCovers.value
+        val badges = MeloraSettings.qualityBadgeMode.value
+        try {
+            MeloraSettings.showSongCovers.value = true
+            MeloraSettings.qualityBadgeMode.value = QualityBadgeMode.Split
+            checkMixedTabletRecents()
+        } finally {
+            MeloraSettings.showSongCovers.value = covers
+            MeloraSettings.qualityBadgeMode.value = badges
+        }
+    }
+
+    private fun checkMixedTabletRecents() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        fun at(daysAgo: Long, hour: Int) = today.minusDays(daysAgo).atTime(hour, 13).atZone(zone).toInstant().toEpochMilli()
+        val recent = OnlineSong(JSONObject(song.raw.toString()).put("playedAt", at(0, 15))
+            .put("_types", JSONObject().put("flac", JSONObject()))
+            .put("name", "Power").put("singer", "EXO").put("albumName", "THE POWER OF MUSIC").put("interval", "03:42"))
         val episode = OnlineSong(JSONObject().put("source", "kw").put("songmid", "library-header-episode")
-            .put("name", "续听测试节目").put("isBookChapter", true).put("playedAt", now - 1))
+            .put("name", "第 28 集 归途").put("albumName", "海岛来信").put("isBookChapter", true).put("playedAt", at(1, 10)))
         val playlist = UserLibrary.RecentContainer(
-            "playlist", "library-header-recent-playlist", "歌单记录", null, "kw", "recent-playlist", now - 2,
+            "playlist", "library-header-recent-playlist", "收藏量 100w+ 韩语热歌合集", null, "kw", "recent-playlist", at(0, 14),
         )
         val book = UserLibrary.RecentContainer(
-            "book", "library-header-recent-book", "听书记录", null, "kw", "recent-book", now - 3,
+            "book", "library-header-recent-book", "山河故人", null, "kw", "recent-book", at(2, 20), "林风",
         )
-        show { RecentsPage(listOf(recent, episode), listOf(playlist, book), {}, {}, {}, {}) }
+        show {
+            var more by remember { mutableStateOf<OnlineSong?>(null) }
+            RecentsPage(listOf(recent, episode), listOf(playlist, book), {}, {}, {}, { more = it })
+            more?.let { SongMoreSheet(it, onDismiss = { more = null }) }
+        }
 
         for (size in listOf(landscapePane, portraitTablet)) {
             compose.runOnIdle { viewport.value = size }
             compose.awaitStable("recent-panel")
-            for (tag in listOf("recent-type-cell", "recent-time-cell")) {
-                val cells = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes()
-                assertEquals("$size 的四种记录应共用同一列", 4, cells.size)
-                val first = cells.first().boundsInRoot
-                cells.drop(1).forEach {
-                    assertEquals("$size 的 ${tag} 应左对齐", first.left, it.boundsInRoot.left, 1f)
-                    assertEquals("$size 的 ${tag} 应右对齐", first.right, it.boundsInRoot.right, 1f)
-                }
+            val titles = listOf(recent.name, playlist.name, episode.name, book.name)
+                .map { compose.onNodeWithText(it, useUnmergedTree = true) }
+            val titleBounds = compose.boundsInSameFrame(*titles.toTypedArray())
+            titleBounds.drop(1).forEach {
+                assertEquals("$size 开启封面后各类标题应对齐", titleBounds.first().left, it.left, 1f)
             }
+            val cells = compose.onAllNodesWithTag("recent-time-cell", useUnmergedTree = true).fetchSemanticsNodes()
+            assertEquals("$size 的四种记录应共用时分列", 4, cells.size)
+            val first = cells.first().boundsInRoot
+            cells.drop(1).forEach {
+                assertEquals("$size 时分列左对齐", first.left, it.boundsInRoot.left, 1f)
+                assertEquals("$size 时分列右对齐", first.right, it.boundsInRoot.right, 1f)
+            }
+            compose.onNodeWithText("EXO · THE POWER OF MUSIC").assertIsDisplayed()
+            compose.onNodeWithText("15:13").assertIsDisplayed()
+            compose.onNodeWithText("03:42").assertDoesNotExist()
+            compose.onAllNodesWithText("歌单", useUnmergedTree = true).assertCountEquals(1)
+            compose.onNode(hasText("单曲") and hasAnyAncestor(hasTestTag("recent-tab-list")), useUnmergedTree = true)
+                .assertDoesNotExist()
+            compose.onNodeWithContentDescription("收藏到我的列表").assertDoesNotExist()
+            compose.onNodeWithContentDescription("下一首播放").assertDoesNotExist()
+        }
+        compose.onNode(hasContentDescription("更多") and hasAnyAncestor(hasText(recent.name))).performClick()
+        compose.awaitStable(compose.onNodeWithText("收藏到我的列表"))
+        compose.onNodeWithText("收藏到我的列表").assertHasClickAction()
+        compose.onNodeWithText("下一首播放").assertIsDisplayed().assertHasClickAction()
+    }
+
+    @Test fun tabletRecentsKeepBookProgressAndBothResumeActions() {
+        val prefs = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("melora-progress", 0)
+        val id = "tablet-recent-${System.nanoTime()}"
+        val now = System.currentTimeMillis()
+        val chapter = OnlineSong(JSONObject().put("source", "kw").put("songmid", "$id-26")
+            .put("name", "第26集").put("albumName", "海岛来信").put("albumId", id).put("isBookChapter", true)
+            .put("bookOrdinal", 26).put("bookTotal", 100).put("playedAt", now))
+        val book = UserLibrary.RecentContainer("book", "book_album_$id", "海岛来信", null, "kw", id, now, "林风")
+        val originalEnabled = MeloraSettings.rememberProgress.value
+        val actions = mutableListOf<String>()
+        try {
+            MeloraSettings.rememberProgress.value = true
+            BookListeningProgress.persist(prefs, chapter, 62_000L, 360_000L, completed = false)
+            viewport.value = landscapePane
+            show {
+                RecentsPage(listOf(chapter), listOf(book), {}, { actions += "打开" },
+                    { actions += "节目 ${it.uid}" }, {}, { actions += "整书 ${it.uid}" })
+            }
+            compose.awaitStable(compose.onNodeWithText("进度 25%"))
+            compose.awaitStable(compose.onNodeWithText("海岛来信 · 已听 01:02"))
+            compose.onNodeWithText("林风 · 第26集").assertIsDisplayed()
+            for (title in listOf(book.name, chapter.name)) {
+                compose.onNode(hasContentDescription("继续收听") and hasAnyAncestor(hasText(title)))
+                    .assertHasClickAction().performClick()
+            }
+            compose.onNodeWithText(book.name).performClick()
+            compose.runOnIdle { assertEquals(listOf("整书 ${chapter.uid}", "节目 ${chapter.uid}", "打开"), actions) }
+        } finally {
+            MeloraSettings.rememberProgress.value = originalEnabled
+            prefs.edit().apply { prefs.all.keys.filter { it.contains(id) }.forEach(::remove) }.commit()
         }
     }
 

@@ -4,6 +4,7 @@ import com.leyu.melora.playback.RecentCategory
 import com.leyu.melora.playback.UserLibrary
 import com.leyu.melora.playback.sdk.OnlineSong
 import java.time.LocalDate
+import java.time.ZoneId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -29,10 +30,27 @@ class RecentPlaybackEntriesTest {
 
     @Test fun dateGroupsWorkAcrossMonthAndYearBoundariesAndIncludeUnknownDates() {
         val today = LocalDate.of(2027, 1, 1)
-        assertEquals(RecentPlaybackDay.Today, recentPlaybackDay(today, today))
-        assertEquals(RecentPlaybackDay.Yesterday, recentPlaybackDay(today.minusDays(1), today))
-        assertEquals(RecentPlaybackDay.Earlier, recentPlaybackDay(today.minusDays(2), today))
-        assertEquals(RecentPlaybackDay.Earlier, recentPlaybackDay(null, today))
+        assertEquals("今天", recentPlaybackDayLabel(today, today))
+        assertEquals("昨天", recentPlaybackDayLabel(today.minusDays(1), today))
+        assertEquals("2026年12月30日", recentPlaybackDayLabel(today.minusDays(2), today))
+        assertEquals("时间未知", recentPlaybackDayLabel(null, today))
+        assertEquals("12月29日", recentPlaybackDayLabel(LocalDate.of(2026, 12, 29), today.minusDays(1)))
+    }
+
+    @Test fun groupsByLocalMidnightWithoutLosingOrderOrMergingOlderDays() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val today = LocalDate.of(2026, 12, 31)
+        val date = today.minusDays(2)
+        val midnight = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val entries = recentPlaybackEntries(
+            listOf(song("late", midnight - 1), song("legacy"), song("early", midnight),
+                song("future", today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())),
+            listOf(UserLibrary.RecentContainer("playlist", "42", "歌单", null, "kw", "list.42", midnight + 1)),
+        )
+        val days = recentPlaybackDays(entries, zone, today)
+        assertEquals(listOf(today, date, date.minusDays(1), null), days.keys.toList())
+        assertEquals(listOf(midnight + 1, midnight), days.getValue(date).map { it.timestamp })
+        assertEquals(entries, days.values.flatten())
     }
 
     @Test fun equalIdsKeepEveryMusicOccurrenceAndOnlyTheFirstChapter() {

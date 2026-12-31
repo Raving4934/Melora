@@ -397,7 +397,7 @@ fun OnlineSongRow(
     onRemoveFromPlaylist: (() -> Unit)? = null,
     beforeMore: (@Composable () -> Unit)? = null,
     libraryRow: Boolean = false,
-    beforeQuickActions: (@Composable () -> Unit)? = null,
+    compactActions: Boolean = false,
 ) {
     val shared = LocalSongListState.current
     val showCovers by shared.showCovers
@@ -553,7 +553,7 @@ fun OnlineSongRow(
                 Text(progress, Modifier.padding(end = 12.dp), fontSize = 12.sp,
                     color = if (highlighted) BrandBlue else TextSub, maxLines = 1)
             }
-        } else if (!song.isBookChapter && isWideSongListWindow() && beforeQuickActions == null) {
+        } else if (!compactActions && !song.isBookChapter && isWideSongListWindow()) {
             // 操作区、封面和序号扣除后再分栏，空专辑也占同样的列宽。
             BoxWithConstraints(Modifier.weight(1f)) {
                 val split = maxWidth >= 460.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -566,7 +566,7 @@ fun OnlineSongRow(
             selectionMode, selected, onMore, onClick, matchedLocal, isFavorite,
             compactWithDuration = song.isBookChapter, onRemoveFromPlaylist = onRemoveFromPlaylist,
             beforeMore = beforeMore,
-            beforeQuickActions = beforeQuickActions,
+            compactActions = compactActions,
         ) { song }
     }
 }
@@ -718,15 +718,13 @@ internal fun bookAlbumSubtitle(author: String, point: BookResumePoint?, total: I
     return BookAlbumSummary(creator, point?.let { bookAlbumProgressPercent(it, total) }, point?.song).subtitle
 }
 
-internal fun chapterHistoryStatus(point: BookResumePoint): String = when {
-    point.completed -> "已听完本集"
-    point.positionMs > 0 -> "已听 ${LocalSong.formatDuration(point.positionMs / 1000)}"
-    else -> "继续收听"
-}
-
-internal fun chapterHistorySubtitle(point: BookResumePoint): String {
-    val status = chapterHistoryStatus(point)
-    val book = point.song.albumName
+internal fun chapterHistorySubtitle(point: BookResumePoint, fallback: String = ""): String {
+    val status = when {
+        point.completed -> "已听完本集"
+        point.positionMs > 0 -> "已听 ${LocalSong.formatDuration(point.positionMs / 1000)}"
+        else -> "继续收听"
+    }
+    val book = point.song.albumName.ifBlank { fallback }
     return if (book.isBlank()) status else "$book · $status"
 }
 
