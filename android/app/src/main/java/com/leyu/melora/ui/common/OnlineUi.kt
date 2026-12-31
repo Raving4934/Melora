@@ -57,6 +57,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -82,12 +83,16 @@ import androidx.compose.ui.graphics.painter.Painter
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import coil3.network.HttpException
+import coil3.request.CachePolicy
 import com.leyu.melora.R
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.CoverRefresh
 import com.leyu.melora.playback.sdk.supportsCoverRefresh
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -151,7 +156,8 @@ fun SongArtwork(
     onSuccess: (MemoryCache.Key?) -> Unit = {},
     onError: () -> Unit = {},
 ) {
-    if (url.isNullOrBlank() || !isLoadableArtworkUri(url)) {
+    val missing = if (kind != CoverKind.Song) remember(url, kind) { mutableStateOf(false) } else null
+    if (url.isNullOrBlank() || !isLoadableArtworkUri(url) || missing?.value == true) {
         val shape = if (cornerRadius >= 500) CircleShape else RoundedCornerShape(cornerRadius.dp)
         Box(
             modifier.clip(shape)
@@ -179,13 +185,29 @@ fun SongArtwork(
     } else {
         Modifier
     }
-    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade,
-        onSuccess = onSuccess, onError = onError)
+    CoverImage(url, kind, modifier.clip(shape).then(borderModifier), crossfade = crossfade, onSuccess = onSuccess) {
+        missing?.value = true
+        onError()
+    }
 }
 
-private class CoverRevalidation(val scope: CoroutineScope) {
+private class CoverRequestState(val scope: CoroutineScope) {
     var replaced by mutableStateOf(false)
     var previous by mutableStateOf<Painter?>(null)
+    var attempt by mutableIntStateOf(0)
+        private set
+
+    fun retry(error: Throwable): Boolean {
+        if (error !is Exception || error is CancellationException) return false
+        val wait = artworkRetryDelayMs(attempt) ?: return false
+        if (error is HttpException && error.response.code != 408 && error.response.code !in 500..599) return false
+        val next = attempt + 1
+        scope.launch {
+            delay(wait)
+            attempt = next
+        }
+        return true
+    }
 }
 
 /** 第一次命中仍直接绘制。后台已验证替换时，旧图留到新图解码后再释放。 */
@@ -204,13 +226,19 @@ internal fun CoverImage(
     // 本地缩略图无需网络复查，也不需要为列表中的每一行保留替换状态和协程。
     val refresh = if (supportsCoverRefresh(url)) {
         val scope = rememberCoroutineScope()
-        remember(scope) { CoverRevalidation(scope) }
+        remember(scope) { CoverRequestState(scope) }
     } else null
-    val model = remember(context, crossfade, placeholderKey) {
-        if (crossfade && placeholderKey == null) url else ImageRequest.Builder(context).data(url)
-            .placeholderMemoryCacheKey(placeholderKey).crossfade(crossfade).build()
+    val attempt = if (refresh == null || refresh.replaced) 0 else refresh.attempt
+    // 首次响应可能在解码失败前已经写盘。补图跳过坏的磁盘副本，仍复用内存并回写同一缓存键。
+    val retry = attempt > 0
+    val model = remember(context, crossfade, placeholderKey, retry) {
+        if (crossfade && placeholderKey == null && !retry) url else ImageRequest.Builder(context).data(url)
+            .placeholderMemoryCacheKey(placeholderKey).apply {
+                if (!crossfade) crossfade(false)
+                if (retry) diskCachePolicy(CachePolicy.WRITE_ONLY)
+            }.build()
     }
-    key(refresh?.replaced) {
+    key(refresh?.replaced, attempt) {
         AsyncImage(
             model = model,
             contentDescription = contentDescription,
@@ -228,12 +256,17 @@ internal fun CoverImage(
                     }
                 }
             },
-            onError = { if (refresh?.previous == null) onError() },
+            onError = { state ->
+                // 单曲已有独立的封面地址恢复逻辑。目录卡片仅在首次无图时补取，复查失败仍保留旧图。
+                if (refresh?.previous != null) return@AsyncImage
+                if (kind != CoverKind.Song && refresh?.retry(state.result.throwable) == true) return@AsyncImage
+                onError()
+            },
         )
     }
 }
 
-/** 首次请求失败后仅补两次，避免坏链接无限请求；重新进入播放页可重新尝试。 */
+/** 首次请求失败后仅补两次，避免坏链接无限请求。 */
 internal fun artworkRetryDelayMs(attempt: Int): Long? = when (attempt) {
     0 -> 600L
     1 -> 1_800L

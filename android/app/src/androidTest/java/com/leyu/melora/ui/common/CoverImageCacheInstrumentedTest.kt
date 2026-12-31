@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -27,15 +29,20 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import coil3.decode.DataSource
-import com.leyu.melora.playback.BudgetImageCache
+import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.leyu.melora.CoverCacheLifecycle
 import com.leyu.melora.MeloraApplication
+import com.leyu.melora.playback.BudgetImageCache
+import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.playback.sdk.CoverKind
 import com.leyu.melora.playback.sdk.CoverLoader
 import com.leyu.melora.playback.sdk.CoverRefresh
+import com.leyu.melora.playback.sdk.OnlinePlaylist
 import com.leyu.melora.playback.sharedNetworkClient
+import com.leyu.melora.ui.discover.DiscoverPlaylistRow
+import com.leyu.melora.ui.theme.MeloraAppearance
 import com.leyu.melora.ui.theme.MeloraTheme
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -54,6 +61,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -276,6 +284,107 @@ class CoverImageCacheInstrumentedTest {
         }
     }
 
+    @Test fun failedFeaturedCoverRecoversInPlaceWithoutReloadingItsNeighbors() {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            val server = fixture.server
+            val urls = List(3) { server.url(it) }
+            val entries = urls.mapIndexed { i, url ->
+                OnlinePlaylist(JSONObject().put("source", "kw").put("id", "p$i")
+                    .put("name", "歌单$i").put("img", url))
+            }
+            var opened: OnlinePlaylist? = null
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                runBlocking {
+                    for (url in listOf(urls.first(), urls.last())) {
+                        fixture.load(ImageRequest.Builder(context).data(url).size(128).build())
+                    }
+                }
+                server.response = ImageServer.Response(byteArrayOf(), "503 Unavailable") {
+                    server.response = ImageServer.Response("not a png".toByteArray()) {
+                        server.response = ImageServer.Response(server.replacementPng)
+                    }
+                }
+                compose.setContent { MeloraTheme { DiscoverPlaylistRow(entries, 3) { opened = it } } }
+                val row = compose.onNodeWithTag("discover-playlists")
+                val bounds = row.fetchSemanticsNode().boundsInRoot
+                compose.waitUntil(8_000) { urls[1] in fixture.loaded }
+                compose.waitUntil(3_000) {
+                    val pixels = row.captureToImage().toPixelMap()
+                    val middle = pixels[pixels.width / 2, pixels.width / 12]
+                    middle.red > 0.7f && middle.blue < 0.25f
+                }
+                assertEquals(bounds, row.fetchSemanticsNode().boundsInRoot)
+                compose.onNodeWithText("歌单1").performClick()
+                compose.runOnIdle { assertEquals(entries[1], opened) }
+                fixture.loader.memoryCache!!.clear()
+                runBlocking {
+                    val saved = fixture.load(ImageRequest.Builder(context).data(urls[1]).size(64).build())
+                    assertEquals(DataSource.DISK, saved.dataSource)
+                }
+                assertEquals("左右各一次，中间失败两次后成功", 5, server.requests.get())
+            } finally {
+                SingletonImageLoader.setUnsafe(previous)
+            }
+        }
+    }
+
+    @Test fun catalogCoverStopsOnNotFoundBoundsTemporaryFailuresAndResetsForNewUrl() {
+        Fixture(context).use { fixture ->
+            val previous = SingletonImageLoader.get(context)
+            val server = fixture.server
+            val url = mutableStateOf(server.url(1))
+            val failed = AtomicInteger()
+            val appearance = MeloraAppearance.mode
+            try {
+                SingletonImageLoader.setUnsafe(fixture.loader)
+                server.response = ImageServer.Response(byteArrayOf(), "404 Not Found")
+                compose.runOnUiThread { MeloraAppearance.update(ThemeMode.Dark, systemDark = true, eInk = false) }
+                compose.setContent {
+                    Row {
+                        SongArtwork(url.value, Modifier.size(72.dp).testTag("cover"), kind = CoverKind.Playlist,
+                            onError = { failed.incrementAndGet() })
+                        SongArtwork(null, Modifier.size(72.dp).testTag("missing"), kind = CoverKind.Playlist)
+                    }
+                }
+                val cover = compose.onNodeWithTag("cover")
+                compose.waitUntil(5_000) { failed.get() == 1 }
+                assertEquals("失效地址不重复下载", 1, server.requests.get())
+                val size = cover.fetchSemanticsNode().size
+                for ((mode, eInk) in listOf(ThemeMode.Dark to false, ThemeMode.Light to false, ThemeMode.Light to true)) {
+                    compose.runOnIdle { MeloraAppearance.update(mode, systemDark = false, eInk = eInk) }
+                    val pixels = cover.captureToImage().toPixelMap()
+                    val expected = compose.onNodeWithTag("missing").captureToImage().toPixelMap()
+                    assertEquals("失效后应显示歌单占位图", expected[expected.width / 4, expected.height / 4],
+                        pixels[pixels.width / 4, pixels.height / 4])
+                    assertEquals(size, cover.fetchSemanticsNode().size)
+                }
+                server.response = ImageServer.Response(byteArrayOf(), "503 Unavailable")
+                compose.runOnIdle { url.value = server.url(2) }
+                compose.waitUntil(8_000) { failed.get() == 2 }
+                assertEquals("临时失败仅补两次，最终只回调一次", 4, server.requests.get())
+                // 第三张在 503 后的补图等待期被换掉，不得再下载旧地址或回调旧错误。
+                compose.mainClock.autoAdvance = false
+                compose.runOnIdle { url.value = server.url(3) }
+                compose.mainClock.advanceTimeBy(64)
+                compose.waitUntil(5_000) { server.url(3) in fixture.errors }
+                server.response = ImageServer.Response(server.png)
+                compose.runOnIdle { url.value = server.url(4) }
+                compose.mainClock.advanceTimeBy(3_000)
+                compose.mainClock.autoAdvance = true
+                compose.waitUntil(5_000) { url.value in fixture.loaded }
+                assertEquals(6, server.requests.get())
+                assertEquals(2, failed.get())
+                assertEquals(size, cover.fetchSemanticsNode().size)
+            } finally {
+                compose.mainClock.autoAdvance = true
+                compose.runOnUiThread { MeloraAppearance.mode = appearance }
+                SingletonImageLoader.setUnsafe(previous)
+            }
+        }
+    }
+
     @Test fun switchingBetweenLocalAndNetworkArtworkKeepsCallbacksAndSize() {
         Fixture(context).use { fixture ->
             val previous = SingletonImageLoader.get(context)
@@ -407,12 +516,16 @@ class CoverImageCacheInstrumentedTest {
         private val directory = File(context.cacheDir, "cover-test-${System.nanoTime()}").apply { mkdirs() }
         val results = CopyOnWriteArrayList<Pair<String, DataSource>>()
         val loaded = ConcurrentHashMap.newKeySet<String>()
+        val errors = ConcurrentHashMap.newKeySet<String>()
         var loader = createLoader()
             private set
         private fun createLoader(): ImageLoader = MeloraApplication().newImageLoader(context).newBuilder()
             // 仅隔离测试存储位置；网络组件、缓存策略和淡入均来自生产工厂。
             .diskCache(BudgetImageCache(directory))
             .eventListener(object : EventListener() {
+                override fun onError(request: ImageRequest, result: ErrorResult) {
+                    errors.add(request.data.toString())
+                }
                 override fun onSuccess(request: ImageRequest, result: SuccessResult) {
                     results.add(request.data.toString() to result.dataSource)
                     loaded.add(request.data.toString())
