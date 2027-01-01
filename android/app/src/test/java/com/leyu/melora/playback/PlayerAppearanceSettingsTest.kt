@@ -153,13 +153,14 @@ class PlayerAppearanceSettingsTest {
         assertEquals(PlayerCoverStyle.Vinyl, PlayerCoverStyle.restore("vinyl"))
         assertEquals(PlayerCoverStyle.FluidGlow, PlayerCoverStyle.restore("fluid_glow"))
         assertEquals(PlayerCoverStyle.LiquidPlanet, PlayerCoverStyle.restore("liquid_planet"))
+        assertEquals(PlayerCoverStyle.Default, PlayerCoverStyle.restore("removed_style"))
         assertEquals(PlayerCoverStyle.Circle, PlayerCoverStyle.restore("unknown", PlayerCoverStyle.Circle))
         assertEquals(PlayerCoverStyle.Vinyl, PlayerCoverStyle.restore(null, PlayerCoverStyle.Vinyl))
     }
 
     @Test
-    fun fluidCoversRoundTripWithoutChangingTheDefault() = withAppearanceSettings {
-        for (choice in listOf(PlayerCoverStyle.FluidGlow, PlayerCoverStyle.LiquidPlanet)) {
+    fun coverStylesRoundTripThroughBackup() = withAppearanceSettings {
+        for (choice in PlayerCoverStyle.entries) {
             MeloraSettings.updatePlayerCoverStyle(choice)
             val saved = BackupSettings.collect()
             assertEquals(choice.storageValue, saved.getString("playerCoverStyle"))

@@ -55,8 +55,10 @@
                 android:resource="@xml/shared_audio_paths" />
         </provider>
 
+        <!-- Compose 按实时窗口约束重排，旋转或分屏时保留播放器的封面和取色。 -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@style/Theme.Melora"

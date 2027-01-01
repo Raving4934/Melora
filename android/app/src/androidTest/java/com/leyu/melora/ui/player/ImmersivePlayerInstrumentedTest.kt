@@ -4,6 +4,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.boundsInSameFrame
 
+import android.app.Activity
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.View
@@ -28,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewRootForTest
@@ -66,6 +70,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -206,6 +211,34 @@ class ImmersivePlayerInstrumentedTest {
                 !MeloraSettings.hideStatusBar.value && kotlin.math.abs(normal.height - restored.height) <= 1f
         }
         assertEquals(normal.height, compose.onNodeWithTag("player-pages").fetchSemanticsNode().boundsInRoot.height, 1f)
+    }
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun windowResizeReappliesUnchangedPlayerBarColors() {
+        val width = mutableStateOf(1280)
+        lateinit var activity: Activity
+        compose.setContent {
+            activity = LocalContext.current as Activity
+            val config = Configuration(LocalConfiguration.current).apply { screenWidthDp = width.value }
+            CompositionLocalProvider(LocalConfiguration provides config) {
+                SystemBarsAppearance(darkStatusIcons = false)
+            }
+        }
+        compose.runOnIdle {
+            val window = activity.window
+            val bars = WindowCompat.getInsetsController(window, window.decorView)
+            // 模拟窗口配置变化时宿主重置系统栏，播放页仍为同一张深色封面。
+            bars.isAppearanceLightStatusBars = true
+            bars.isAppearanceLightNavigationBars = true
+            width.value = 800
+        }
+        compose.runOnIdle {
+            val window = activity.window
+            val bars = WindowCompat.getInsetsController(window, window.decorView)
+            assertFalse(bars.isAppearanceLightStatusBars)
+            assertFalse(bars.isAppearanceLightNavigationBars)
+        }
     }
 
     @SdkSuppress(minSdkVersion = 31)

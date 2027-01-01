@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -343,9 +345,12 @@ internal fun SystemBarsAppearance(
             if (previousNav != null) controller.isAppearanceLightNavigationBars = previousNav
         }
     }
-    SideEffect {
-        controller?.isAppearanceLightStatusBars = darkStatusIcons
-        controller?.isAppearanceLightNavigationBars = darkNavigationIcons
+    // 旋转和分屏时 enableEdgeToEdge 会重设图标，页面配色没变也要重新应用。
+    key(LocalConfiguration.current) {
+        SideEffect {
+            controller?.isAppearanceLightStatusBars = darkStatusIcons
+            controller?.isAppearanceLightNavigationBars = darkNavigationIcons
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.player
 
+import android.content.ComponentName
+import android.content.pm.ActivityInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -13,11 +15,14 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.leyu.melora.MainActivity
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
 import com.leyu.melora.ui.awaitStable
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +31,16 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlayerResizeRestorationTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun playerHostHandlesWindowResizesWithoutRecreatingTheArtwork() {
+        // 隔离运行器不启动真实主界面，直接检查安装包合并后的 Activity 配置。
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = ComponentName(context, MainActivity::class.java)
+        val handled = context.packageManager.getActivityInfo(name, 0).configChanges
+        val sizeChanges = ActivityInfo.CONFIG_ORIENTATION or ActivityInfo.CONFIG_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or ActivityInfo.CONFIG_SCREEN_LAYOUT
+        assertEquals(sizeChanges, handled and sizeChanges)
+    }
 
     @Test fun portraitControl() = runCase(false)
     @Test fun portraitAfterLandscapeImmersion() = runCase(true)
