@@ -136,6 +136,7 @@ object MeloraSettings {
     internal val screenProtection = MutableStateFlow(true)
     val miniLyricsEnabled = MutableStateFlow(true)
     val playerCoverStyle = MutableStateFlow(PlayerCoverStyle.Default)
+    internal val playerCoverDiffusion = MutableStateFlow(false)
     internal val musicPlayMode = MutableStateFlow(PlayMode.List)
     internal val musicPlaybackSpeed = MutableStateFlow(1f)
     internal val bookPlaybackSpeed = MutableStateFlow(1f)
@@ -238,6 +239,7 @@ object MeloraSettings {
         playerCoverStyle.value = PlayerCoverStyle.restore(
             string(KEY_PLAYER_COVER_STYLE, null),
         )
+        playerCoverDiffusion.value = boolean(KEY_PLAYER_COVER_DIFFUSION, false)
         musicPlayMode.value = PlayMode.restore(string(KEY_MUSIC_PLAY_MODE, null))
         fun speed(key: String): Float {
             val stored = float(key, 1f)
@@ -380,7 +382,16 @@ object MeloraSettings {
         persist { putBoolean(KEY_SCREEN_PROTECTION, value) }
     }
     fun updateMiniLyricsEnabled(value: Boolean) = update { miniLyricsEnabled.value = value; persist { putBoolean(KEY_MINI_LYRICS_ENABLED, value) } }
-    fun updatePlayerCoverStyle(value: PlayerCoverStyle) = update { playerCoverStyle.value = value; persist { putString(KEY_PLAYER_COVER_STYLE, value.storageValue) } }
+    fun updatePlayerCoverStyle(value: PlayerCoverStyle) = updatePlayerCoverStyle(value, diffusion = false)
+
+    internal fun updatePlayerCoverStyle(value: PlayerCoverStyle, diffusion: Boolean) = update {
+        playerCoverStyle.value = value
+        playerCoverDiffusion.value = diffusion
+        persist {
+            putString(KEY_PLAYER_COVER_STYLE, value.storageValue)
+            putBoolean(KEY_PLAYER_COVER_DIFFUSION, diffusion)
+        }
+    }
     internal fun updateMusicPlayMode(value: PlayMode) = update { musicPlayMode.value = value; persist { putString(KEY_MUSIC_PLAY_MODE, value.storageValue) } }
     internal fun updatePlaybackSpeed(isBook: Boolean, speed: Float) = update {
         val state = if (isBook) bookPlaybackSpeed else musicPlaybackSpeed
@@ -596,6 +607,7 @@ object MeloraSettings {
     internal const val KEY_SCREEN_PROTECTION = "player.screenProtection"
     internal const val KEY_MINI_LYRICS_ENABLED = "player.miniLyricsEnabled"
     internal const val KEY_PLAYER_COVER_STYLE = "player.coverStyle"
+    internal const val KEY_PLAYER_COVER_DIFFUSION = "player.coverDiffusion"
     internal const val KEY_MUSIC_PLAY_MODE = "playback.musicPlayMode"
     internal const val KEY_MUSIC_PLAYBACK_SPEED = "playback.musicSpeed"
     internal const val KEY_BOOK_PLAYBACK_SPEED = "playback.bookSpeed"

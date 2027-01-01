@@ -5,7 +5,10 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -13,12 +16,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -47,6 +52,36 @@ class PlayerBackdropInstrumentedTest {
     @Before
     fun disableAutomaticClockAdvance() {
         composeRule.mainClock.autoAdvance = false
+    }
+
+    @Test
+    fun diffusionCoversThePlayerWithoutArtworkBoundsAndFadesWithTheSheet() {
+        val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED) }
+        val entry = PlayerBackdropCacheEntry(bitmap, null)
+        val style = mutableStateOf(PlayerCoverStyle.Default)
+        val opacity = mutableFloatStateOf(1f)
+        composeRule.setContent {
+            Box(Modifier.size(96.dp, 144.dp).background(Color.Black).testTag(BACKDROP_TAG)) {
+                PlayerCoverDiffusion(
+                    enabled = true, style = style.value, entry = entry, motionEnabled = false,
+                    bounds = { null }, opacity = { opacity.floatValue },
+                )
+            }
+        }
+        // 信息页、歌词页没有可见封面，标题和操作栏仍然需要同一底色。
+        fun corners(): List<Int> {
+            advanceClock(64L)
+            val image = captureBackdrop()
+            return listOf(1, image.height - 2).flatMap { y ->
+                listOf(1, image.width - 2).map { x -> android.graphics.Color.red(image.getPixel(x, y)) }
+            }
+        }
+        composeRule.waitUntil(5_000L) { corners().all { it > 20 } }
+        val before = corners()
+        composeRule.runOnIdle { style.value = PlayerCoverStyle.FluidGlow }
+        assertEquals(before, corners())
+        composeRule.runOnIdle { opacity.floatValue = 0f }
+        assertTrue(corners().all { it == 0 })
     }
 
     @Test

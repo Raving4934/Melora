@@ -336,6 +336,7 @@ internal fun FullPlayerPageContent(
     artworkRotation: () -> Float,
     onPageVisualChanged: (PlayerPageVisual) -> Unit,
     modifier: Modifier = Modifier,
+    diffusionEnabled: Boolean = false,
     onDetailCoveredChange: (Boolean) -> Unit = {},
     lyricSource: String? = null,
     recordChange: VinylRecordChange? = null,
@@ -1205,6 +1206,8 @@ internal fun FullPlayerPageContent(
         PlayerCoverPicker(
             selected = coverStyle, artwork = playerArtwork, immersive = immersive, motionEnabled = motionEnabled,
             themeMode = playerThemeMode, onThemeModeChange = MeloraSettings::updatePlayerThemeMode,
+            diffusionEnabled = diffusionEnabled,
+            onSelectDiffusion = { style -> MeloraSettings.updatePlayerCoverStyle(style, diffusion = true); showCoverPicker = false },
             onSelect = { style -> MeloraSettings.updatePlayerCoverStyle(style); showCoverPicker = false },
             onToggleImmersive = { showCoverPicker = false; onImmersiveChange(!immersive) },
             onDismiss = { showCoverPicker = false },

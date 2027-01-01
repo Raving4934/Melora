@@ -21,6 +21,7 @@ class PlayerAppearanceSettingsTest {
         assertTrue(MeloraSettings.screenProtection.value)
         assertTrue(MeloraSettings.miniLyricsEnabled.value)
         assertEquals(PlayerCoverStyle.Default, MeloraSettings.playerCoverStyle.value)
+        assertFalse(MeloraSettings.playerCoverDiffusion.value)
         assertEquals(PlayMode.List, MeloraSettings.musicPlayMode.value)
     }
 
@@ -159,15 +160,47 @@ class PlayerAppearanceSettingsTest {
     }
 
     @Test
-    fun coverStylesRoundTripThroughBackup() = withAppearanceSettings {
+    fun coverStylesAndDiffusionRoundTripThroughBackup() = withAppearanceSettings {
         for (choice in PlayerCoverStyle.entries) {
-            MeloraSettings.updatePlayerCoverStyle(choice)
-            val saved = BackupSettings.collect()
-            assertEquals(choice.storageValue, saved.getString("playerCoverStyle"))
-            MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.Default)
-            BackupSettings.apply(BackupSettings.prepare(saved, emptySet(), emptySet()).first)
-            assertEquals(choice, MeloraSettings.playerCoverStyle.value)
+            for (diffusion in listOf(false, true)) {
+                MeloraSettings.updatePlayerCoverStyle(choice, diffusion)
+                val saved = BackupSettings.collect()
+                assertEquals(choice.storageValue, saved.getString("playerCoverStyle"))
+                assertEquals(diffusion, saved.get("playerCoverDiffusion"))
+                MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.Default, !diffusion)
+                BackupSettings.apply(BackupSettings.prepare(saved, emptySet(), emptySet()).first)
+                assertEquals(choice, MeloraSettings.playerCoverStyle.value)
+                assertEquals(diffusion, MeloraSettings.playerCoverDiffusion.value)
+            }
         }
+    }
+
+    @Test
+    fun selectingAnOrdinaryCoverTurnsDiffusionOffEvenWhenTheShapeIsUnchanged() = withAppearanceSettings {
+        MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.Circle, diffusion = true)
+        MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.Circle)
+
+        assertEquals(PlayerCoverStyle.Circle, MeloraSettings.playerCoverStyle.value)
+        assertFalse(MeloraSettings.playerCoverDiffusion.value)
+    }
+
+    @Test
+    fun oldCoverBackupRestoresTheOrdinaryBackgroundAndUnrelatedBackupKeepsTheCurrentChoice() = withAppearanceSettings {
+        MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.Circle, diffusion = true)
+
+        val unrelated = BackupSettings.prepare(JSONObject(), emptySet(), emptySet()).first
+        BackupSettings.apply(unrelated)
+        assertTrue(MeloraSettings.playerCoverDiffusion.value)
+
+        val unknown = JSONObject().put("playerCoverStyle", "unknown")
+        BackupSettings.apply(BackupSettings.prepare(unknown, emptySet(), emptySet()).first)
+        assertEquals(PlayerCoverStyle.Circle, MeloraSettings.playerCoverStyle.value)
+        assertTrue(MeloraSettings.playerCoverDiffusion.value)
+
+        val oldCover = JSONObject().put("playerCoverStyle", "vinyl")
+        BackupSettings.apply(BackupSettings.prepare(oldCover, emptySet(), emptySet()).first)
+        assertEquals(PlayerCoverStyle.Vinyl, MeloraSettings.playerCoverStyle.value)
+        assertFalse(MeloraSettings.playerCoverDiffusion.value)
     }
 
     @Test
@@ -440,6 +473,7 @@ class PlayerAppearanceSettingsTest {
         val originalScreenProtection = MeloraSettings.screenProtection.value
         val originalMiniLyricsEnabled = MeloraSettings.miniLyricsEnabled.value
         val originalPlayerCoverStyle = MeloraSettings.playerCoverStyle.value
+        val originalPlayerCoverDiffusion = MeloraSettings.playerCoverDiffusion.value
         val originalMusicPlayMode = MeloraSettings.musicPlayMode.value
         try {
             block()
@@ -457,6 +491,7 @@ class PlayerAppearanceSettingsTest {
             MeloraSettings.screenProtection.value = originalScreenProtection
             MeloraSettings.miniLyricsEnabled.value = originalMiniLyricsEnabled
             MeloraSettings.playerCoverStyle.value = originalPlayerCoverStyle
+            MeloraSettings.playerCoverDiffusion.value = originalPlayerCoverDiffusion
             MeloraSettings.updateMusicPlayMode(originalMusicPlayMode)
         }
     }

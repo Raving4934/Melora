@@ -48,7 +48,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -64,6 +64,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.leyu.melora.R
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.theme.MeloraAppearance
@@ -302,6 +303,73 @@ class PlayerCoverPickerTest {
     }
 
     @Test
+    fun longPressAppliesEachStyleWithDiffusionAndTapRestoresTheSameStyle() {
+        val selected = mutableStateOf(PlayerCoverStyle.Default)
+        val diffusion = mutableStateOf(false)
+        val visible = mutableStateOf(true)
+        val applications = mutableStateListOf<Pair<PlayerCoverStyle, Boolean>>()
+
+        fun apply(style: PlayerCoverStyle, withDiffusion: Boolean) {
+            applications.add(style to withDiffusion)
+            selected.value = style
+            diffusion.value = withDiffusion
+            visible.value = false
+        }
+
+        compose.setContent {
+            if (visible.value) PlayerAppearanceProvider(dark = true) {
+                PlayerCoverPicker(
+                    selected = selected.value,
+                    artwork = testPlayerArtwork(),
+                    immersive = false,
+                    motionEnabled = false,
+                    themeMode = ThemeMode.Auto,
+                    onThemeModeChange = {},
+                    onSelect = { apply(it, false) },
+                    onToggleImmersive = {},
+                    onDismiss = { visible.value = false },
+                    diffusionEnabled = diffusion.value,
+                    onSelectDiffusion = { apply(it, true) },
+                )
+            }
+        }
+
+        val expected = mutableListOf<Pair<PlayerCoverStyle, Boolean>>()
+        PlayerCoverStyle.entries.forEachIndexed { index, style ->
+            compose.awaitStable("player-cover-picker")
+            compose.onNodeWithText(pickerString(R.string.player_cover_diffusion_hint)).assertIsDisplayed()
+            val card = compose.revealCover(style)
+            assertEquals(
+                pickerString(R.string.player_cover_apply_diffusion),
+                card.fetchSemanticsNode().config[SemanticsActions.OnLongClick].label,
+            )
+
+            card.performTouchInput { longClick() }
+            compose.waitUntil(5_000) { !visible.value }
+            expected.add(style to true)
+            compose.runOnIdle {
+                assertEquals(expected, applications.toList())
+                visible.value = true
+            }
+
+            compose.awaitStable("player-cover-picker")
+            compose.onNodeWithText(pickerString(R.string.player_cover_diffusion_active_hint)).assertIsDisplayed()
+            compose.revealCover(style).assertIsSelected()
+                .assert(SemanticsMatcher.expectValue(
+                    SemanticsProperties.StateDescription,
+                    pickerString(R.string.player_cover_diffusion_active),
+                ))
+                .performTouchInput { click() }
+            compose.waitUntil(5_000) { !visible.value }
+            expected.add(style to false)
+            compose.runOnIdle {
+                assertEquals(expected, applications.toList())
+                visible.value = index < PlayerCoverStyle.entries.lastIndex
+            }
+        }
+    }
+
+    @Test
     fun themeOptionsUpdateSelectionWithoutChangingCoverImmersiveOrDismissal() {
         val selected = mutableStateOf(PlayerCoverStyle.Circle)
         val selections = mutableStateListOf<PlayerCoverStyle>()
@@ -452,9 +520,7 @@ class PlayerCoverPickerTest {
     private fun assertPickerTextColors(primary: Color, secondary: Color, selectedMode: ThemeMode) {
         assertTextColor("封面类型", primary)
         assertTextColor("进入沉浸模式", primary)
-        if (compose.onAllNodesWithText("滑动聚焦 · 点击应用").fetchSemanticsNodes().isNotEmpty()) {
-            assertTextColor("滑动聚焦 · 点击应用", secondary)
-        }
+        assertTextColor(pickerString(R.string.player_cover_tap_hint), secondary)
         assertTextColor("主题模式", secondary)
         assertTextColor("取消", secondary)
 
@@ -502,6 +568,7 @@ class PlayerCoverPickerTest {
                         onSelect = { selections.add(it); selected.value = it },
                         onToggleImmersive = {},
                         onDismiss = {},
+                        onSelectDiffusion = { error("横滑不能触发扩散") },
                     )
                 }
             }
@@ -509,7 +576,7 @@ class PlayerCoverPickerTest {
 
         compose.awaitStable("player-cover-cards")
         compose.withDialogViewport(widthDp = 360, heightDp = 550) {
-            compose.onNodeWithText("滑动聚焦 · 点击应用").assertIsDisplayed()
+            compose.onNodeWithText(pickerString(R.string.player_cover_diffusion_hint)).assertIsDisplayed()
             val cards = PlayerCoverStyle.entries.map { cover(it) }
             val deck = coverCarousel()
             cards.take(3).forEach { it.assertIsDisplayed() }
@@ -631,12 +698,12 @@ class PlayerCoverPickerTest {
                         onSelect = {},
                         onToggleImmersive = {},
                         onDismiss = {},
+                        onSelectDiffusion = {},
                     )
                 }
             }
         }
         compose.awaitStable("player-cover-cards")
-        compose.onNodeWithText("滑动聚焦 · 点击应用").assertDoesNotExist()
         val cards = PlayerCoverStyle.entries.map { compose.onNodeWithTag("player-cover-${it.storageValue}").assertIsDisplayed() }
         val bounds = compose.boundsInSameFrame(*cards.toTypedArray())
         assertEquals(5, bounds.size)
@@ -647,9 +714,10 @@ class PlayerCoverPickerTest {
         val width = (640 * windowScale).toInt()
         val dark = compose.onNodeWithTag("player-cover-theme-dark")
         compose.withDialogViewport(width, ceil(312 * windowScale + systemBarsDp).toInt()) {
+            compose.onNodeWithText(pickerString(R.string.player_cover_diffusion_hint)).assertIsDisplayed()
             val (cancel, title, toggle, deck, theme) = compose.boundsInSameFrame(
                 compose.onNodeWithTag("player-cover-cancel").assertIsDisplayed(),
-                compose.onNodeWithText("封面类型").assertIsDisplayed(),
+                compose.onNodeWithTag("player-cover-heading").assertIsDisplayed(),
                 compose.onNodeWithTag("player-cover-immersive").assertIsDisplayed(),
                 coverCarousel().assertIsDisplayed(),
                 dark.assertIsDisplayed(),
@@ -688,6 +756,8 @@ class PlayerCoverPickerTest {
                             onSelect = { selected.value = it; open.value = false },
                             onToggleImmersive = {},
                             onDismiss = { open.value = false },
+                            diffusionEnabled = true,
+                            onSelectDiffusion = { error("墨水屏不能触发扩散") },
                         )
                     }
                 }
@@ -696,6 +766,9 @@ class PlayerCoverPickerTest {
         compose.awaitStable("player-cover-cards")
         compose.withDialogViewport(widthDp = 300, heightDp = 220) {
             cover(PlayerCoverStyle.FluidGlow).assertIsSelected()
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
+            compose.onNodeWithText(pickerString(R.string.player_cover_diffusion_hint)).assertDoesNotExist()
+            compose.onNodeWithText(pickerString(R.string.player_cover_diffusion_active_hint)).assertDoesNotExist()
             compose.revealCover(PlayerCoverStyle.FluidGlow).assertIsDisplayed()
             assertTitleFits("流体光晕")
             compose.revealCover(PlayerCoverStyle.LiquidPlanet).assertIsDisplayed().assertIsNotSelected()
@@ -716,6 +789,9 @@ class PlayerCoverPickerTest {
     private fun coverCarousel() = compose.onNodeWithTag("player-cover-cards")
 
     private fun cover(style: PlayerCoverStyle) = compose.onNodeWithTag("player-cover-${style.storageValue}")
+
+    private fun pickerString(id: Int): String =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(id)
 
     private fun assertTitleFits(title: String) {
         val layouts = mutableListOf<TextLayoutResult>()

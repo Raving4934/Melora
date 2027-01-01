@@ -127,6 +127,7 @@ internal fun ContinuousPlayerSheet(
     val keepScreenAwake by MeloraSettings.keepScreenAwake.collectAsStateWithLifecycle()
     val screenProtection by MeloraSettings.screenProtection.collectAsStateWithLifecycle()
     val playerCoverStyle by MeloraSettings.playerCoverStyle.collectAsStateWithLifecycle()
+    val coverDiffusion by MeloraSettings.playerCoverDiffusion.collectAsStateWithLifecycle()
     val sheetState = backState.sheet
     val collapsed by remember(sheetState) {
         derivedStateOf {
@@ -169,6 +170,8 @@ internal fun ContinuousPlayerSheet(
     var sheetCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var miniBounds by remember { mutableStateOf<Rect?>(null) }
     var fullBounds by remember { mutableStateOf<Rect?>(null) }
+    // 扩散跟随分页和沉浸中的实际位置，不能覆盖收起动画的静止端点。
+    var diffusionBounds by remember { mutableStateOf<Rect?>(null) }
     val animationsOn by rememberUpdatedState(rememberPlayerMotionScale() > 0f && !eInkMode)
     // 没有动效时直接提交端点，不依赖下一帧完成返回或释放手势。
     suspend fun moveSheet(target: PlayerSheetAnchor) {
@@ -275,6 +278,14 @@ internal fun ContinuousPlayerSheet(
             }
         }
         val artworkAlpha = remember(morphing) { { if (morphing()) 0f else 1f } }
+        val sharedBounds by remember(swipeOffset, progress) {
+            derivedStateOf {
+                val mini = miniBounds
+                val full = fullBounds
+                if (mini == null || full == null) Rect.Zero
+                else playerArtworkBounds(mini.translate(Offset(swipeOffset.floatValue, 0f)), full, progress())
+            }
+        }
         val artworkVisible by remember(verticalPagerState, coverPersistsAcrossQueue) {
             derivedStateOf {
                 pageVisual.artworkVisible && (coverPersistsAcrossQueue ||
@@ -525,6 +536,16 @@ internal fun ContinuousPlayerSheet(
                                 alpha = backdropAlpha()
                             },
                         )
+                        if (!eInkMode && !collapsed) {
+                            PlayerCoverDiffusion(
+                                enabled = coverDiffusion,
+                                style = playerCoverStyle,
+                                entry = playerBackdropEntry,
+                                motionEnabled = playerMotionEnabled,
+                                bounds = { if (!artworkVisible) null else if (morphing()) sharedBounds else diffusionBounds },
+                                opacity = { playerMotionPhase(progress(), 0.4f, 1f) },
+                            )
+                        }
                         // 只提前退出正文；背景始终由根面板承接，不能让底页从播放器内部透出。
                         Box(Modifier.fillMaxSize().graphicsLayer {
                             alpha = playerMotionPhase(progress(), PlayerContentFadeStart, 1f)
@@ -564,9 +585,12 @@ internal fun ContinuousPlayerSheet(
                                 onCloseQueue = handleBack,
                                 onArtworkPositioned = { child ->
                                     val parent = sheetCoordinates
-                                    if (parent != null && parent.isAttached && child.isAttached && pageVisual.canShareArtwork) {
+                                    if (parent != null && parent.isAttached && child.isAttached) {
                                         val rect = parent.localBoundingBoxOf(child, clipBounds = false)
-                                        if (rect.width > 0f && rect.height > 0f && rect.left >= 0f && rect.right <= screenWidthPx + 1f && rect.bottom <= screenHeightPx + 1f) {
+                                        diffusionBounds = rect
+                                        if (pageVisual.canShareArtwork && !rect.isEmpty && rect.left >= 0f &&
+                                            rect.right <= screenWidthPx + 1f && rect.bottom <= screenHeightPx + 1f
+                                        ) {
                                             fullBounds = rect
                                         }
                                     }
@@ -574,6 +598,7 @@ internal fun ContinuousPlayerSheet(
                                 artworkAlpha = artworkAlpha,
                                 playerArtwork = playerArtwork,
                                 coverStyle = playerCoverStyle,
+                                diffusionEnabled = coverDiffusion,
                                 artworkRotation = vinylRotation,
                                 recordChange = recordChange,
                                 fluidMotion = fluidMotion,
@@ -908,9 +933,6 @@ internal fun ContinuousPlayerSheet(
                     if (full != null && mini != null) {
                         val fullSide = with(density) { full.width.toDp() }
                         val fullRadius = if (!twoPanes && !miniLyricsEnabled) playerCoverRadius(fullSide).dp else 18.dp
-                        val sharedBounds by remember(mini, full, swipeOffset, progress) {
-                            derivedStateOf { playerArtworkBounds(mini.translate(Offset(swipeOffset.floatValue, 0f)), full, progress()) }
-                        }
                         fun scaleFor(rect: Rect) = (rect.width / full.width).coerceAtLeast(0.001f)
                         NowPlayingArtwork(
                             style = playerCoverStyle,

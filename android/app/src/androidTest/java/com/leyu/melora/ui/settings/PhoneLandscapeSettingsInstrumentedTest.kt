@@ -73,6 +73,7 @@ class PhoneLandscapeSettingsInstrumentedTest {
     @Test
     fun landscapeFormsUseOneScrollAndPreserveCoverChoiceAndLocalActions() {
         val coverStyle = MeloraSettings.playerCoverStyle.value
+        val diffusion = MeloraSettings.playerCoverDiffusion.value
         try {
             showSettings()
             compose.onNodeWithText("基本设置").performClick()
@@ -103,7 +104,7 @@ class PhoneLandscapeSettingsInstrumentedTest {
             compose.onNodeWithContentDescription("优先获取逐字歌词").performScrollTo().assertIsDisplayed()
             compose.onAllNodes(hasScrollAction()).assertCountEquals(1)
         } finally {
-            MeloraSettings.updatePlayerCoverStyle(coverStyle)
+            MeloraSettings.updatePlayerCoverStyle(coverStyle, diffusion)
         }
     }
 

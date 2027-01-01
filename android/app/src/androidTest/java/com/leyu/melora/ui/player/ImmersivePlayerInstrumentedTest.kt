@@ -168,6 +168,7 @@ class ImmersivePlayerInstrumentedTest {
                         onArtworkPositioned = {}, artworkAlpha = { 1f },
                         playerArtwork = testPlayerArtwork(artworkUrl),
                         coverStyle = coverStyle, artworkRotation = { 0f },
+                        diffusionEnabled = MeloraSettings.playerCoverDiffusion.collectAsStateWithLifecycle().value,
                         detailTarget = null, onDetailChange = {},
                         onPageVisualChanged = {},
                         onSeek = onSeek,
@@ -264,6 +265,7 @@ class ImmersivePlayerInstrumentedTest {
     @Test
     fun selectingCoverFromLongPressPersistsAndReopensSelectedWithoutEnteringImmersion() {
         val original = MeloraSettings.playerCoverStyle.value
+        val originalDiffusion = MeloraSettings.playerCoverDiffusion.value
         val selectedStyle = if (original == PlayerCoverStyle.LiquidPlanet) {
             PlayerCoverStyle.FluidGlow
         } else PlayerCoverStyle.LiquidPlanet
@@ -290,7 +292,7 @@ class ImmersivePlayerInstrumentedTest {
             compose.onNodeWithTag(selectedTag).assertIsDisplayed().assertIsSelected()
             compose.runOnIdle { assertFalse(immersive.value) }
         } finally {
-            MeloraSettings.updatePlayerCoverStyle(original)
+            MeloraSettings.updatePlayerCoverStyle(original, originalDiffusion)
         }
     }
 
@@ -336,13 +338,25 @@ class ImmersivePlayerInstrumentedTest {
     @Test
     fun choosingCoverWhileImmersedDoesNotExitImmersion() {
         val original = MeloraSettings.playerCoverStyle.value
+        val originalDiffusion = MeloraSettings.playerCoverDiffusion.value
         try {
-            showPlayer()
+            MeloraSettings.updatePlayerCoverStyle(PlayerCoverStyle.Default)
+            showPlayer(observeCoverStyle = true)
             compose.runOnIdle { immersive.value = true }
+            compose.awaitStable("player-artwork")
             compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
             compose.awaitStable("player-cover-picker")
-            compose.revealCover(PlayerCoverStyle.Vinyl).assertIsDisplayed().performClick()
-            compose.waitUntil(5_000) { MeloraSettings.playerCoverStyle.value == PlayerCoverStyle.Vinyl }
+            compose.revealCover(PlayerCoverStyle.Vinyl).performTouchInput { longClick() }
+            compose.waitUntil(5_000) { MeloraSettings.playerCoverDiffusion.value }
+            compose.runOnIdle {
+                assertEquals(PlayerCoverStyle.Vinyl, MeloraSettings.playerCoverStyle.value)
+                assertTrue(immersive.value)
+            }
+            compose.awaitStable("player-artwork")
+            compose.onNodeWithTag("player-artwork").performTouchInput { longClick() }
+            compose.awaitStable("player-cover-picker")
+            compose.revealCover(PlayerCoverStyle.Vinyl).assertIsDisplayed().assertIsSelected().performClick()
+            compose.waitUntil(5_000) { !MeloraSettings.playerCoverDiffusion.value }
             compose.runOnIdle {
                 assertEquals(PlayerCoverStyle.Vinyl, MeloraSettings.playerCoverStyle.value)
                 assertTrue(immersive.value)
@@ -350,7 +364,7 @@ class ImmersivePlayerInstrumentedTest {
             compose.onNodeWithTag("player-cover-picker").assertDoesNotExist()
             compose.onNodeWithTag("player-transport").assertDoesNotExist()
         } finally {
-            MeloraSettings.updatePlayerCoverStyle(original)
+            MeloraSettings.updatePlayerCoverStyle(original, originalDiffusion)
         }
     }
 
@@ -382,6 +396,7 @@ class ImmersivePlayerInstrumentedTest {
     @Test
     fun fluidImmersiveTimeFollowsPauseAndCoverControlsWithoutMovingLyricsOrSeeking() {
         val originalCoverStyle = MeloraSettings.playerCoverStyle.value
+        val originalDiffusion = MeloraSettings.playerCoverDiffusion.value
         val position = mutableLongStateOf(2_000L)
         val playing = mutableStateOf(true)
         val seekRequests = mutableListOf<Long>()
@@ -435,13 +450,14 @@ class ImmersivePlayerInstrumentedTest {
             }
         } finally {
             compose.mainClock.autoAdvance = true
-            MeloraSettings.updatePlayerCoverStyle(originalCoverStyle)
+            MeloraSettings.updatePlayerCoverStyle(originalCoverStyle, originalDiffusion)
         }
     }
 
     @Test
     fun originalCoversKeepImmersiveTimeVisibleDuringPlayback() {
         val originalCoverStyle = MeloraSettings.playerCoverStyle.value
+        val originalDiffusion = MeloraSettings.playerCoverDiffusion.value
         try {
             showPlayer(
                 viewport = portrait, observeCoverStyle = true, simulateSystemBars = true,
@@ -455,7 +471,7 @@ class ImmersivePlayerInstrumentedTest {
                 time.assertIsDisplayed()
             }
         } finally {
-            MeloraSettings.updatePlayerCoverStyle(originalCoverStyle)
+            MeloraSettings.updatePlayerCoverStyle(originalCoverStyle, originalDiffusion)
         }
     }
 

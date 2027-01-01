@@ -68,6 +68,7 @@ internal object BackupSettings {
         field("screenProtection", MeloraSettings.KEY_SCREEN_PROTECTION, MeloraSettings.screenProtection, ::backupBoolean),
         field("miniLyricsEnabled", MeloraSettings.KEY_MINI_LYRICS_ENABLED, MeloraSettings.miniLyricsEnabled, ::backupBoolean),
         field("playerCoverStyle", MeloraSettings.KEY_PLAYER_COVER_STYLE, MeloraSettings.playerCoverStyle, { PlayerCoverStyle.restore(backupEnumText(it), MeloraSettings.playerCoverStyle.value) }, PlayerCoverStyle::storageValue),
+        field("playerCoverDiffusion", MeloraSettings.KEY_PLAYER_COVER_DIFFUSION, MeloraSettings.playerCoverDiffusion, ::backupBoolean),
         field("musicPlayMode", MeloraSettings.KEY_MUSIC_PLAY_MODE, MeloraSettings.musicPlayMode, { PlayMode.restore(backupEnumText(it), MeloraSettings.musicPlayMode.value) }, PlayMode::storageValue),
         field("musicPlaybackSpeed", MeloraSettings.KEY_MUSIC_PLAYBACK_SPEED, MeloraSettings.musicPlaybackSpeed, ::backupPlaybackSpeed),
         field("bookPlaybackSpeed", MeloraSettings.KEY_BOOK_PLAYBACK_SPEED, MeloraSettings.bookPlaybackSpeed, ::backupPlaybackSpeed),
@@ -162,6 +163,10 @@ internal object BackupSettings {
         if (!node.has("playQualityWifi")) put("playQualityWifi", node.opt("playQuality"))
         if (!node.has("soundTuning")) backupEnumText(node.opt("audioEffectPreset"))?.let {
             put("soundTuning", SoundTuning.fromLegacyPreset(it).encode())
+        }
+        if (!node.has("playerCoverDiffusion") && PlayerCoverStyle.entries.any { it.storageValue == node.opt("playerCoverStyle") }) {
+            // 旧备份中的封面选项对应普通背景。
+            put("playerCoverDiffusion", false)
         }
         fields.forEach { field ->
             (opt(field.name) ?: node.opt(field.name))?.let { put(field.name, field.normalize(it)) }

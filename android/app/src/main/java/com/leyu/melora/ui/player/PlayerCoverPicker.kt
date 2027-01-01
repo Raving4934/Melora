@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.Orientation
@@ -47,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CollectionInfo
 import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.Role
@@ -58,7 +60,9 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.scrollToIndex
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.leyu.melora.R
 import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.ThemeMode
 import com.leyu.melora.ui.common.MeloraBottomSheet
@@ -104,7 +109,7 @@ private val PlayerCoverStyle.pickerLabel: String
         PlayerCoverStyle.LiquidPlanet -> "液态星球"
     }
 
-/** 横向浏览时保持当前封面，点击卡片后应用。 */
+/** 横向浏览只移动焦点，轻点或长按分别应用普通或扩散封面。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerCoverPicker(
@@ -117,8 +122,19 @@ internal fun PlayerCoverPicker(
     onSelect: (PlayerCoverStyle) -> Unit,
     onToggleImmersive: () -> Unit,
     onDismiss: () -> Unit,
+    diffusionEnabled: Boolean = false,
+    onSelectDiffusion: ((PlayerCoverStyle) -> Unit)? = null,
 ) {
     val colors = LocalPlayerColors.current
+    val selectDiffusion = onSelectDiffusion?.takeUnless { MeloraAppearance.isEInk }
+    val diffusionActive = diffusionEnabled && selectDiffusion != null
+    val selectionHint = stringResource(
+        when {
+            selectDiffusion == null -> R.string.player_cover_tap_hint
+            diffusionActive -> R.string.player_cover_diffusion_active_hint
+            else -> R.string.player_cover_diffusion_hint
+        },
+    )
     val sheetState = rememberMeloraBottomSheetState(skipPartiallyExpanded = true)
     val closeSheet = rememberSheetDismiss(sheetState)
     MeloraBottomSheet(
@@ -133,8 +149,17 @@ internal fun PlayerCoverPicker(
             // 横屏把操作放在标题两侧，窄窗、大字号下整张抽屉仍可一起滚动。
             val compact = maxWidth >= 520.dp && maxHeight < 420.dp
             val heading: @Composable () -> Unit = {
-                Text("封面类型", color = colors.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.semantics { heading() })
+                Column(
+                    Modifier.widthIn(max = if (compact) maxWidth * 0.46f else maxWidth)
+                        .testTag("player-cover-heading"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("封面类型", color = colors.textPrimary, fontSize = 20.sp, lineHeight = 24.sp,
+                        fontWeight = FontWeight.Medium, modifier = Modifier.semantics { heading() })
+                    Text(selectionHint, color = colors.textSecondary, fontSize = 11.sp,
+                        lineHeight = 15.sp, textAlign = TextAlign.Center)
+                }
             }
             val toggle: @Composable () -> Unit = {
                 TextButton(
@@ -164,9 +189,16 @@ internal fun PlayerCoverPicker(
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { toggle() }
                     }
                 } else heading()
-                PlayerCoverCards(selected, artwork, motionEnabled && !MeloraAppearance.isEInk, compact) { style ->
-                    closeSheet { onSelect(style) }
-                }
+                PlayerCoverCards(
+                    selected = selected,
+                    artwork = artwork,
+                    motionEnabled = motionEnabled && !MeloraAppearance.isEInk,
+                    diffusionActive = diffusionActive,
+                    onSelect = { style -> closeSheet { onSelect(style) } },
+                    onSelectDiffusion = if (selectDiffusion == null) null else {
+                        { style -> closeSheet { selectDiffusion(style) } }
+                    },
+                )
                 Text("主题模式", color = colors.textSecondary, fontSize = 11.sp,
                     modifier = Modifier.padding(top = if (compact) 4.dp else 10.dp, bottom = 8.dp))
                 PlayerCoverThemes(themeMode, onThemeModeChange)
@@ -221,10 +253,10 @@ private fun PlayerCoverCards(
     selected: PlayerCoverStyle,
     artwork: PlayerArtwork,
     motionEnabled: Boolean,
-    compact: Boolean,
+    diffusionActive: Boolean,
     onSelect: (PlayerCoverStyle) -> Unit,
+    onSelectDiffusion: ((PlayerCoverStyle) -> Unit)?,
 ) {
-    val colors = LocalPlayerColors.current
     val density = LocalDensity.current
     val options = PlayerCoverStyle.entries
     val gap = 9.dp
@@ -268,26 +300,20 @@ private fun PlayerCoverCards(
                 measurer.measure(label, style, constraints = constraint).size.height
             }.toDp()
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (!wide) {
-                Text("滑动聚焦 · 点击应用", color = colors.textSecondary, fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 5.dp, bottom = 8.dp))
-            } else if (!compact) {
-                Spacer(Modifier.height(12.dp))
-            }
-            key(wide, viewportWidth, cardWidth, selected) {
-                PlayerCoverFan(
-                    selected = selected,
-                    artwork = artwork,
-                    wide = wide,
-                    cardWidth = cardWidth,
-                    gap = gapPx,
-                    motionEnabled = motionEnabled,
-                    labelStyle = labelStyle,
-                    labelHeight = labelHeight,
-                    onSelect = onSelect,
-                )
-            }
+        key(wide, viewportWidth, cardWidth, selected) {
+            PlayerCoverFan(
+                selected = selected,
+                artwork = artwork,
+                wide = wide,
+                cardWidth = cardWidth,
+                gap = gapPx,
+                motionEnabled = motionEnabled,
+                labelStyle = labelStyle,
+                labelHeight = labelHeight,
+                diffusionActive = diffusionActive,
+                onSelect = onSelect,
+                onSelectDiffusion = onSelectDiffusion,
+            )
         }
     }
 }
@@ -302,7 +328,9 @@ private fun PlayerCoverFan(
     motionEnabled: Boolean,
     labelStyle: TextStyle,
     labelHeight: Dp,
+    diffusionActive: Boolean,
     onSelect: (PlayerCoverStyle) -> Unit,
+    onSelectDiffusion: ((PlayerCoverStyle) -> Unit)?,
 ) {
     val options = PlayerCoverStyle.entries
     val count = options.size
@@ -411,6 +439,8 @@ private fun PlayerCoverFan(
                             },
                         onFocus = { centerCard(index, animate = true) },
                         onClick = { onSelect(style) },
+                        onLongClick = onSelectDiffusion?.let { apply -> { apply(style) } },
+                        diffusionActive = style == selected && diffusionActive,
                     )
                 }
             }
@@ -491,9 +521,12 @@ private fun PlayerCoverCard(
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    diffusionActive: Boolean,
 ) {
     val colors = LocalPlayerColors.current
     val eInk = MeloraAppearance.isEInk
+    val diffusionState = if (diffusionActive) stringResource(R.string.player_cover_diffusion_active) else null
     var keyboardFocused by remember { mutableStateOf(false) }
     val strokeColor = when {
         keyboardFocused || eInk -> colors.textPrimary
@@ -511,7 +544,16 @@ private fun PlayerCoverCard(
                 if (it.isFocused && !keyboardFocused) onFocus()
                 keyboardFocused = it.isFocused
             }
-            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .semantics {
+                this.selected = selected
+                diffusionState?.let { stateDescription = it }
+            }
+            .combinedClickable(
+                role = Role.RadioButton,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = if (onLongClick == null) null else stringResource(R.string.player_cover_apply_diffusion),
+            )
             .testTag("player-cover-${style.storageValue}").padding(CoverCardPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
