@@ -301,8 +301,9 @@ internal fun ContinuousPlayerSheet(
             rememberVinylRecordChange(track.audioUid, track.artwork, enabled = vinylMotionEnabled)
         } else null
         val baseIsLight = miniColors.surface.luminance() > 0.5f
-        val backdropAlpha = remember(progress) {
-            { playerMotionPhase(progress(), PlayerMiniFadeEnd, PlayerContentFadeStart) }
+        val lightToDark = baseIsLight && playerIsDark
+        val backdropAlpha = remember(progress, lightToDark) {
+            { playerBackdropAlpha(progress(), lightToDark) }
         }
         val playerArtwork = rememberPlayerArtwork(
             track.artwork, track.audioUid, playerArtworkRequestSidePx(maxWidth, maxHeight, density),
@@ -310,7 +311,7 @@ internal fun ContinuousPlayerSheet(
             motionEnabled = playerMotionEnabled,
             darkness = {
                 when {
-                    baseIsLight && playerIsDark -> backdropAlpha()
+                    lightToDark -> backdropAlpha()
                     !baseIsLight && !playerIsDark -> 1f - backdropAlpha()
                     playerIsDark -> 1f
                     else -> 0f
@@ -499,7 +500,7 @@ internal fun ContinuousPlayerSheet(
                     .anchoredDraggable(sheetState, Orientation.Vertical, enabled = canDrag, flingBehavior = fling)
                     .playerScreenProtection(protection)
                     .drawBehind {
-                        // 折叠时封面越过底栏上沿。展开时底色先铺满，再由全屏背景接管。
+                        // 折叠时封面越过底栏上沿。拖动时底板始终不透明，全屏背景叠在其上。
                         val collapsedFraction = if (bottomMode) 1f - playerMotionPhase(progress(), 0f, 0.04f) else 0f
                         if (collapsedFraction == 0f) {
                             drawRect(miniSurface)

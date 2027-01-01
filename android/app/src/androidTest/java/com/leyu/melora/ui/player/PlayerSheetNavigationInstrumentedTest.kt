@@ -369,6 +369,47 @@ class PlayerSheetNavigationInstrumentedTest {
         }
     }
 
+    private fun backdropAt(progress: Float): Color {
+        val top = compose.runOnIdle {
+            val sheet = back.sheet
+            val travel = sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+            sheet.dispatchRawDelta(travel * (1f - progress) - sheet.offset)
+            sheet.offset.toInt()
+        }
+        compose.waitForIdle()
+        val pixels = compose.onNodeWithTag("player-test-host").captureToImage().toPixelMap()
+        return pixels[pixels.width / 2, top + 10]
+    }
+
+    @Test fun lightMiniBarDarkensAsItExpandsIntoTheDarkPlayer() {
+        val originalAppTheme = MeloraSettings.themeMode.value
+        val originalPlayerTheme = MeloraSettings.playerThemeMode.value
+        val originalEInk = MeloraSettings.eInkMode.value
+        try {
+            MeloraSettings.themeMode.value = ThemeMode.Light
+            MeloraSettings.playerThemeMode.value = ThemeMode.Dark
+            MeloraSettings.eInkMode.value = false
+            show(forcePortrait = true, bottomMode = true, artwork = null)
+            miniTrack()
+
+            val mini = backdropAt(0.06f)
+            val early = backdropAt(PlayerMiniFadeEnd)
+            val rising = backdropAt(0.30f)
+            val halfway = backdropAt(0.50f)
+            val dark = backdropAt(PlayerContentFadeStart)
+            assertTrue("应为浅色迷你条和深色播放页", mini.luminance() > 0.8f && dark.luminance() < 0.1f)
+            assertTrue("迷你控件退场时应已变暗：$mini → $early", mini.luminance() - early.luminance() > 0.15f)
+            assertTrue("面板升起时应逐渐接近深色：$early → $rising → $dark",
+                dark.luminance() < rising.luminance() && rising.luminance() < early.luminance())
+            assertTrue("展开一半时应已呈现深色底板", colorDistance(halfway, dark) < 0.03f)
+            assertTrue("反向拖动不应改变同一位置的底色", colorDistance(early, backdropAt(PlayerMiniFadeEnd)) < 0.01f)
+        } finally {
+            MeloraSettings.themeMode.value = originalAppTheme
+            MeloraSettings.playerThemeMode.value = originalPlayerTheme
+            MeloraSettings.eInkMode.value = originalEInk
+        }
+    }
+
     @Test fun backdropBlendsDuringDragAndRetracesWhenReversed() {
         val originalAppTheme = MeloraSettings.themeMode.value
         val originalPlayerTheme = MeloraSettings.playerThemeMode.value
@@ -378,28 +419,16 @@ class PlayerSheetNavigationInstrumentedTest {
             show(forcePortrait = true)
             expand()
 
-            fun sampleAt(progress: Float): Color {
-                val top = compose.runOnIdle {
-                    val sheet = back.sheet
-                    val travel = sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
-                    sheet.dispatchRawDelta(travel * (1f - progress) - sheet.offset)
-                    sheet.offset.toInt()
-                }
-                compose.waitForIdle()
-                val pixels = compose.onNodeWithTag("player-test-host").captureToImage().toPixelMap()
-                return pixels[pixels.width / 2, top + 10]
-            }
-
-            val light = sampleAt(0.8f)
-            val halfway = sampleAt(0.48f)
-            val mini = sampleAt(0.16f)
+            val light = backdropAt(0.8f)
+            val halfway = backdropAt(0.48f)
+            val mini = backdropAt(0.16f)
             assertTrue("Expected a light player and dark mini bar", light.red - mini.red > 0.6f)
             assertTrue("Backdrop must blend before the mini controls appear",
                 halfway.red in (mini.red + 0.15f)..(light.red - 0.15f))
             assertEquals("The mini bar should already have its final background",
-                mini, sampleAt(0.06f))
+                mini, backdropAt(0.06f))
             assertEquals("The same drag position must reproduce the same color",
-                halfway.red, sampleAt(0.48f).red, 0.01f)
+                halfway.red, backdropAt(0.48f).red, 0.01f)
         } finally {
             MeloraSettings.themeMode.value = originalAppTheme
             MeloraSettings.playerThemeMode.value = originalPlayerTheme

@@ -64,7 +64,7 @@ internal fun rememberPlayerPagerSnapSpec(): AnimationSpec<Float> {
 /** 全屏正文在收起前20%行程内退出，避免控件随封面滑进迷你条。 */
 internal const val PlayerContentFadeStart = 0.8f
 
-/** 迷你控件在靠近收起端时淡入，这一段已经使用迷你条底色。 */
+/** 迷你控件只在靠近收起端时显示。 */
 internal const val PlayerMiniFadeEnd = 0.16f
 internal val MiniPlayerContentHeight = 64.dp
 internal val DesktopMiniPlayerHeight = 72.dp
@@ -135,6 +135,11 @@ internal fun playerMotionPhase(progress: Float, start: Float, end: Float): Float
     val value = ((progress - start) / (end - start)).coerceIn(0f, 1f)
     return value * value * (3f - 2f * value)
 }
+
+/** 浅色迷你条展开为深色播放页时，底色从起步就跟随面板变暗，避免先放大一块白底。 */
+internal fun playerBackdropAlpha(progress: Float, lightToDark: Boolean): Float =
+    if (lightToDark) playerMotionPhase(progress, 0f, 0.5f)
+    else playerMotionPhase(progress, PlayerMiniFadeEnd, PlayerContentFadeStart)
 
 /** 收起最后两成行程内落下投影，反向拖动沿同一条曲线退场。 */
 internal fun playerMiniShadowAlpha(progress: Float): Float = 1f - playerMotionPhase(progress, 0f, 0.2f)

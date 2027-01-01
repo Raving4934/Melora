@@ -289,6 +289,24 @@ class PlayerSheetMotionTest {
     }
 
     @Test
+    fun onlyLightToDarkBackdropBlendsEarlyAndReachesItsTargetByHalfTravel() {
+        assertEquals(0f, playerBackdropAlpha(0f, lightToDark = true), 0f)
+        assertEquals(1f, playerBackdropAlpha(0.5f, lightToDark = true), 0f)
+        // 迷你文字仍清晰可见时不能骤暗，文字退场时又不能留一块白底。
+        assertTrue(playerBackdropAlpha(PlayerMiniFadeEnd / 2, true) in 0.01f..0.1f)
+        assertTrue(playerBackdropAlpha(PlayerMiniFadeEnd, true) in 0.2f..0.35f)
+        var previous = 0f
+        for (step in 0..1000) {
+            val progress = step / 1000f
+            val alpha = playerBackdropAlpha(progress, lightToDark = true)
+            assertTrue("背景不应跳变或反向: p=$progress", alpha - previous in 0f..0.004f)
+            previous = alpha
+            assertEquals(playerMotionPhase(progress, PlayerMiniFadeEnd, PlayerContentFadeStart),
+                playerBackdropAlpha(progress, lightToDark = false), 0f)
+        }
+    }
+
+    @Test
     fun fullContentLeavesEarlyAndMiniAppearsOnlyNearItsEndpoint() {
         var previousFull = 0f
         var previousMini = 1f
