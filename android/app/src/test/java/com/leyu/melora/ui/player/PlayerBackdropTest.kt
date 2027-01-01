@@ -31,18 +31,13 @@ class PlayerBackdropTest {
     }
 
     @Test
-    fun backdropClockRequiresApi33PlaybackMotionAndArtwork() {
-        val enabled = playerBackdropClockEnabled(
-            apiLevel = 33,
-            playing = true,
-            hasArtwork = true,
-            playerMotionEnabled = true,
-        )
-        assertTrue(enabled)
-        assertFalse(playerBackdropClockEnabled(32, true, true, true))
-        assertFalse(playerBackdropClockEnabled(33, false, true, true))
-        assertFalse(playerBackdropClockEnabled(33, true, false, true))
-        assertFalse(playerBackdropClockEnabled(33, true, true, false))
+    fun onlyDiffusionNeedsTheClockOnOlderDevicesAndBothLayersRespectMotionGates() {
+        for (api in listOf(26, 32, 33, 37)) for (diffusion in listOf(false, true)) {
+            assertEquals(api >= 33 || diffusion, playerBackdropClockEnabled(api, true, true, true, diffusion))
+            assertFalse(playerBackdropClockEnabled(api, false, true, true, diffusion))
+            assertFalse(playerBackdropClockEnabled(api, true, false, true, diffusion))
+            assertFalse(playerBackdropClockEnabled(api, true, true, false, diffusion))
+        }
     }
 
     @Test

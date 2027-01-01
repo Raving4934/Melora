@@ -151,13 +151,40 @@ internal fun playerMotionEnabled(
     eInkMode: Boolean = false,
 ): Boolean = isVisible && lifecycleResumed && !powerSaveMode && animationsEnabled && !eInkMode
 
-/** API 33+ 的背景动态时钟还需满足播放中且已有可用封面；暂停不卸载 shader。 */
+/** 旧系统的普通底图是静态的，只有开启扩散才需要时钟。 */
 internal fun playerBackdropClockEnabled(
     apiLevel: Int,
     playing: Boolean,
     hasArtwork: Boolean,
     playerMotionEnabled: Boolean,
-): Boolean = apiLevel >= Build.VERSION_CODES.TIRAMISU && playing && hasArtwork && playerMotionEnabled
+    diffusionEnabled: Boolean,
+): Boolean = (apiLevel >= Build.VERSION_CODES.TIRAMISU || diffusionEnabled) &&
+    playing && hasArtwork && playerMotionEnabled
+
+/** 底图、扩散和切歌时交叠的两幅图共用时间。只在绘制时读取，暂停后从原位置继续。 */
+@Composable
+internal fun rememberPlayerBackdropTime(
+    playing: Boolean,
+    hasArtwork: Boolean,
+    motionEnabled: Boolean,
+    diffusionEnabled: Boolean,
+): () -> Float {
+    val enabled = playerBackdropClockEnabled(Build.VERSION.SDK_INT, playing, hasArtwork, motionEnabled, diffusionEnabled)
+    val elapsed = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(enabled, diffusionEnabled) {
+        if (!enabled) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (isActive) {
+            val now = withFrameNanos { it }
+            val delta = now - last
+            // 扩散沿用流体封面的高刷限频，普通背景仍逐帧绘制。
+            if (diffusionEnabled && delta < 12_000_000L) continue
+            elapsed.longValue += delta.coerceAtMost(100_000_000L)
+            last = now
+        }
+    }
+    return remember { { elapsed.longValue / 1_000_000_000f } }
+}
 
 /**
  * 全屏播放器的低内存封面背景。
@@ -170,10 +197,9 @@ internal fun PlayerBackdrop(
     artwork: String?,
     entry: PlayerBackdropCacheEntry?,
     onEntryReady: (PlayerBackdropCacheEntry?) -> Unit,
+    timeSeconds: () -> Float,
     modifier: Modifier = Modifier,
     isVisible: Boolean = true,
-    playing: Boolean = false,
-    motionEnabled: Boolean = rememberPlayerMotionEnabled(isVisible),
 ) {
     val overlay = LocalPlayerColors.current.backdrop
     if (overlay.artworkAlpha <= 0f) {
@@ -226,12 +252,6 @@ internal fun PlayerBackdrop(
     }
 
     val scrim = remember(overlay) { Brush.verticalGradient(*overlay.scrimStops.toTypedArray()) }
-    val clockEnabled = playerBackdropClockEnabled(
-        apiLevel = Build.VERSION.SDK_INT,
-        playing = playing,
-        hasArtwork = entry != null,
-        playerMotionEnabled = motionEnabled && isVisible,
-    )
     Box(modifier = modifier.background(overlay.baseColor)) {
         // 只对已就绪的 128px 环境图交叉淡化；缓存命中也走相同过渡，不排队等旧动画。
         Crossfade(
@@ -245,7 +265,7 @@ internal fun PlayerBackdrop(
                     PlayerBackdropArtwork(
                         bitmap = bitmap,
                         alpha = overlay.artworkAlpha,
-                        clockEnabled = clockEnabled,
+                        timeSeconds = timeSeconds,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -259,14 +279,14 @@ internal fun PlayerBackdrop(
 private fun PlayerBackdropArtwork(
     bitmap: Bitmap,
     alpha: Float,
-    clockEnabled: Boolean,
+    timeSeconds: () -> Float,
     modifier: Modifier,
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         PlayerBackdropRuntimeArtwork(
             bitmap = bitmap,
             alpha = alpha,
-            clockEnabled = clockEnabled,
+            timeSeconds = timeSeconds,
             modifier = modifier,
         )
     } else {
@@ -286,7 +306,7 @@ private fun PlayerBackdropArtwork(
 private fun PlayerBackdropRuntimeArtwork(
     bitmap: Bitmap,
     alpha: Float,
-    clockEnabled: Boolean,
+    timeSeconds: () -> Float,
     modifier: Modifier,
 ) {
     val imageShader = remember(bitmap) {
@@ -306,22 +326,6 @@ private fun PlayerBackdropRuntimeArtwork(
         }
     }
     val currentAlpha = rememberUpdatedState(alpha)
-    val animationTimeNanos = remember(bitmap) { mutableLongStateOf(0L) }
-    LaunchedEffect(bitmap, clockEnabled) {
-        if (clockEnabled) {
-            var elapsedNanos = animationTimeNanos.longValue
-            var previousFrameNanos = 0L
-            while (isActive) {
-                withFrameNanos { frameNanos ->
-                    if (previousFrameNanos != 0L) {
-                        elapsedNanos += (frameNanos - previousFrameNanos).coerceIn(0L, 100_000_000L)
-                    }
-                    previousFrameNanos = frameNanos
-                    animationTimeNanos.longValue = elapsedNanos
-                }
-            }
-        }
-    }
 
     Box(
         modifier = modifier.drawWithCache {
@@ -330,10 +334,7 @@ private fun PlayerBackdropRuntimeArtwork(
             runtimeShader.setFloatUniform("resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
             onDrawBehind {
                 // 只在绘制阶段读取时钟；帧 tick 只使 draw invalidation，不触发组合重建。
-                runtimeShader.setFloatUniform(
-                    "time",
-                    animationTimeNanos.longValue / 1_000_000_000f,
-                )
+                runtimeShader.setFloatUniform("time", timeSeconds())
                 paint.alpha = currentAlpha.value
                 drawIntoCanvas { canvas ->
                     canvas.drawRect(0f, 0f, size.width, size.height, paint)

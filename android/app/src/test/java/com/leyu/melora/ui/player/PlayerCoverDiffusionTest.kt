@@ -7,6 +7,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerCoverDiffusionTest {
+    @Test fun flowCoversTheViewportWithoutFoldingAndLoopsContinuously() {
+        val mesh = DiffusionMesh()
+        val v = mesh.vertices
+        val stride = (mesh.columns + 1) * 2
+        fun area(a: Int, b: Int, c: Int) =
+            (v[b] - v[a]) * (v[c + 1] - v[a + 1]) - (v[b + 1] - v[a + 1]) * (v[c] - v[a])
+        for (step in 0..480) {
+            mesh.update(1f, 1f, step / 10f)
+            for (row in 0..mesh.rows) for (column in 0..mesh.columns) {
+                val i = row * stride + column * 2
+                if (column == 0 || column == mesh.columns || step == 0) {
+                    assertEquals(column.toFloat() / mesh.columns, v[i], 0.00001f)
+                }
+                if (row == 0 || row == mesh.rows || step == 0) {
+                    assertEquals(row.toFloat() / mesh.rows, v[i + 1], 0.00001f)
+                }
+                if (column < mesh.columns && row < mesh.rows) {
+                    val j = i + stride
+                    assertTrue(area(i, i + 2, j) > 0f && area(j + 2, j, i + 2) > 0f)
+                    assertTrue(area(i, i + 2, j + 2) > 0f && area(i, j + 2, j) > 0f)
+                }
+            }
+        }
+        val atWrap = v.copyOf()
+        mesh.update(1f, 1f, 47.999f)
+        assertTrue(v.indices.all { kotlin.math.abs(v[it] - atWrap[it]) < 0.001f })
+        mesh.update(1f, 1f, 52f)
+        assertTrue(v.indices.any { kotlin.math.abs(v[it] - atWrap[it]) > 0.10f })
+    }
+
     @Test fun lightFollowsTheCroppedArtAndPreservesTheTwoSidesInBothThemes() {
         // 居中裁切应排除绿色边框，红蓝两侧不能串色。
         val source = IntArray(24 * 12) {

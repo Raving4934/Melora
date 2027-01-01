@@ -31,6 +31,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlayerCoverStyle
+import com.leyu.melora.ui.awaitStable
 import com.leyu.melora.ui.common.DetailPageHost
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -64,6 +65,7 @@ class PlayerBackdropInstrumentedTest {
             Box(Modifier.size(96.dp, 144.dp).background(Color.Black).testTag(BACKDROP_TAG)) {
                 PlayerCoverDiffusion(
                     enabled = true, style = style.value, entry = entry, motionEnabled = false,
+                    timeSeconds = { 0f },
                     bounds = { null }, opacity = { opacity.floatValue },
                 )
             }
@@ -76,12 +78,57 @@ class PlayerBackdropInstrumentedTest {
                 listOf(1, image.width - 2).map { x -> android.graphics.Color.red(image.getPixel(x, y)) }
             }
         }
+        composeRule.awaitStable(BACKDROP_TAG)
         composeRule.waitUntil(5_000L) { corners().all { it > 20 } }
         val before = corners()
         composeRule.runOnIdle { style.value = PlayerCoverStyle.FluidGlow }
         assertEquals(before, corners())
         composeRule.runOnIdle { opacity.floatValue = 0f }
         assertTrue(corners().all { it == 0 })
+    }
+
+    @Test
+    fun diffusionFlowsWithPlaybackAndFreezesInPlaceWhenPausedOrHidden() {
+        val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        for (y in 0..15) for (x in 0..15) {
+            bitmap.setPixel(x, y, if (x < 8) android.graphics.Color.RED else android.graphics.Color.BLUE)
+        }
+        val entry = PlayerBackdropCacheEntry(bitmap, null)
+        val playing = mutableStateOf(false)
+        val visible = mutableStateOf(true)
+        composeRule.setContent {
+            val time = rememberPlayerBackdropTime(
+                playing = playing.value, hasArtwork = true, motionEnabled = visible.value, diffusionEnabled = true,
+            )
+            Box(Modifier.size(128.dp, 192.dp).background(Color.Black).testTag(BACKDROP_TAG)) {
+                PlayerCoverDiffusion(
+                    enabled = true, style = PlayerCoverStyle.Circle, entry = entry, motionEnabled = visible.value,
+                    timeSeconds = time, bounds = { null }, opacity = { 1f },
+                )
+            }
+        }
+        composeRule.awaitStable(BACKDROP_TAG)
+        composeRule.waitUntil(5_000L) {
+            advanceClock(64L)
+            android.graphics.Color.red(captureBackdrop().getPixel(2, 2)) > 20
+        }
+        advanceClock(500L)
+        val initial = captureBackdrop()
+        composeRule.runOnIdle { playing.value = true }
+        advanceClock(2_500L)
+        val moved = captureBackdrop()
+        assertFalse(initial.sameAs(moved))
+        for (gate in listOf(playing, visible)) {
+            composeRule.runOnIdle { gate.value = false }
+            advanceClock(400L)
+            val frozen = captureBackdrop()
+            assertFalse("暂停时回到了初始构图", frozen.sameAs(initial))
+            advanceClock(1_500L)
+            assertTrue(frozen.sameAs(captureBackdrop()))
+            composeRule.runOnIdle { gate.value = true }
+            advanceClock(1_500L)
+            assertFalse(frozen.sameAs(captureBackdrop()))
+        }
     }
 
     @Test
@@ -195,7 +242,10 @@ class PlayerBackdropInstrumentedTest {
                 },
                 modifier = Modifier.fillMaxSize().testTag(BACKDROP_TAG),
                 isVisible = visible.value,
-                playing = playing.value,
+                timeSeconds = rememberPlayerBackdropTime(
+                    playing = playing.value, hasArtwork = entry.value != null,
+                    motionEnabled = rememberPlayerMotionEnabled(visible.value), diffusionEnabled = false,
+                ),
             )
         }
     }

@@ -525,11 +525,16 @@ internal fun ContinuousPlayerSheet(
                         artworkColor = playerBackdropEntry?.representativeColor,
                         eInk = eInkMode,
                     ) {
+                        val backdropTime = rememberPlayerBackdropTime(
+                            playing = state.positionAdvancing,
+                            hasArtwork = playerBackdropEntry != null,
+                            motionEnabled = playerMotionEnabled && expanded && !eInkMode,
+                            diffusionEnabled = coverDiffusion,
+                        )
                         PlayerBackdrop(
                             artwork = track.artwork,
                             isVisible = expanded,
-                            playing = state.positionAdvancing,
-                            motionEnabled = playerMotionEnabled,
+                            timeSeconds = backdropTime,
                             entry = playerBackdropEntry,
                             onEntryReady = { playerBackdropEntry = it },
                             modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -542,6 +547,7 @@ internal fun ContinuousPlayerSheet(
                                 style = playerCoverStyle,
                                 entry = playerBackdropEntry,
                                 motionEnabled = playerMotionEnabled,
+                                timeSeconds = backdropTime,
                                 bounds = { if (!artworkVisible) null else if (morphing()) sharedBounds else diffusionBounds },
                                 opacity = { playerMotionPhase(progress(), 0.4f, 1f) },
                             )

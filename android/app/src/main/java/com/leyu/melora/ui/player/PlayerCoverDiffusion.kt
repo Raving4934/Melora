@@ -1,5 +1,7 @@
 package com.leyu.melora.ui.player
 
+import android.graphics.Bitmap
+import android.graphics.Paint
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -16,14 +18,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.leyu.melora.playback.PlayerCoverStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 private const val DiffusionSide = 80
@@ -32,14 +38,39 @@ private const val FieldWidth = 64
 private const val FieldHeight = 96
 
 private class CoverLight(
-    val field: ImageBitmap,
+    val field: Bitmap,
     val square: ImageBitmap,
     val circle: ImageBitmap,
     val fieldAlpha: Float,
 )
 
-private fun IntArray.image(width: Int, height: Int) =
-    android.graphics.Bitmap.createBitmap(this, width, height, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+private fun IntArray.bitmap(width: Int, height: Int) =
+    Bitmap.createBitmap(this, width, height, Bitmap.Config.ARGB_8888)
+
+/** 横纵两次错位，向屏幕边缘收束。每帧只移动底色的采样位置，封面和局部柔光保持原位。 */
+internal class DiffusionMesh {
+    val columns = 16
+    val rows = 24
+    val vertices = FloatArray((columns + 1) * (rows + 1) * 2)
+
+    fun update(width: Float, height: Float, seconds: Float) {
+        val phase = (seconds % 48f) * (2f * Math.PI.toFloat() / 48f)
+        val amount = playerMotionPhase(seconds, 0f, 2f)
+        var i = 0
+        for (row in 0..rows) {
+            val y = row.toFloat() / rows
+            val drift = amount * (0.73f * sin(4.8f * y + phase * 4f) + 0.13f * cos(7f * y - phase * 3f))
+            for (column in 0..columns) {
+                val x = column.toFloat() / columns
+                // 位移系数小于 1，x + x(1-x)k 始终单调且固定两端。纵向使用移动后的横坐标。
+                val u = x + x * (1f - x) * drift
+                val lift = amount * (0.68f * cos(4.4f * u - phase * 3f) + 0.14f * sin(6f * u + phase * 5f))
+                vertices[i++] = u * width
+                vertices[i++] = (y + y * (1f - y) * lift) * height
+            }
+        }
+    }
+}
 
 internal val PlayerCoverStyle.diffusionStrength: Float
     get() = when (this) {
@@ -57,6 +88,7 @@ internal fun PlayerCoverDiffusion(
     style: PlayerCoverStyle,
     entry: PlayerBackdropCacheEntry?,
     motionEnabled: Boolean,
+    timeSeconds: () -> Float,
     bounds: () -> Rect?,
     opacity: () -> Float,
 ) {
@@ -81,13 +113,15 @@ internal fun PlayerCoverDiffusion(
             bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
             val colors = coverDiffusionPixels(w, h, pixels, dark)
             CoverLight(
-                colors.field.image(FieldWidth, FieldHeight),
-                colors.square.image(DiffusionSide, DiffusionSide),
-                colors.circle.image(DiffusionSide, DiffusionSide),
+                colors.field.bitmap(FieldWidth, FieldHeight),
+                colors.square.bitmap(DiffusionSide, DiffusionSide).asImageBitmap(),
+                colors.circle.bitmap(DiffusionSide, DiffusionSide).asImageBitmap(),
                 fieldAlpha = if (dark) 0.82f else 0.53f,
             )
         }
     }
+    val mesh = remember { DiffusionMesh() }
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
     Crossfade(
         targetState = glow,
         animationSpec = if (motionEnabled) tween(PlayerBackdropTransitionMillis) else snap(),
@@ -97,10 +131,11 @@ internal fun PlayerCoverDiffusion(
             val alpha = reveal.value * opacity()
             if (alpha <= 0f) return@drawBehind
             // 标题、歌词和操作区始终共享同一整屏底色，不随封面分页退场。
-            drawImage(
-                light.field, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                alpha = alpha * light.fieldAlpha,
-            )
+            mesh.update(size.width, size.height, timeSeconds())
+            paint.alpha = (alpha * light.fieldAlpha * 255f).roundToInt()
+            drawIntoCanvas {
+                it.nativeCanvas.drawBitmapMesh(light.field, mesh.columns, mesh.rows, mesh.vertices, 0, null, 0, paint)
+            }
             val rect = bounds() ?: return@drawBehind
             if (rect.isEmpty) return@drawBehind
             // 翻去信息页或歌词页时，跟随封面一起离场，避免最后一小截光晕突然消失。
