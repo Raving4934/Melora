@@ -574,6 +574,8 @@ internal fun ContinuousPlayerSheet(
                                 } },
                                 lyricPosition = lyricPosition,
                                 motionEnabled = playerMotionEnabled && expanded && (twoPanes || verticalPagerState.currentPage == 0),
+                                // 在底栏与正文都透明时交接长句跟随，避免正文淡入淡出时切回句首和省略号。
+                                miniLyricMotionEnabled = playerMotionEnabled && !showMini && !lyricsCovered,
                                 queueMotionEnabled = playerMotionEnabled && expanded,
                                 queueGestureActive = queueGestureActive,
                                 lyricFrame = lyricFrameState,

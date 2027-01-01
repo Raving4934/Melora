@@ -9,18 +9,25 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.leyu.melora.playback.LyricLine
 import com.leyu.melora.playback.LyricWord
 import com.leyu.melora.playback.MeloraSettings
 import com.leyu.melora.playback.PlaybackController
+import com.leyu.melora.playback.PlayerCoverStyle
 import com.leyu.melora.playback.PlayerLyric
 import com.leyu.melora.playback.PlayerUiState
 import com.leyu.melora.playback.UiTrack
@@ -32,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -63,11 +71,13 @@ class PlayerQueueLyricClockTest {
     private val previousLyric = lyricFlow.value
     private val previousEInk = MeloraSettings.eInkMode.value
     private val previousMiniLyrics = MeloraSettings.miniLyricsEnabled.value
+    private val previousCover = MeloraSettings.playerCoverStyle.value
 
     @After fun restoreFixtures() {
         lyricFlow.value = previousLyric
         MeloraSettings.eInkMode.value = previousEInk
         MeloraSettings.miniLyricsEnabled.value = previousMiniLyrics
+        MeloraSettings.playerCoverStyle.value = previousCover
     }
 
     @Test fun sleepAndPlaybackSheetSurvivesSavedStateRecreation() {
@@ -80,6 +90,33 @@ class PlayerQueueLyricClockTest {
 
         compose.runOnIdle { assertEquals(PlayerSheetAnchor.Expanded, backState.sheet.settledValue) }
         compose.awaitStable(sheetTitle)
+    }
+
+    @Test fun longCoverLyricKeepsItsLayoutThroughCollapseAndReopening() {
+        val text = "Long scrolling line ".repeat(4) + "长句末尾"
+        lyricFlow.value = PlayerLyric(track.uid, track.title, "", listOf(LyricLine(0, text, endMs = 10_000)), "test")
+        playback.value = playback.value.copy(positionMs = 9_000)
+        MeloraSettings.playerCoverStyle.value = PlayerCoverStyle.LiquidPlanet
+        showPortraitPlayer()
+        val line = compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("player-mini-lyrics")), useUnmergedTree = true)
+        fun layout(): TextLayoutResult {
+            val results = mutableListOf<TextLayoutResult>()
+            line.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
+            return results.single()
+        }
+        val expanded = layout()
+        assertTrue("测试长句必须超出迷你歌词视口", expanded.size.width > line.fetchSemanticsNode().boundsInRoot.width)
+        for (progress in listOf(0.98f, 0.85f, 0.1f, 0.65f, 0.88f, 0.99f, 1f)) {
+            compose.runOnIdle {
+                val sheet = backState.sheet
+                val travel = sheet.anchors.positionOf(PlayerSheetAnchor.Collapsed)
+                sheet.dispatchRawDelta(travel * (1f - progress) - sheet.offset)
+            }
+            if (progress <= PlayerContentFadeStart) continue
+            val current = layout()
+            assertFalse("转场 $progress 不应把长句截成省略号", current.isLineEllipsized(0))
+            assertEquals("转场 $progress 应保持整句的测量宽度", expanded.size.width, current.size.width)
+        }
     }
 
     @Test fun coveredPortraitQueueDoesNotReadPlaybackOnEveryLyricFrame() {

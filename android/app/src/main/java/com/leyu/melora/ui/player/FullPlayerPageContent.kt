@@ -344,6 +344,7 @@ internal fun FullPlayerPageContent(
     isVisible: Boolean = true,
     isCollapsed: Boolean = false,
     onCollapse: () -> Unit = {},
+    miniLyricMotionEnabled: Boolean = motionEnabled,
     queueMotionEnabled: Boolean = motionEnabled,
     queueGestureActive: Boolean = LocalPageActive.current,
     onSeek: (Long) -> Unit = { PlaybackController.seekTo(it) },
@@ -747,6 +748,7 @@ internal fun FullPlayerPageContent(
                 poster = poster, roundness = roundness, centered = centered, twoPanes = twoPanes,
                 artwork = { radius -> if (twoPanes) Spacer(Modifier.fillMaxSize().then(artworkAnchor)) else artwork(radius) },
                 position = lyricPosition, frame = lyricFrame, motionEnabled = motionEnabled,
+                miniLyricMotionEnabled = miniLyricMotionEnabled,
                 onNavigateToLyrics = { selectReadingTab(pages.indexOf(2)) },
             )
         }
@@ -2396,6 +2398,7 @@ private fun PlayerCoverPage(
     artwork: @Composable BoxScope.(Int) -> Unit,
     position: State<Long>,
     motionEnabled: Boolean,
+    miniLyricMotionEnabled: Boolean,
     frame: State<com.leyu.melora.playback.LyricFrame>,
     onNavigateToLyrics: () -> Unit,
 ) {
@@ -2492,7 +2495,7 @@ private fun PlayerCoverPage(
                     config = LyricsUiConfig(fontSizeSp = miniFontSize, isWordLiftEnabled = wordLiftEnabled),
                     mini = previewMode, immersive = !previewMode,
                     previewProgress = if (normalLyricsVisible && !twoPanes) t else 0f,
-                    frameState = frame, motionEnabled = motionEnabled,
+                    frameState = frame, motionEnabled = if (previewMode) miniLyricMotionEnabled else motionEnabled,
                     centered = (centered && (!compact || immersive)) || largePortrait || compactPortrait,
                     miniCoverRoundness = if (previewMode && !twoPanes && roundCover) roundness else null,
                     modifier = preview
